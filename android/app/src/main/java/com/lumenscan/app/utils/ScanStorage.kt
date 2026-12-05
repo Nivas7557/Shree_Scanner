@@ -75,6 +75,25 @@ object ScanStorage {
         return remaining
     }
 
+    fun calculateStorageBytes(context: Context): Long {
+        fun dirSize(f: File): Long = when {
+            !f.exists() -> 0L
+            f.isDirectory -> f.listFiles()?.sumOf { dirSize(it) } ?: 0L
+            else -> f.length()
+        }
+        return dirSize(scansRoot(context)) + dirSize(context.cacheDir)
+    }
+
+    fun clearExportCache(context: Context): Long {
+        val exports = File(context.cacheDir, "exports")
+        val freed = if (exports.exists()) {
+            val bytes = exports.listFiles()?.sumOf { it.length() } ?: 0L
+            exports.deleteRecursively()
+            bytes
+        } else 0L
+        return freed
+    }
+
     private fun writeLibrary(context: Context, docs: List<SavedDocument>) {
         val arr = JSONArray()
         docs.forEach { arr.put(serializeDocument(it)) }
@@ -117,6 +136,7 @@ object ScanStorage {
                     put("brightness", p.brightness.toDouble())
                     put("contrast", p.contrast.toDouble())
                     put("sharpness", p.sharpness.toDouble())
+                    put("flatbedDewarp", p.flatbedDewarp)
                     put("mesh", JSONObject().apply {
                         put("corners", serializePoints(p.mesh.corners))
                         put("top", serializePoints(p.mesh.topPoints))
@@ -140,10 +160,11 @@ object ScanStorage {
                 processedPath = p.getString("processedPath"),
                 rotation = p.optInt("rotation", 0),
                 filter = runCatching { FilterMode.valueOf(p.getString("filter")) }
-                    .getOrDefault(FilterMode.MAGIC),
+                    .getOrDefault(FilterMode.PRINTER),
                 brightness = p.optDouble("brightness", 0.0).toFloat(),
                 contrast = p.optDouble("contrast", 0.0).toFloat(),
-                sharpness = p.optDouble("sharpness", 25.0).toFloat(),
+                sharpness = p.optDouble("sharpness", 28.0).toFloat(),
+                flatbedDewarp = p.optBoolean("flatbedDewarp", true),
                 mesh = EdgeMesh(
                     corners = parsePoints(m.getJSONArray("corners")),
                     topPoints = parsePoints(m.getJSONArray("top")),

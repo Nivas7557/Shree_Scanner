@@ -45,6 +45,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -67,6 +68,8 @@ import com.lumenscan.app.nativebridge.NativeScannerEngine
 import com.lumenscan.app.ui.theme.GlossPanel
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 @Composable
 fun CameraCaptureScreen(
@@ -99,6 +102,38 @@ fun CameraCaptureScreen(
 
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    val previewView = remember { PreviewView(context) }
+
+    // Bind CameraX only when permission, lensFacing, or lifecycleOwner changes (no recomposition flicker!)
+    LaunchedEffect(hasCameraPermission, lensFacing, lifecycleOwner) {
+        if (!hasCameraPermission) return@LaunchedEffect
+        val providerFuture = ProcessCameraProvider.getInstance(context)
+        providerFuture.addListener({
+            val provider = providerFuture.get()
+            val preview = Preview.Builder().build().also {
+                it.surfaceProvider = previewView.surfaceProvider
+            }
+            val capture = ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                .build()
+            imageCapture = capture
+            val selector = CameraSelector.Builder()
+                .requireLensFacing(lensFacing)
+                .build()
+            runCatching {
+                provider.unbindAll()
+                provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+            }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                ProcessCameraProvider.getInstance(context).get().unbindAll()
+            }
+        }
+    }
 
     // Batch Scan toggle + temporary capture queue
     var batchScanEnabled by remember { mutableStateOf(false) }
@@ -168,27 +203,7 @@ fun CameraCaptureScreen(
             if (hasCameraPermission) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
-                    factory = { ctx -> PreviewView(ctx) },
-                    update = { previewView ->
-                        val providerFuture = ProcessCameraProvider.getInstance(context)
-                        providerFuture.addListener({
-                            val provider = providerFuture.get()
-                            val preview = Preview.Builder().build().also {
-                                it.surfaceProvider = previewView.surfaceProvider
-                            }
-                            val capture = ImageCapture.Builder()
-                                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                                .build()
-                            imageCapture = capture
-                            val selector = CameraSelector.Builder()
-                                .requireLensFacing(lensFacing)
-                                .build()
-                            runCatching {
-                                provider.unbindAll()
-                                provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
-                            }
-                        }, ContextCompat.getMainExecutor(context))
-                    }
+                    factory = { previewView }
                 )
 
                 // Viewfinder framing guide
@@ -331,12 +346,29 @@ fun CameraCaptureScreen(
                                         decoded,
                                         image.imageInfo.rotationDegrees
                                     )
+                                    if (rotated !== decoded) decoded.recycle()
                                     image.close()
 
-                                    if (batchScanEnabled) {
-                                        batchQueue.add(rotated)
+                                    // Cap resolution at 2048px to prevent OutOfMemoryError on multi-page batch scans
+                                    val maxDim = max(rotated.width, rotated.height)
+                                    val finalBmp = if (maxDim > 2048) {
+                                        val s = 2048f / maxDim
+                                        val scaled = Bitmap.createScaledBitmap(
+                                            rotated,
+                                            (rotated.width * s).roundToInt(),
+                                            (rotated.height * s).roundToInt(),
+                                            true
+                                        )
+                                        rotated.recycle()
+                                        scaled
                                     } else {
-                                        onCapturedBitmap(rotated)
+                                        rotated
+                                    }
+
+                                    if (batchScanEnabled) {
+                                        batchQueue.add(finalBmp)
+                                    } else {
+                                        onCapturedBitmap(finalBmp)
                                     }
                                 }
 

@@ -141,6 +141,204 @@ inline double queryIntegralMean(
     return sum / std::max(1, count);
 }
 
+void buildIntegral(const std::vector<float>& gray, int w, int h, std::vector<double>& integral) {
+    integral.assign((w + 1) * (h + 1), 0.0);
+    int istride = w + 1;
+    for (int y = 1; y <= h; ++y) {
+        double rowSum = 0.0;
+        for (int x = 1; x <= w; ++x) {
+            rowSum += gray[(y - 1) * w + (x - 1)];
+            integral[y * istride + x] = integral[(y - 1) * istride + x] + rowSum;
+        }
+    }
+}
+
+// Flatbed Wave Straightener:
+// Estimates vertical baseline waves across adjacent horizontal bands using ink projection
+// cross-correlation, removes linear slope (preserving perspective), and resamples smoothly.
+void straightenTextWaves(std::vector<float>& warpedRGB, std::vector<float>& gray, int dw, int dh) {
+    if (dw < 200 || dh < 200) return;
+
+    std::vector<double> inkIntegral;
+    buildIntegral(gray, dw, dh, inkIntegral);
+    int localRad = std::max(8, std::min(dw, dh) / 48);
+
+    std::vector<float> ink(dw * dh, 0.0f);
+    for (int y = 0; y < dh; ++y) {
+        for (int x = 0; x < dw; ++x) {
+            int idx = y * dw + x;
+            float mean = static_cast<float>(queryIntegralMean(inkIntegral, dw, dh, x, y, localRad));
+            float diff = mean - gray[idx] - 9.0f;
+            ink[idx] = (diff > 0.0f) ? std::min(80.0f, diff) : 0.0f;
+        }
+    }
+
+    const int COLS = 10;
+    const int ROWS = 10;
+    const int maxShift = std::max(5, std::min(24, dh / 68));
+    const int xMargin = static_cast<int>(dw * 0.05f);
+    const int yMargin = static_cast<int>(dh * 0.04f);
+    const int usableW = std::max(10, dw - 2 * xMargin);
+    const int usableH = std::max(10, dh - 2 * yMargin);
+    const int colW = usableW / COLS;
+    const int rowH = usableH / ROWS;
+    if (colW < 10 || rowH < 28) return;
+
+    std::vector<std::vector<float>> dyGrid(ROWS, std::vector<float>(COLS, 0.0f));
+
+    for (int r = 0; r < ROWS; ++r) {
+        int yStart = yMargin + r * rowH;
+        int yEnd = std::min(dh - 1, yStart + rowH);
+        int hLen = yEnd - yStart;
+        if (hLen <= maxShift * 2 + 6) continue;
+
+        std::vector<std::vector<float>> profiles(COLS, std::vector<float>(hLen, 0.0f));
+        std::vector<float> colEnergy(COLS, 0.0f);
+
+        for (int c = 0; c < COLS; ++c) {
+            int x0 = xMargin + c * colW;
+            int x1 = std::min(dw, x0 + colW);
+            for (int dy = 0; dy < hLen; ++dy) {
+                float sum = 0.0f;
+                const float* rowPtr = &ink[(yStart + dy) * dw];
+                for (int x = x0; x < x1; ++x) sum += rowPtr[x];
+                profiles[c][dy] = sum / std::max(1, x1 - x0);
+            }
+            // Smooth 1D profile
+            std::vector<float> sm(hLen, 0.0f);
+            float mean = 0.0f;
+            for (int dy = 0; dy < hLen; ++dy) {
+                float pPrev = profiles[c][std::max(0, dy - 1)];
+                float pCurr = profiles[c][dy];
+                float pNext = profiles[c][std::min(hLen - 1, dy + 1)];
+                sm[dy] = 0.25f * pPrev + 0.5f * pCurr + 0.25f * pNext;
+                mean += sm[dy];
+            }
+            mean /= hLen;
+            float energy = 0.0f;
+            for (int dy = 0; dy < hLen; ++dy) {
+                sm[dy] -= mean;
+                energy += sm[dy] * sm[dy];
+            }
+            profiles[c] = std::move(sm);
+            colEnergy[c] = energy;
+        }
+
+        std::vector<float> cumShift(COLS, 0.0f);
+        for (int c = 0; c < COLS - 1; ++c) {
+            if (colEnergy[c] < 8.0f || colEnergy[c + 1] < 8.0f) {
+                cumShift[c + 1] = cumShift[c];
+                continue;
+            }
+            int bestShift = 0;
+            float bestCorr = -1.0f;
+            int minD = -std::min(maxShift / 2 + 2, 8);
+            int maxD = -minD;
+            for (int s = minD; s <= maxD; ++s) {
+                float dot = 0.0f, normA = 0.0f, normB = 0.0f;
+                for (int dy = maxShift; dy < hLen - maxShift; ++dy) {
+                    float a = profiles[c][dy];
+                    float b = profiles[c + 1][dy + s];
+                    dot += a * b;
+                    normA += a * a;
+                    normB += b * b;
+                }
+                float denom = std::sqrt(normA * normB);
+                float corr = (denom > 1e-4f) ? (dot / denom) : 0.0f;
+                if (corr > bestCorr) {
+                    bestCorr = corr;
+                    bestShift = s;
+                }
+            }
+            if (bestCorr > 0.36f) {
+                cumShift[c + 1] = cumShift[c] + static_cast<float>(bestShift);
+            } else {
+                cumShift[c + 1] = cumShift[c];
+            }
+        }
+
+        // Remove linear trend across columns so overall tilt stays unchanged and only wave remains
+        float sumX = 0.0f, sumY = 0.0f, sumXX = 0.0f, sumXY = 0.0f;
+        for (int c = 0; c < COLS; ++c) {
+            float x = static_cast<float>(c);
+            float y = cumShift[c];
+            sumX += x; sumY += y; sumXX += x * x; sumXY += x * y;
+        }
+        float denom = COLS * sumXX - sumX * sumX;
+        float slope = (std::fabs(denom) > 1e-5f) ? (COLS * sumXY - sumX * sumY) / denom : 0.0f;
+        float intercept = (sumY - slope * sumX) / COLS;
+
+        for (int c = 0; c < COLS; ++c) {
+            float wave = cumShift[c] - (slope * c + intercept);
+            dyGrid[r][c] = clampf(wave, -static_cast<float>(maxShift), static_cast<float>(maxShift));
+        }
+    }
+
+    // 2D smooth the wave field across neighboring rows and columns
+    std::vector<std::vector<float>> smoothGrid = dyGrid;
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<std::vector<float>> next = smoothGrid;
+        for (int r = 0; r < ROWS; ++r) {
+            for (int c = 0; c < COLS; ++c) {
+                float acc = 0.0f;
+                float wsum = 0.0f;
+                for (int dr = -1; dr <= 1; ++dr) {
+                    for (int dc = -1; dc <= 1; ++dc) {
+                        int rr = std::max(0, std::min(ROWS - 1, r + dr));
+                        int cc = std::max(0, std::min(COLS - 1, c + dc));
+                        float wt = (dr == 0 && dc == 0) ? 4.0f : ((dr == 0 || dc == 0) ? 2.0f : 1.0f);
+                        acc += smoothGrid[rr][cc] * wt;
+                        wsum += wt;
+                    }
+                }
+                next[r][c] = acc / wsum;
+            }
+        }
+        smoothGrid = std::move(next);
+    }
+
+    // Resample warpedRGB vertically to flatten waves
+    std::vector<float> flatRGB(dw * dh * 3, 0.0f);
+    for (int y = 0; y < dh; ++y) {
+        float rf = clampf((static_cast<float>(y - yMargin) / std::max(1, usableH)) * (ROWS - 1), 0.0f, static_cast<float>(ROWS - 1));
+        int r0 = std::min(ROWS - 2, static_cast<int>(rf));
+        float rT = rf - r0;
+
+        for (int x = 0; x < dw; ++x) {
+            float cf = clampf((static_cast<float>(x - xMargin) / std::max(1, usableW)) * (COLS - 1), 0.0f, static_cast<float>(COLS - 1));
+            int c0 = std::min(COLS - 2, static_cast<int>(cf));
+            float cT = cf - c0;
+
+            float dy00 = smoothGrid[r0][c0];
+            float dy10 = smoothGrid[r0][c0 + 1];
+            float dy01 = smoothGrid[r0 + 1][c0];
+            float dy11 = smoothGrid[r0 + 1][c0 + 1];
+
+            float dyTop = dy00 + (dy10 - dy00) * cT;
+            float dyBot = dy01 + (dy11 - dy01) * cT;
+            float dy = dyTop + (dyBot - dyTop) * rT;
+
+            float srcY = clampf(static_cast<float>(y) + dy, 0.0f, static_cast<float>(dh - 1));
+            int yA = std::min(dh - 2, static_cast<int>(srcY));
+            float fY = srcY - yA;
+
+            int idxA = (yA * dw + x) * 3;
+            int idxB = ((yA + 1) * dw + x) * 3;
+            int dstIdx = (y * dw + x) * 3;
+
+            float rVal = warpedRGB[idxA] * (1.0f - fY) + warpedRGB[idxB] * fY;
+            float gVal = warpedRGB[idxA + 1] * (1.0f - fY) + warpedRGB[idxB + 1] * fY;
+            float bVal = warpedRGB[idxA + 2] * (1.0f - fY) + warpedRGB[idxB + 2] * fY;
+
+            flatRGB[dstIdx] = rVal;
+            flatRGB[dstIdx + 1] = gVal;
+            flatRGB[dstIdx + 2] = bVal;
+            gray[y * dw + x] = 0.299f * rVal + 0.587f * gVal + 0.114f * bVal;
+        }
+    }
+    warpedRGB = std::move(flatRGB);
+}
+
 } // namespace
 
 extern "C" JNIEXPORT jfloatArray JNICALL
@@ -151,8 +349,8 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
 ) {
     // Returns 16 floats: TL, TR, BR, BL, TopMid, RightMid, BottomMid, LeftMid
     jfloat outArr[16] = {
-        0.10f, 0.10f, 0.90f, 0.10f, 0.90f, 0.90f, 0.10f, 0.90f,
-        0.50f, 0.10f, 0.90f, 0.50f, 0.50f, 0.90f, 0.10f, 0.50f
+        0.08f, 0.08f, 0.92f, 0.08f, 0.92f, 0.92f, 0.08f, 0.92f,
+        0.50f, 0.08f, 0.92f, 0.50f, 0.50f, 0.92f, 0.08f, 0.50f
     };
 
     AndroidBitmapInfo info;
@@ -225,16 +423,30 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
         }
     }
 
+    std::vector<uint8_t> rawMask(w * h, 0);
+    for (int y = 2; y < h - 2; ++y) {
+        for (int x = 2; x < w - 2; ++x) {
+            int i = y * w + x;
+            if (paperBrighter) {
+                if (gray[i] > threshold) rawMask[i] = 1;
+            } else if (grad[i] > 68.0f) {
+                rawMask[i] = 1;
+            }
+        }
+    }
+
+    // Morphological noise filter: keep only points with at least 4 foreground neighbors
     std::vector<Pt> maskPts;
     maskPts.reserve((w * h) / 4);
     for (int y = 3; y < h - 3; y += 2) {
         for (int x = 3; x < w - 3; x += 2) {
-            int i = y * w + x;
-            if (paperBrighter) {
-                if (gray[i] > threshold && (grad[i] > 26.0f || gray[i] > threshold + 16.0f)) {
-                    maskPts.push_back({static_cast<float>(x), static_cast<float>(y)});
+            int cnt = 0;
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    cnt += rawMask[(y + dy) * w + (x + dx)];
                 }
-            } else if (grad[i] > 70.0f) {
+            }
+            if (cnt >= 5) {
                 maskPts.push_back({static_cast<float>(x), static_cast<float>(y)});
             }
         }
@@ -267,32 +479,11 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
         );
 
         if (area > 0.08f) {
-            auto sampleMid = [&](Pt a, Pt b) -> Pt {
-                float mx = 0.5f * (a.x + b.x);
-                float my = 0.5f * (a.y + b.y);
-                float dx = b.x - a.x;
-                float dy = b.y - a.y;
-                float len = std::max(1e-4f, std::hypot(dx, dy));
-                float nx = dy / len;
-                float ny = -dx / len;
-                Pt best = {mx, my};
-                float bestScore = -1.0f;
-                for (float t = -0.05f; t <= 0.05f; t += 0.005f) {
-                    int px = static_cast<int>(clampf(mx + nx * t, 0.01f, 0.99f) * (w - 1));
-                    int py = static_cast<int>(clampf(my + ny * t, 0.01f, 0.99f) * (h - 1));
-                    float g = grad[py * w + px];
-                    if (g > bestScore && g > 24.0f) {
-                        bestScore = g;
-                        best = {clampf(mx + nx * t, 0.02f, 0.98f), clampf(my + ny * t, 0.02f, 0.98f)};
-                    }
-                }
-                return best;
-            };
-
-            Pt mTop = sampleMid(corners[0], corners[1]);
-            Pt mRight = sampleMid(corners[1], corners[2]);
-            Pt mBottom = sampleMid(corners[2], corners[3]);
-            Pt mLeft = sampleMid(corners[3], corners[0]);
+            // Keep initial midpoints cleanly on the straight quad edges so interior text never creates fake waves!
+            Pt mTop = {0.5f * (corners[0].x + corners[1].x), 0.5f * (corners[0].y + corners[1].y)};
+            Pt mRight = {0.5f * (corners[1].x + corners[2].x), 0.5f * (corners[1].y + corners[2].y)};
+            Pt mBottom = {0.5f * (corners[2].x + corners[3].x), 0.5f * (corners[2].y + corners[3].y)};
+            Pt mLeft = {0.5f * (corners[3].x + corners[0].x), 0.5f * (corners[3].y + corners[0].y)};
 
             outArr[0] = corners[0].x; outArr[1] = corners[0].y;
             outArr[2] = corners[1].x; outArr[3] = corners[1].y;
@@ -323,6 +514,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
     jfloat brightness,
     jfloat contrast,
     jfloat sharpness,
+    jboolean flatbedDewarp,
     jobject outBitmap
 ) {
     AndroidBitmapInfo srcInfo, dstInfo;
@@ -461,20 +653,19 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
         }
     }
 
-    std::vector<double> integral;
-    if (filterMode != 0) {
-        integral.assign((dw + 1) * (dh + 1), 0.0);
-        int istride = dw + 1;
-        for (int y = 1; y <= dh; ++y) {
-            double rowSum = 0.0;
-            for (int x = 1; x <= dw; ++x) {
-                rowSum += gray[(y - 1) * dw + (x - 1)];
-                integral[y * istride + x] = integral[(y - 1) * istride + x] + rowSum;
-            }
-        }
+    AndroidBitmap_unlockPixels(env, srcBitmap);
+
+    // Optional automatic text-baseline wave straightening (Flatbed mode)
+    if (flatbedDewarp == JNI_TRUE && filterMode != 0) {
+        straightenTextWaves(warpedRGB, gray, dw, dh);
     }
 
-    int bgRadius = std::max(18, static_cast<int>(std::min(dw, dh) * 0.055f));
+    std::vector<double> integral;
+    if (filterMode != 0) {
+        buildIntegral(gray, dw, dh, integral);
+    }
+
+    int bgRadius = std::max(20, static_cast<int>(std::min(dw, dh) * 0.062f));
     int bwRadius = std::max(12, static_cast<int>(std::min(dw, dh) * 0.032f));
     float contrastFactor = (100.0f + contrast) / 100.0f;
     float brightOffset = brightness * 1.4f;
@@ -488,7 +679,43 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
             float g = warpedRGB[idx * 3 + 1];
             float b = warpedRGB[idx * 3 + 2];
 
-            if (filterMode == 1) { // Magic Color
+            if (filterMode == 5) { // Printer Pro (Flatbed Scanner Look)
+                float localBg = std::max(60.0f, static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, bgRadius)));
+                float gain = 252.0f / localBg;
+                r = clampf(r * gain, 0.0f, 265.0f);
+                g = clampf(g * gain, 0.0f, 265.0f);
+                b = clampf(b * gain, 0.0f, 265.0f);
+
+                float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+                float maxCh = std::max(r, std::max(g, b));
+                float minCh = std::min(r, std::min(g, b));
+                float chroma = maxCh - minCh;
+
+                // Clean white printer paper for neutral highlights; preserve colored seals/signatures
+                if (lum > 224.0f && chroma < 24.0f) {
+                    r = g = b = 255.0f;
+                } else {
+                    float satBoost = (chroma > 16.0f) ? 1.38f : 1.0f;
+                    r = lum + (r - lum) * satBoost;
+                    g = lum + (g - lum) * satBoost;
+                    b = lum + (b - lum) * satBoost;
+
+                    // Crisp dark ink compression
+                    if (lum < 214.0f) {
+                        float t = clampf(lum / 214.0f, 0.0f, 1.0f);
+                        float curved = std::pow(t, 1.38f) * 214.0f;
+                        float ratio = curved / std::max(1.0f, lum);
+                        r *= ratio;
+                        g *= ratio;
+                        b *= ratio;
+                    } else {
+                        float whiten = clampf((lum - 214.0f) / 14.0f, 0.0f, 1.0f);
+                        r += (255.0f - r) * whiten * 0.92f;
+                        g += (255.0f - g) * whiten * 0.92f;
+                        b += (255.0f - b) * whiten * 0.92f;
+                    }
+                }
+            } else if (filterMode == 1) { // Magic Color
                 float localBg = std::max(70.0f, static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, bgRadius)));
                 float gain = 246.0f / localBg;
                 r *= gain; g *= gain; b *= gain;
@@ -538,7 +765,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
         }
     }
 
-    float sharpAmt = (sharpness > 5.0f) ? (sharpness / 100.0f) * 0.65f : 0.0f;
+    float sharpAmt = (sharpness > 5.0f) ? (sharpness / 100.0f) * 0.70f : 0.0f;
     for (int y = 0; y < dh; ++y) {
         uint8_t* outRow = dst + y * dstStride;
         for (int x = 0; x < dw; ++x) {
@@ -564,6 +791,5 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
         }
     }
 
-    AndroidBitmap_unlockPixels(env, srcBitmap);
     AndroidBitmap_unlockPixels(env, outBitmap);
 }

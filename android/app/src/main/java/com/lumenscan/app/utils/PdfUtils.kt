@@ -11,6 +11,9 @@ import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import com.lumenscan.app.model.PageOrientationOption
+import com.lumenscan.app.model.PageSetupConfig
+import com.lumenscan.app.model.PageSizeOption
 import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.model.ScanPage
 import java.io.ByteArrayOutputStream
@@ -26,7 +29,8 @@ object PdfUtils {
         context: Context,
         pages: List<ScanPage>,
         title: String,
-        quality: PdfQuality
+        quality: PdfQuality,
+        pageSetup: PageSetupConfig = PageSetupConfig()
     ): File {
         val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val safeName = title.trim().ifEmpty { "LumenScan-Document" }
@@ -53,13 +57,37 @@ object PdfUtils {
                 raw.recycle()
 
                 val decoded = BitmapFactory.decodeByteArray(compressedBytes, 0, compressedBytes.size)
-                val isLandscape = decoded.width > decoded.height
-                val longPts = 842 // A4 long side in PDF points (72 dpi)
-                val shortPts = ((min(decoded.width, decoded.height).toFloat() /
-                    max(1, max(decoded.width, decoded.height))) * longPts).roundToInt()
+                val imgLandscape = decoded.width > decoded.height
+                val isLandscape = when (pageSetup.orientation) {
+                    PageOrientationOption.AUTO -> imgLandscape
+                    PageOrientationOption.PORTRAIT -> false
+                    PageOrientationOption.LANDSCAPE -> true
+                }
 
-                val pageW = if (isLandscape) longPts else shortPts
-                val pageH = if (isLandscape) shortPts else longPts
+                val (pageW, pageH) = if (pageSetup.pageSize == PageSizeOption.AUTO) {
+                    val longPts = 842
+                    val shortPts = ((min(decoded.width, decoded.height).toFloat() /
+                        max(1, max(decoded.width, decoded.height))) * longPts).roundToInt()
+                    if (isLandscape) longPts to shortPts else shortPts to longPts
+                } else {
+                    if (isLandscape) pageSetup.pageSize.longPts to pageSetup.pageSize.shortPts
+                    else pageSetup.pageSize.shortPts to pageSetup.pageSize.longPts
+                }
+
+                val margin = pageSetup.margin.marginPts
+                val availW = max(40f, pageW - margin * 2f)
+                val availH = max(40f, pageH - margin * 2f)
+
+                val destRect = if (pageSetup.pageSize == PageSizeOption.AUTO && margin == 0f) {
+                    RectF(0f, 0f, pageW.toFloat(), pageH.toFloat())
+                } else {
+                    val fitScale = min(availW / decoded.width, availH / decoded.height)
+                    val drawW = decoded.width * fitScale
+                    val drawH = decoded.height * fitScale
+                    val left = (pageW - drawW) * 0.5f
+                    val top = (pageH - drawH) * 0.5f
+                    RectF(left, top, left + drawW, top + drawH)
+                }
 
                 val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, index + 1).create()
                 val pdfPage = pdf.startPage(pageInfo)
@@ -67,7 +95,7 @@ object PdfUtils {
                 pdfPage.canvas.drawBitmap(
                     decoded,
                     null,
-                    RectF(0f, 0f, pageW.toFloat(), pageH.toFloat()),
+                    destRect,
                     Paint(Paint.FILTER_BITMAP_FLAG)
                 )
                 pdf.finishPage(pdfPage)
@@ -146,6 +174,13 @@ object PdfUtils {
         drawCentered(front, pageH * 0.31f)
         drawCentered(back, pageH * 0.69f)
         return out
+    }
+
+    fun scannedSizeBytes(pages: List<ScanPage>): Long {
+        return pages.sumOf { page ->
+            val f = File(page.processedPath)
+            if (f.exists()) f.length() else 0L
+        }
     }
 
     fun formatBytes(bytes: Long): String {

@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    name: Compile Android Debug & Release APKs
+    name: Compile Incremental Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -30,23 +30,69 @@ jobs:
           yes | "$SDK_MGR" --licenses >/dev/null 2>&1 || true
           "$SDK_MGR" --install "ndk;26.3.11579264" "cmake;3.22.1" "platforms;android-35" "build-tools;35.0.0"
 
+      - name: Cache CI Signing Keystore for Direct In-Place Updates
+        id: cache-keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/lumenscan-ci-keystore
+          key: lumenscan-ci-signing-v1-${{ github.repository_id }}
+
+      - name: Prepare Consistent Release Signing Keystore
+        env:
+          SECRET_KS_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          SECRET_KS_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          KS_DIR="$HOME/.android/lumenscan-ci-keystore"
+          mkdir -p "$KS_DIR"
+          KS_FILE="$KS_DIR/release.jks"
+          PASS_FILE="$KS_DIR/pass.txt"
+
+          if [ -n "$SECRET_KS_B64" ]; then
+            echo "$SECRET_KS_B64" | base64 -d > "$KS_FILE"
+            KS_PASS="$SECRET_KS_PASS"
+            KEY_ALIAS="${SECRET_KEY_ALIAS:-lumenscan}"
+            KEY_PASS="${SECRET_KEY_PASS:-$SECRET_KS_PASS}"
+          else
+            if [ ! -f "$KS_FILE" ] || [ ! -f "$PASS_FILE" ]; then
+              KS_PASS="$(openssl rand -hex 16)"
+              echo "$KS_PASS" > "$PASS_FILE"
+              keytool -genkeypair -v \
+                -keystore "$KS_FILE" \
+                -storepass "$KS_PASS" \
+                -alias lumenscan \
+                -keypass "$KS_PASS" \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=LumenScan, OU=Mobile, O=LumenScan, L=IN, S=AP, C=IN" >/dev/null 2>&1
+            else
+              KS_PASS="$(cat "$PASS_FILE")"
+            fi
+            KEY_ALIAS="lumenscan"
+            KEY_PASS="$KS_PASS"
+          fi
+
+          echo "RELEASE_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+          echo "RELEASE_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+          echo "RELEASE_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "RELEASE_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+
+          echo "Signing Certificate SHA-1 (for Google Drive Android OAuth):"
+          keytool -list -v -keystore "$KS_FILE" -storepass "$KS_PASS" -alias "$KEY_ALIAS" | grep -E "SHA1:|SHA256:" || true
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.10.2'
 
-      - name: Build Debug & Release APKs
+      - name: Build Incremental Release APKs
         working-directory: android
-        run: gradle assembleDebug assembleRelease --stacktrace
+        run: gradle assembleRelease --stacktrace
 
-      - name: Upload Debug APK
+      - name: Upload Release APKs
         uses: actions/upload-artifact@v4
         with:
-          name: LumenScan-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
-
-      - name: Upload Release APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: LumenScan-release-apk
+          name: LumenScan-release-apk-v1.0.${{ github.run_number }}
           path: android/app/build/outputs/apk/release/*.apk

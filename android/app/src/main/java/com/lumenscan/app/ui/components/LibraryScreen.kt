@@ -1,12 +1,15 @@
 package com.lumenscan.app.ui.components
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -45,14 +48,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.lumenscan.app.model.PageSetupConfig
 import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.model.SavedDocument
 import com.lumenscan.app.ui.theme.GlossPanel
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
+import com.lumenscan.app.utils.PdfUtils
+import com.lumenscan.app.utils.ScanStorage
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
@@ -61,6 +68,8 @@ import java.util.Date
 fun LibraryScreen(
     documents: List<SavedDocument>,
     darkTheme: Boolean,
+    defaultQuality: PdfQuality,
+    pageSetup: PageSetupConfig,
     onOpenDocument: (SavedDocument) -> Unit,
     onSharePdfFile: (File) -> Unit,
     onShareDocument: (SavedDocument) -> Unit,
@@ -153,13 +162,20 @@ fun LibraryScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(bottom = 84.dp),
+                contentPadding = PaddingValues(bottom = 88.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(filteredDocs, key = { it.id }) { doc ->
                     val cover = remember(doc.pages.firstOrNull()?.processedPath) {
-                        doc.pages.firstOrNull()?.processedPath?.let { BitmapFactory.decodeFile(it) }
+                        doc.pages.firstOrNull()?.processedPath?.let { ScanStorage.decodeSampledBitmap(it, 360) }
                     }
+                    val sizeText = remember(doc.id, doc.updatedAt, doc.pages.size) {
+                        PdfUtils.formatBytes(PdfUtils.scannedSizeBytes(doc.pages))
+                    }
+                    val dateStr = remember(doc.updatedAt) {
+                        DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(doc.updatedAt))
+                    }
+
                     GlossPanel(
                         darkTheme = darkTheme,
                         modifier = Modifier
@@ -173,45 +189,124 @@ fun LibraryScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (cover != null) {
-                                Image(
-                                    bitmap = cover.asImageBitmap(),
-                                    contentDescription = doc.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(width = 56.dp, height = 74.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                )
+                            // Left ~25% Document Preview Thumbnail
+                            Box(
+                                modifier = Modifier
+                                    .weight(0.25f)
+                                    .aspectRatio(0.74f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (darkTheme) Color(0xFF0A0F1A) else Color(0xFFE2E8F0))
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
+                            ) {
+                                if (cover != null) {
+                                    Image(
+                                        bitmap = cover.asImageBitmap(),
+                                        contentDescription = doc.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                                if (doc.pages.size > 1) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(4.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(0xCC070A10))
+                                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "${doc.pages.size}P",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
                             }
-                            Column(modifier = Modifier.weight(1f)) {
+
+                            // Right ~75% File Name + Size/Date + Action Row
+                            Column(
+                                modifier = Modifier.weight(0.75f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                // Line 1: Document Title
                                 Text(
                                     text = doc.title,
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                val dateStr = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(doc.updatedAt))
-                                Text(
-                                    text = "${doc.pages.size} pages · $dateStr",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
 
-                            IconButton(onClick = { previewingDoc = doc }) {
-                                Icon(Icons.Default.PictureAsPdf, contentDescription = "Preview PDF", tint = LumenSky)
-                            }
-                            IconButton(onClick = { onOpenDocument(doc) }) {
-                                Icon(Icons.Default.Edit, contentDescription = "Edit in Studio")
-                            }
-                            IconButton(onClick = { onShareDocument(doc) }) {
-                                Icon(Icons.Default.Share, contentDescription = "Share PDF")
-                            }
-                            IconButton(onClick = { onUploadDocumentToDrive(doc, PdfQuality.HIGH) }) {
-                                Icon(Icons.Default.CloudUpload, contentDescription = "Export to Drive", tint = LumenSky)
-                            }
-                            IconButton(onClick = { deletingDoc = doc }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete", tint = LumenRose)
+                                // Line 2: Scanned Size + Page Count + Date
+                                val pageLabel = if (doc.pages.size == 1) "1 pg" else "${doc.pages.size} pgs"
+                                Text(
+                                    text = "$sizeText · $pageLabel · $dateStr",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+
+                                // Line 3: Compact Action Icons
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IconButton(
+                                        onClick = { previewingDoc = doc },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.PictureAsPdf,
+                                            contentDescription = "Preview PDF",
+                                            tint = LumenSky,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onOpenDocument(doc) },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Edit,
+                                            contentDescription = "Edit in Studio",
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onShareDocument(doc) },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Share,
+                                            contentDescription = "Share PDF",
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onUploadDocumentToDrive(doc, defaultQuality) },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.CloudUpload,
+                                            contentDescription = "Export to Drive",
+                                            tint = LumenSky,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { deletingDoc = doc },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = "Delete",
+                                            tint = LumenRose,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -226,6 +321,8 @@ fun LibraryScreen(
         BuiltInPdfViewerDialog(
             document = viewing,
             darkTheme = darkTheme,
+            initialQuality = defaultQuality,
+            pageSetup = pageSetup,
             onDismiss = { previewingDoc = null },
             onEditDocument = onOpenDocument,
             onSharePdfFile = onSharePdfFile,

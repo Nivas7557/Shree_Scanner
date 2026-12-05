@@ -40,29 +40,30 @@ data class EdgeMesh(
     companion object {
         fun default8Point(): EdgeMesh = EdgeMesh(
             corners = listOf(
-                NormPoint(x = 0.1f, y = 0.1f),
-                NormPoint(x = 0.9f, y = 0.1f),
-                NormPoint(x = 0.9f, y = 0.9f),
-                NormPoint(x = 0.1f, y = 0.9f)
+                NormPoint(x = 0.08f, y = 0.08f),
+                NormPoint(x = 0.92f, y = 0.08f),
+                NormPoint(x = 0.92f, y = 0.92f),
+                NormPoint(x = 0.08f, y = 0.92f)
             ),
-            topPoints = listOf(NormPoint(x = 0.5f, y = 0.1f)),
-            rightPoints = listOf(NormPoint(x = 0.9f, y = 0.5f)),
-            bottomPoints = listOf(NormPoint(x = 0.5f, y = 0.9f)),
-            leftPoints = listOf(NormPoint(x = 0.1f, y = 0.5f))
+            topPoints = listOf(NormPoint(x = 0.5f, y = 0.08f)),
+            rightPoints = listOf(NormPoint(x = 0.92f, y = 0.5f)),
+            bottomPoints = listOf(NormPoint(x = 0.5f, y = 0.92f)),
+            leftPoints = listOf(NormPoint(x = 0.08f, y = 0.5f))
         )
 
         fun default4Point(): EdgeMesh = EdgeMesh(
             corners = listOf(
-                NormPoint(x = 0.1f, y = 0.1f),
-                NormPoint(x = 0.9f, y = 0.1f),
-                NormPoint(x = 0.9f, y = 0.9f),
-                NormPoint(x = 0.1f, y = 0.9f)
+                NormPoint(x = 0.08f, y = 0.08f),
+                NormPoint(x = 0.92f, y = 0.08f),
+                NormPoint(x = 0.92f, y = 0.92f),
+                NormPoint(x = 0.08f, y = 0.92f)
             )
         )
     }
 }
 
 enum class FilterMode(val code: Int, val label: String, val hint: String) {
+    PRINTER(5, "Printer Pro", "Flatbed paper white & crisp text"),
     MAGIC(1, "Magic Color", "Removes shadows, boosts ink"),
     BW(2, "B&W Crisp", "Adaptive high-contrast text"),
     GRAYSCALE(3, "Grayscale", "Clean neutral monochrome"),
@@ -72,9 +73,44 @@ enum class FilterMode(val code: Int, val label: String, val hint: String) {
 
 enum class PdfQuality(val label: String, val jpegQuality: Int, val scaleFactor: Float) {
     HIGH("High", 92, 1.0f),
-    MEDIUM("Medium", 74, 0.85f),
-    COMPACT("Compact", 48, 0.70f)
+    MEDIUM("Medium", 76, 0.85f),
+    COMPACT("Compact", 52, 0.70f)
 }
+
+enum class PageSizeOption(val label: String, val shortPts: Int, val longPts: Int) {
+    AUTO("Auto Fit", 0, 0),
+    A4("A4", 595, 842),
+    LETTER("Letter", 612, 792),
+    LEGAL("Legal", 612, 1008)
+}
+
+enum class PageOrientationOption(val label: String) {
+    AUTO("Auto"),
+    PORTRAIT("Portrait"),
+    LANDSCAPE("Landscape")
+}
+
+enum class PageMarginOption(val label: String, val marginPts: Float) {
+    BORDERLESS("None", 0f),
+    NARROW("Narrow", 16f),
+    STANDARD("Standard", 34f)
+}
+
+data class PageSetupConfig(
+    val pageSize: PageSizeOption = PageSizeOption.A4,
+    val orientation: PageOrientationOption = PageOrientationOption.AUTO,
+    val margin: PageMarginOption = PageMarginOption.NARROW
+)
+
+data class AppSettings(
+    val darkTheme: Boolean = true,
+    val defaultFilter: FilterMode = FilterMode.PRINTER,
+    val defaultQuality: PdfQuality = PdfQuality.HIGH,
+    val flatbedDewarp: Boolean = true,
+    val autoDetectEdges: Boolean = true,
+    val defaultDocPrefix: String = "Scanned Document",
+    val pageSetup: PageSetupConfig = PageSetupConfig()
+)
 
 data class ScanPage(
     val id: String = UUID.randomUUID().toString(),
@@ -82,10 +118,11 @@ data class ScanPage(
     val processedPath: String,
     val rotation: Int = 0,
     val mesh: EdgeMesh = EdgeMesh.default8Point(),
-    val filter: FilterMode = FilterMode.MAGIC,
+    val filter: FilterMode = FilterMode.PRINTER,
     val brightness: Float = 0f,
     val contrast: Float = 0f,
-    val sharpness: Float = 25f
+    val sharpness: Float = 28f,
+    val flatbedDewarp: Boolean = true
 )
 
 data class SavedDocument(

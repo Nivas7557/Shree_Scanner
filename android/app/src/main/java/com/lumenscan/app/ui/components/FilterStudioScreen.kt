@@ -43,6 +43,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -62,6 +64,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lumenscan.app.model.FilterMode
+import com.lumenscan.app.model.PageMarginOption
+import com.lumenscan.app.model.PageSetupConfig
+import com.lumenscan.app.model.PageSizeOption
 import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.model.ScanPage
 import com.lumenscan.app.nativebridge.NativeScannerEngine
@@ -84,19 +89,22 @@ fun FilterStudioScreen(
     darkTheme: Boolean,
     driveUploading: Boolean,
     isDriveConnected: Boolean,
+    defaultQuality: PdfQuality,
+    pageSetup: PageSetupConfig,
+    onPageSetupChange: (PageSetupConfig) -> Unit,
     onTitleChange: (String) -> Unit,
     onSelectPage: (Int) -> Unit,
     onEditCrop: (Int) -> Unit,
     onDeletePage: (Int) -> Unit,
     onAddPage: () -> Unit,
     onMergeIdCards: () -> Unit,
-    onApplyFilter: (FilterMode, Float, Float, Float) -> Unit,
+    onApplyFilter: (FilterMode, Float, Float, Float, Boolean) -> Unit,
     onSharePdf: (PdfQuality) -> Unit,
     onExportToDrive: (PdfQuality) -> Unit,
     onSaveToLibrary: () -> Unit
 ) {
     val activePage = pages.getOrNull(activeIndex) ?: return
-    var selectedQuality by remember { mutableStateOf(PdfQuality.HIGH) }
+    var selectedQuality by remember(defaultQuality) { mutableStateOf(defaultQuality) }
     var activeDeck by remember { mutableStateOf(StudioDeckTab.FILTERS) }
 
     val previewBitmap = remember(activePage.processedPath) {
@@ -104,7 +112,7 @@ fun FilterStudioScreen(
     }
 
     var filterThumbs by remember { mutableStateOf<Map<FilterMode, Bitmap>>(emptyMap()) }
-    LaunchedEffect(activePage.id, activePage.sourcePath, activePage.rotation, activePage.mesh) {
+    LaunchedEffect(activePage.id, activePage.sourcePath, activePage.rotation, activePage.mesh, activePage.flatbedDewarp) {
         val thumbs = withContext(Dispatchers.Default) {
             val smallSrc = ScanStorage.decodeSampledBitmap(activePage.sourcePath, 420)
                 ?: return@withContext emptyMap()
@@ -117,7 +125,8 @@ fun FilterStudioScreen(
                     filter = mode,
                     brightness = 0f,
                     contrast = 0f,
-                    sharpness = 15f,
+                    sharpness = 18f,
+                    flatbedDewarp = activePage.flatbedDewarp,
                     maxOutputDim = 180
                 )
             }
@@ -136,6 +145,9 @@ fun FilterStudioScreen(
     }
     var sharpness by remember(activePage.id, activePage.sharpness) {
         mutableStateOf(activePage.sharpness)
+    }
+    var flatbedDewarp by remember(activePage.id, activePage.flatbedDewarp) {
+        mutableStateOf(activePage.flatbedDewarp)
     }
 
     Column(
@@ -271,13 +283,12 @@ fun FilterStudioScreen(
             }
         }
 
-        // CamScanner-Style Fixed Bottom Control Deck (Horizontal Tile Strip)
+        // CamScanner-Style Fixed Bottom Control Deck
         GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Clean 3-tab horizontal switcher
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -331,7 +342,7 @@ fun FilterStudioScreen(
                                 val thumb = filterThumbs[mode] ?: previewBitmap
                                 Column(
                                     modifier = Modifier
-                                        .width(78.dp)
+                                        .width(80.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(
                                             if (selected) LumenSky.copy(alpha = 0.16f)
@@ -343,7 +354,7 @@ fun FilterStudioScreen(
                                             shape = RoundedCornerShape(12.dp)
                                         )
                                         .clickable {
-                                            onApplyFilter(mode, brightness, contrast, sharpness)
+                                            onApplyFilter(mode, brightness, contrast, sharpness, flatbedDewarp)
                                         }
                                         .padding(5.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -355,7 +366,7 @@ fun FilterStudioScreen(
                                             contentDescription = mode.label,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier
-                                                .size(width = 66.dp, height = 62.dp)
+                                                .size(width = 68.dp, height = 62.dp)
                                                 .clip(RoundedCornerShape(8.dp))
                                         )
                                     }
@@ -376,6 +387,29 @@ fun FilterStudioScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Flatbed Dewarp (Straighten Text)", style = MaterialTheme.typography.labelMedium)
+                                    Text(
+                                        "Flattens wavy lines for a printer-scan look",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = flatbedDewarp,
+                                    onCheckedChange = { checked ->
+                                        flatbedDewarp = checked
+                                        onApplyFilter(activePage.filter, brightness, contrast, sharpness, checked)
+                                    },
+                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LumenSkyDeep)
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text("Contrast", style = MaterialTheme.typography.labelSmall)
@@ -385,7 +419,7 @@ fun FilterStudioScreen(
                                 value = contrast,
                                 onValueChange = { contrast = it },
                                 onValueChangeFinished = {
-                                    onApplyFilter(activePage.filter, brightness, contrast, sharpness)
+                                    onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp)
                                 },
                                 valueRange = -35f..35f
                             )
@@ -401,7 +435,7 @@ fun FilterStudioScreen(
                                 value = brightness,
                                 onValueChange = { brightness = it },
                                 onValueChangeFinished = {
-                                    onApplyFilter(activePage.filter, brightness, contrast, sharpness)
+                                    onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp)
                                 },
                                 valueRange = -35f..35f
                             )
@@ -417,7 +451,7 @@ fun FilterStudioScreen(
                                 value = sharpness,
                                 onValueChange = { sharpness = it },
                                 onValueChangeFinished = {
-                                    onApplyFilter(activePage.filter, brightness, contrast, sharpness)
+                                    onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp)
                                 },
                                 valueRange = 0f..100f
                             )
@@ -426,6 +460,31 @@ fun FilterStudioScreen(
 
                     StudioDeckTab.EXPORT -> {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            // Quick Page Setup selector synced with Settings
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Page:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                PageSizeOption.entries.forEach { sz ->
+                                    FilterChip(
+                                        selected = pageSetup.pageSize == sz,
+                                        onClick = { onPageSetupChange(pageSetup.copy(pageSize = sz)) },
+                                        label = { Text(sz.label, maxLines = 1) }
+                                    )
+                                }
+                                PageMarginOption.entries.forEach { mg ->
+                                    FilterChip(
+                                        selected = pageSetup.margin == mg,
+                                        onClick = { onPageSetupChange(pageSetup.copy(margin = mg)) },
+                                        label = { Text("Margin: ${mg.label}", maxLines = 1) }
+                                    )
+                                }
+                            }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)

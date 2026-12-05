@@ -27,12 +27,14 @@ object NativeScannerEngine {
         brightness: Float,
         contrast: Float,
         sharpness: Float,
+        flatbedDewarp: Boolean,
         outBitmap: Bitmap
     )
 
     fun detectEdges(bitmap: Bitmap): EdgeMesh {
         val rgba = ensureArgb8888(bitmap)
         val raw = nativeDetectEdges(rgba)
+        if (rgba !== bitmap) rgba.recycle()
         if (raw.size < 16) return EdgeMesh.default8Point()
         return EdgeMesh(
             corners = listOf(
@@ -55,7 +57,8 @@ object NativeScannerEngine {
         brightness: Float,
         contrast: Float,
         sharpness: Float,
-        maxOutputDim: Int = 1600
+        flatbedDewarp: Boolean = true,
+        maxOutputDim: Int = 1800
     ): Bitmap {
         val rgba = ensureArgb8888(source)
         val sw = rgba.width.toFloat()
@@ -94,8 +97,10 @@ object NativeScannerEngine {
             brightness = brightness,
             contrast = contrast,
             sharpness = sharpness,
+            flatbedDewarp = flatbedDewarp,
             outBitmap = outBitmap
         )
+        if (rgba !== source) rgba.recycle()
         return outBitmap
     }
 
