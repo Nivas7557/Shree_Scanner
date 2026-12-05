@@ -13,12 +13,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CropFree
@@ -29,27 +32,31 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -86,9 +93,25 @@ fun CropMeshCanvas(
     var selectedNode by remember { mutableStateOf<Pair<EdgeSide, String>?>(null) }
     var activeHandle by remember { mutableStateOf<ActiveHandle?>(null) }
     var loupeNorm by remember { mutableStateOf<Offset?>(null) }
+    var pointerScreenPos by remember { mutableStateOf<Offset?>(null) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
 
+    val undoStack = remember { mutableStateListOf<EdgeMesh>() }
+    val redoStack = remember { mutableStateListOf<EdgeMesh>() }
+
+    // Always keep latest callbacks/state inside pointerInput without restarting drag gesture!
+    val currentMesh by rememberUpdatedState(mesh)
+    val currentOnMeshChange by rememberUpdatedState(onMeshChange)
+    val currentAddMode by rememberUpdatedState(addPointMode)
+
     val imageBitmap = remember(sourceBitmap) { sourceBitmap.asImageBitmap() }
+    val density = LocalDensity.current
+
+    fun pushUndoSnapshot(snapshot: EdgeMesh) {
+        undoStack.add(snapshot)
+        if (undoStack.size > 30) undoStack.removeAt(0)
+        redoStack.clear()
+    }
 
     val imageRect = remember(canvasSize, sourceBitmap.width, sourceBitmap.height) {
         if (canvasSize.width == 0 || canvasSize.height == 0) {
@@ -119,11 +142,13 @@ fun CropMeshCanvas(
     )
 
     fun insertPointOnNearestEdge(norm: Offset) {
+        val m = currentMesh
+        pushUndoSnapshot(m)
         val sides = EdgeSide.entries
         var bestSide = EdgeSide.TOP
         var bestDist = Float.MAX_VALUE
         for (side in sides) {
-            val curve = sampleEdgeCurve(mesh, side, 20)
+            val curve = sampleEdgeCurve(m, side, 20)
             for (p in curve) {
                 val d = hypot(p.x - norm.x, p.y - norm.y)
                 if (d < bestDist) {
@@ -138,16 +163,16 @@ fun CropMeshCanvas(
             EdgeSide.BOTTOM -> 2 to 3
             EdgeSide.LEFT -> 3 to 0
         }
-        val start = mesh.corners[startIdx]
-        val end = mesh.corners[endIdx]
+        val start = m.corners[startIdx]
+        val end = m.corners[endIdx]
         val vx = end.x - start.x
         val vy = end.y - start.y
         val lenSq = max(1e-5f, vx * vx + vy * vy)
         fun projT(p: NormPoint) = ((p.x - start.x) * vx + (p.y - start.y) * vy) / lenSq
 
         val newPt = NormPoint(x = norm.x, y = norm.y)
-        val updated = (mesh.pointsForSide(bestSide) + newPt).sortedBy { projT(it) }
-        onMeshChange(mesh.updateSide(bestSide, updated))
+        val updated = (m.pointsForSide(bestSide) + newPt).sortedBy { projT(it) }
+        currentOnMeshChange(m.updateSide(bestSide, updated))
         selectedNode = bestSide to newPt.id
         addPointMode = false
     }
@@ -165,33 +190,48 @@ fun CropMeshCanvas(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedButton(onClick = onAutoDetect) {
+                    OutlinedButton(onClick = {
+                        pushUndoSnapshot(currentMesh)
+                        selectedNode = null
+                        onAutoDetect()
+                    }) {
                         Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
                         Text(" Auto Edges", maxLines = 1)
                     }
+
                     FilterChip(
                         selected = addPointMode,
                         onClick = { addPointMode = !addPointMode },
                         label = { Text(if (addPointMode) "Tap Edge…" else "Add Point", maxLines = 1) },
                         leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     )
+
                     if (selectedNode != null) {
                         OutlinedButton(onClick = {
                             val (side, id) = selectedNode!!
-                            onMeshChange(mesh.updateSide(side, mesh.pointsForSide(side).filterNot { it.id == id }))
+                            pushUndoSnapshot(currentMesh)
+                            currentOnMeshChange(
+                                currentMesh.updateSide(
+                                    side,
+                                    currentMesh.pointsForSide(side).filterNot { it.id == id }
+                                )
+                            )
                             selectedNode = null
                         }) {
                             Icon(Icons.Default.Delete, contentDescription = null, tint = LumenRose, modifier = Modifier.size(16.dp))
                             Text(" Remove", color = LumenRose, maxLines = 1)
                         }
                     }
+
                     OutlinedButton(onClick = {
+                        pushUndoSnapshot(currentMesh)
                         selectedNode = null
-                        onMeshChange(EdgeMesh.default4Point())
+                        currentOnMeshChange(EdgeMesh.default4Point())
                     }) {
                         Icon(Icons.Default.CropFree, contentDescription = null, modifier = Modifier.size(16.dp))
                         Text(" 4-Corner", maxLines = 1)
                     }
+
                     OutlinedButton(onClick = onRotate) {
                         Icon(Icons.Default.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp))
                         Text(" Rotate", maxLines = 1)
@@ -203,18 +243,53 @@ fun CropMeshCanvas(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "${mesh.totalPointCount} points · 4 corners, ${mesh.totalPointCount - 4} edge nodes",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        IconButton(
+                            enabled = undoStack.isNotEmpty(),
+                            onClick = {
+                                if (undoStack.isNotEmpty()) {
+                                    redoStack.add(currentMesh)
+                                    val prev = undoStack.removeAt(undoStack.lastIndex)
+                                    selectedNode = null
+                                    currentOnMeshChange(prev)
+                                }
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo point edit", modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            enabled = redoStack.isNotEmpty(),
+                            onClick = {
+                                if (redoStack.isNotEmpty()) {
+                                    undoStack.add(currentMesh)
+                                    val next = redoStack.removeAt(redoStack.lastIndex)
+                                    selectedNode = null
+                                    currentOnMeshChange(next)
+                                }
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo point edit", modifier = Modifier.size(18.dp))
+                        }
+                        Text(
+                            text = "${mesh.totalPointCount} pts",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 4.dp)
+                        )
+                    }
+
                     Button(
                         onClick = onApply,
                         enabled = !applying,
                         colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep)
                     ) {
                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text(if (applying) " Processing…" else " Dewarp & Filter", maxLines = 1)
+                        Text(if (applying) " Processing…" else " Dewarp & Filter", color = Color.White, maxLines = 1)
                     }
                 }
             }
@@ -231,33 +306,37 @@ fun CropMeshCanvas(
                 modifier = Modifier
                     .fillMaxSize()
                     .onSizeChanged { canvasSize = it }
-                    .pointerInput(mesh, addPointMode, imageRect) {
+                    .pointerInput(imageRect) {
                         detectTapGestures { tapOffset ->
                             val norm = toNorm(tapOffset)
-                            if (addPointMode) {
+                            // Only insert a new point when user explicitly enabled Add Point mode!
+                            if (currentAddMode) {
                                 insertPointOnNearestEdge(norm)
                                 return@detectTapGestures
                             }
-                            // Also allow tapping directly near any edge curve to add a custom point
+                            // Otherwise, tapping only selects/deselects an existing edge node for editing or removal
+                            val m = currentMesh
+                            var found: Pair<EdgeSide, String>? = null
                             for (side in EdgeSide.entries) {
-                                val curve = sampleEdgeCurve(mesh, side, 20)
-                                val minScreenDist = curve.minOf { pt ->
-                                    val sp = toScreen(NormPoint(x = pt.x, y = pt.y))
-                                    hypot(sp.x - tapOffset.x, sp.y - tapOffset.y)
+                                for (pt in m.pointsForSide(side)) {
+                                    val sp = toScreen(pt)
+                                    if (hypot(sp.x - tapOffset.x, sp.y - tapOffset.y) < 42f) {
+                                        found = side to pt.id
+                                        break
+                                    }
                                 }
-                                if (minScreenDist < 28f) {
-                                    insertPointOnNearestEdge(norm)
-                                    return@detectTapGestures
-                                }
+                                if (found != null) break
                             }
+                            selectedNode = found
                         }
                     }
-                    .pointerInput(mesh, imageRect) {
+                    .pointerInput(imageRect) {
                         detectDragGestures(
                             onDragStart = { start ->
+                                val m = currentMesh
                                 var bestHandle: ActiveHandle? = null
-                                var bestDist = 64f
-                                mesh.corners.forEachIndexed { idx, pt ->
+                                var bestDist = 72f
+                                m.corners.forEachIndexed { idx, pt ->
                                     val sp = toScreen(pt)
                                     val d = hypot(sp.x - start.x, sp.y - start.y)
                                     if (d < bestDist) {
@@ -266,7 +345,7 @@ fun CropMeshCanvas(
                                     }
                                 }
                                 for (side in EdgeSide.entries) {
-                                    for (pt in mesh.pointsForSide(side)) {
+                                    for (pt in m.pointsForSide(side)) {
                                         val sp = toScreen(pt)
                                         val d = hypot(sp.x - start.x, sp.y - start.y)
                                         if (d < bestDist) {
@@ -283,36 +362,45 @@ fun CropMeshCanvas(
                                     selectedNode = null
                                 }
                                 if (bestHandle != null) {
-                                    loupeNorm = toNorm(start)
+                                    pushUndoSnapshot(m)
+                                    val norm = toNorm(start)
+                                    loupeNorm = norm
+                                    pointerScreenPos = start
                                 }
                             },
                             onDragEnd = {
                                 activeHandle = null
                                 loupeNorm = null
+                                pointerScreenPos = null
                             },
                             onDragCancel = {
                                 activeHandle = null
                                 loupeNorm = null
+                                pointerScreenPos = null
                             },
                             onDrag = { change, _ ->
                                 val handle = activeHandle ?: return@detectDragGestures
                                 change.consume()
-                                val norm = toNorm(change.position)
+                                val pos = change.position
+                                val norm = toNorm(pos)
                                 loupeNorm = norm
+                                pointerScreenPos = pos
+
+                                val m = currentMesh
                                 when (handle) {
                                     is ActiveHandle.Corner -> {
-                                        val nextCorners = mesh.corners.toMutableList()
+                                        val nextCorners = m.corners.toMutableList()
                                         nextCorners[handle.index] = nextCorners[handle.index].copy(
                                             x = norm.x,
                                             y = norm.y
                                         )
-                                        onMeshChange(mesh.copy(corners = nextCorners))
+                                        currentOnMeshChange(m.copy(corners = nextCorners))
                                     }
                                     is ActiveHandle.EdgeNode -> {
-                                        val updated = mesh.pointsForSide(handle.side).map { p ->
+                                        val updated = m.pointsForSide(handle.side).map { p ->
                                             if (p.id == handle.id) p.copy(x = norm.x, y = norm.y) else p
                                         }
-                                        onMeshChange(mesh.updateSide(handle.side, updated))
+                                        currentOnMeshChange(m.updateSide(handle.side, updated))
                                     }
                                 }
                             }
@@ -380,51 +468,69 @@ fun CropMeshCanvas(
                 }
             }
 
-            // Live Zoom Magnifier Loupe
+            // Dynamic Floating Zoom Magnifier Loupe (tracks right above finger, flips below when near top)
             val norm = loupeNorm
-            if (norm != null) {
-                val placeRight = norm.x < 0.35f && norm.y < 0.35f
+            val finger = pointerScreenPos
+            if (norm != null && finger != null && canvasSize.width > 0 && canvasSize.height > 0) {
+                val loupeSizeDp = 122.dp
+                val loupeSizePx = with(density) { loupeSizeDp.toPx() }
+                val gapPx = with(density) { 64.dp.toPx() }
+                val padPx = with(density) { 12.dp.toPx() }
+
+                val rawX = (finger.x - loupeSizePx * 0.5f)
+                    .coerceIn(padPx, max(padPx, canvasSize.width - loupeSizePx - padPx))
+                val aboveY = finger.y - loupeSizePx - gapPx
+                val rawY = if (aboveY >= padPx) {
+                    aboveY
+                } else {
+                    (finger.y + gapPx).coerceAtMost(max(padPx, canvasSize.height - loupeSizePx - padPx))
+                }
+
                 Box(
                     modifier = Modifier
-                        .align(if (placeRight) Alignment.TopEnd else Alignment.TopStart)
-                        .padding(14.dp)
-                        .size(112.dp)
+                        .offset { IntOffset(rawX.roundToInt(), rawY.roundToInt()) }
+                        .size(loupeSizeDp)
+                        .shadow(14.dp, CircleShape)
                         .clip(CircleShape)
-                        .border(2.dp, LumenSky, CircleShape)
-                        .background(Color.Black)
+                        .border(2.5.dp, LumenSky, CircleShape)
+                        .background(Color(0xFF070A10))
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        val zoomSample = (min(sourceBitmap.width, sourceBitmap.height) / 3.8f).roundToInt()
-                            .coerceAtLeast(40)
-                        val cx = (norm.x * sourceBitmap.width).roundToInt()
-                        val cy = (norm.y * sourceBitmap.height).roundToInt()
-                        val srcLeft = (cx - zoomSample / 2).coerceIn(0, max(0, sourceBitmap.width - zoomSample))
-                        val srcTop = (cy - zoomSample / 2).coerceIn(0, max(0, sourceBitmap.height - zoomSample))
+                        val zoom = 2.6f
+                        val scaleToLoupe = (size.width / min(sourceBitmap.width, sourceBitmap.height).toFloat()) * zoom
+                        val drawW = sourceBitmap.width * scaleToLoupe
+                        val drawH = sourceBitmap.height * scaleToLoupe
+                        val cx = norm.x * drawW
+                        val cy = norm.y * drawH
+                        val left = size.width * 0.5f - cx
+                        val top = size.height * 0.5f - cy
 
-                        drawImage(
-                            image = imageBitmap,
-                            srcOffset = IntOffset(srcLeft, srcTop),
-                            srcSize = IntSize(
-                                min(zoomSample, sourceBitmap.width - srcLeft),
-                                min(zoomSample, sourceBitmap.height - srcTop)
-                            ),
-                            dstOffset = IntOffset.Zero,
-                            dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt())
-                        )
+                        clipRect {
+                            drawImage(
+                                image = imageBitmap,
+                                dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+                                dstSize = IntSize(drawW.roundToInt(), drawH.roundToInt())
+                            )
+                        }
 
                         val midX = size.width * 0.5f
                         val midY = size.height * 0.5f
-                        drawLine(
-                            color = LumenSky,
-                            start = Offset(midX - 18f, midY),
-                            end = Offset(midX + 18f, midY),
-                            strokeWidth = 2.5f,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f))
+                        drawCircle(
+                            color = LumenSky.copy(alpha = 0.35f),
+                            radius = 12f,
+                            center = Offset(midX, midY),
+                            style = Stroke(width = 2f)
                         )
                         drawLine(
                             color = LumenSky,
-                            start = Offset(midX, midY - 18f),
-                            end = Offset(midX, midY + 18f),
+                            start = Offset(midX - 20f, midY),
+                            end = Offset(midX + 20f, midY),
+                            strokeWidth = 2.5f
+                        )
+                        drawLine(
+                            color = LumenSky,
+                            start = Offset(midX, midY - 20f),
+                            end = Offset(midX, midY + 20f),
                             strokeWidth = 2.5f
                         )
                     }

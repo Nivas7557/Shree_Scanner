@@ -15,12 +15,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
@@ -72,7 +74,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             var darkTheme by remember { mutableStateOf(true) }
-            var activeTab by remember { mutableStateOf(AppTab.SCANNER) }
+            var activeTab by remember { mutableStateOf(AppTab.LIBRARY) }
             var scannerStage by remember { mutableStateOf(ScannerStage.CAPTURE) }
 
             var activeDocId by remember { mutableStateOf(UUID.randomUUID().toString()) }
@@ -263,19 +265,37 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     },
+                    floatingActionButton = {
+                        if (activeTab == AppTab.LIBRARY) {
+                            FloatingActionButton(
+                                onClick = {
+                                    pages = emptyList()
+                                    activePageIndex = 0
+                                    activeDocId = UUID.randomUUID().toString()
+                                    documentTitle = "Scanned Document"
+                                    activeTab = AppTab.SCANNER
+                                    scannerStage = ScannerStage.CAPTURE
+                                },
+                                containerColor = com.lumenscan.app.ui.theme.LumenSkyDeep,
+                                contentColor = androidx.compose.ui.graphics.Color.White
+                            ) {
+                                Icon(Icons.Default.CameraAlt, contentDescription = "Scan Document")
+                            }
+                        }
+                    },
                     bottomBar = {
                         NavigationBar {
-                            NavigationBarItem(
-                                selected = activeTab == AppTab.SCANNER,
-                                onClick = { activeTab = AppTab.SCANNER },
-                                icon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
-                                label = { Text("Scanner") }
-                            )
                             NavigationBarItem(
                                 selected = activeTab == AppTab.LIBRARY,
                                 onClick = { activeTab = AppTab.LIBRARY },
                                 icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
                                 label = { Text("Library") }
+                            )
+                            NavigationBarItem(
+                                selected = activeTab == AppTab.SCANNER,
+                                onClick = { activeTab = AppTab.SCANNER },
+                                icon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
+                                label = { Text("Scanner") }
                             )
                             NavigationBarItem(
                                 selected = activeTab == AppTab.DRIVE,
@@ -339,8 +359,17 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 },
                                                 onRotate = {
+                                                    val nextRot = (page.rotation + 90) % 360
+                                                    val nextMesh = ScanStorage.decodeSampledBitmap(page.sourcePath, 1600)
+                                                        ?.let { raw ->
+                                                            val rotBmp = NativeScannerEngine.rotateBitmap(raw, nextRot)
+                                                            val detected = NativeScannerEngine.detectEdges(rotBmp)
+                                                            if (rotBmp !== raw) rotBmp.recycle()
+                                                            raw.recycle()
+                                                            detected
+                                                        } ?: page.mesh
                                                     pages = pages.mapIndexed { idx, p ->
-                                                        if (idx == activePageIndex) p.copy(rotation = (p.rotation + 90) % 360) else p
+                                                        if (idx == activePageIndex) p.copy(rotation = nextRot, mesh = nextMesh) else p
                                                     }
                                                 },
                                                 onApply = {
@@ -462,6 +491,7 @@ class MainActivity : ComponentActivity() {
                                                 pages = pages
                                             )
                                             libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
+                                            activeTab = AppTab.LIBRARY
                                             showToast("Saved \"${saved.title}\" to library")
                                         }
                                     )
@@ -504,6 +534,13 @@ class MainActivity : ComponentActivity() {
                                     documentTitle = "Scanned Document"
                                     activeTab = AppTab.SCANNER
                                     scannerStage = ScannerStage.CAPTURE
+                                },
+                                onImportFiles = {
+                                    pages = emptyList()
+                                    activePageIndex = 0
+                                    activeDocId = UUID.randomUUID().toString()
+                                    documentTitle = "Scanned Document"
+                                    filePickerLauncher.launch(arrayOf("image/*", "application/pdf"))
                                 }
                             )
 
