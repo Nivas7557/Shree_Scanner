@@ -1,0 +1,6 @@
+{
+  "name": "LumenScan",
+  "description": "Lightweight glossy dark-mode document scanner with custom multi-point mesh cropping, advanced clarity filters, PDF export, and Google Drive sync.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

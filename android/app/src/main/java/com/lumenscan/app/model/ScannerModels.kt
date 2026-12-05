@@ -1,0 +1,106 @@
+package com.lumenscan.app.model
+
+import java.util.UUID
+
+data class NormPoint(
+    val id: String = UUID.randomUUID().toString(),
+    val x: Float,
+    val y: Float
+)
+
+enum class EdgeSide {
+    TOP, RIGHT, BOTTOM, LEFT
+}
+
+data class EdgeMesh(
+    // Ordered clockwise: [TL, TR, BR, BL]
+    val corners: List<NormPoint>,
+    val topPoints: List<NormPoint> = emptyList(),
+    val rightPoints: List<NormPoint> = emptyList(),
+    val bottomPoints: List<NormPoint> = emptyList(),
+    val leftPoints: List<NormPoint> = emptyList()
+) {
+    val totalPointCount: Int
+        get() = 4 + topPoints.size + rightPoints.size + bottomPoints.size + leftPoints.size
+
+    fun pointsForSide(side: EdgeSide): List<NormPoint> = when (side) {
+        EdgeSide.TOP -> topPoints
+        EdgeSide.RIGHT -> rightPoints
+        EdgeSide.BOTTOM -> bottomPoints
+        EdgeSide.LEFT -> leftPoints
+    }
+
+    fun updateSide(side: EdgeSide, updated: List<NormPoint>): EdgeMesh = when (side) {
+        EdgeSide.TOP -> copy(topPoints = updated)
+        EdgeSide.RIGHT -> copy(rightPoints = updated)
+        EdgeSide.BOTTOM -> copy(bottomPoints = updated)
+        EdgeSide.LEFT -> copy(leftPoints = updated)
+    }
+
+    companion object {
+        fun default8Point(): EdgeMesh = EdgeMesh(
+            corners = listOf(
+                NormPoint(x = 0.1f, y = 0.1f),
+                NormPoint(x = 0.9f, y = 0.1f),
+                NormPoint(x = 0.9f, y = 0.9f),
+                NormPoint(x = 0.1f, y = 0.9f)
+            ),
+            topPoints = listOf(NormPoint(x = 0.5f, y = 0.1f)),
+            rightPoints = listOf(NormPoint(x = 0.9f, y = 0.5f)),
+            bottomPoints = listOf(NormPoint(x = 0.5f, y = 0.9f)),
+            leftPoints = listOf(NormPoint(x = 0.1f, y = 0.5f))
+        )
+
+        fun default4Point(): EdgeMesh = EdgeMesh(
+            corners = listOf(
+                NormPoint(x = 0.1f, y = 0.1f),
+                NormPoint(x = 0.9f, y = 0.1f),
+                NormPoint(x = 0.9f, y = 0.9f),
+                NormPoint(x = 0.1f, y = 0.9f)
+            )
+        )
+    }
+}
+
+enum class FilterMode(val code: Int, val label: String, val hint: String) {
+    MAGIC(1, "Magic Color", "Removes shadows, boosts ink"),
+    BW(2, "B&W Crisp", "Adaptive high-contrast text"),
+    GRAYSCALE(3, "Grayscale", "Clean neutral monochrome"),
+    ECO(4, "Ink Saver", "Lightened print-friendly B&W"),
+    ORIGINAL(0, "Original", "Uncorrected dewarped scan")
+}
+
+enum class PdfQuality(val label: String, val jpegQuality: Int, val scaleFactor: Float) {
+    HIGH("High", 92, 1.0f),
+    MEDIUM("Medium", 74, 0.85f),
+    COMPACT("Compact", 48, 0.70f)
+}
+
+data class ScanPage(
+    val id: String = UUID.randomUUID().toString(),
+    val sourcePath: String,
+    val processedPath: String,
+    val rotation: Int = 0,
+    val mesh: EdgeMesh = EdgeMesh.default8Point(),
+    val filter: FilterMode = FilterMode.MAGIC,
+    val brightness: Float = 0f,
+    val contrast: Float = 0f,
+    val sharpness: Float = 25f
+)
+
+data class SavedDocument(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val pages: List<ScanPage>,
+    val updatedAt: Long = System.currentTimeMillis(),
+    val driveFileId: String? = null
+)
+
+data class DriveFileItem(
+    val id: String,
+    val name: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val modifiedTime: String,
+    val webViewLink: String? = null
+)
