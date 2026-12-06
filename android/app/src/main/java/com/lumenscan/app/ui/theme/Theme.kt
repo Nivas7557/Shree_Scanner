@@ -1,19 +1,33 @@
 package com.lumenscan.app.ui.theme
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.lumenscan.app.model.GlossThemeStyle
 
 val LumenSky = Color(0xFF38BDF8)
 val LumenSkyDeep = Color(0xFF0284C7)
@@ -21,69 +35,332 @@ val LumenCyan = Color(0xFF22D3EE)
 val LumenRose = Color(0xFFF43F5E)
 val LumenEmerald = Color(0xFF10B981)
 val LumenAmber = Color(0xFFF59E0B)
+val LumenAmethyst = Color(0xFFA78BFA)
+val LumenAmethystDeep = Color(0xFF7C3AED)
 
-private val DarkColors = darkColorScheme(
-    primary = LumenSky,
-    onPrimary = Color(0xFF04101B),
-    secondary = LumenCyan,
-    background = Color(0xFF070A10),
-    onBackground = Color(0xFFF1F5F9),
-    surface = Color(0xFF0F1624),
-    onSurface = Color(0xFFF1F5F9),
-    surfaceVariant = Color(0xFF172033),
-    onSurfaceVariant = Color(0xFF94A3B8),
-    outline = Color(0x26FFFFFF),
-    error = LumenRose
+@Immutable
+data class GlossPalette(
+    val accent: Color,
+    val accentDeep: Color,
+    val secondaryGlow: Color,
+    val bgBase: Color,
+    val surfaceBase: Color,
+    val surfaceVariant: Color,
+    val panelTop: Color,
+    val panelBottom: Color,
+    val specularTop: Color,
+    val rimTop: Color,
+    val rimBottom: Color,
+    val ambientPrimary: Color,
+    val ambientSecondary: Color,
+    val chromeBgTop: Color,
+    val chromeBgBottom: Color,
+    val navPillFill: Color,
+    val navPillBorder: Color
 )
 
-private val LightColors = lightColorScheme(
-    primary = LumenSkyDeep,
-    onPrimary = Color.White,
-    secondary = LumenSky,
-    background = Color(0xFFF8FAFC),
-    onBackground = Color(0xFF0F172A),
-    surface = Color.White,
-    onSurface = Color(0xFF0F172A),
-    surfaceVariant = Color(0xFFE2E8F0),
-    onSurfaceVariant = Color(0xFF475569),
-    outline = Color(0xFFCBD5E1),
-    error = LumenRose
-)
+fun resolveGlossPalette(style: GlossThemeStyle, darkTheme: Boolean): GlossPalette {
+    return if (darkTheme) {
+        when (style) {
+            GlossThemeStyle.LIQUID_GLASS -> GlossPalette(
+                accent = LumenSky,
+                accentDeep = LumenSkyDeep,
+                secondaryGlow = LumenCyan,
+                bgBase = Color(0xFF060A12),
+                surfaceBase = Color(0xFF0E1626),
+                surfaceVariant = Color(0xFF162238),
+                panelTop = Color(0xDE1B2942),
+                panelBottom = Color(0xEC0C1322),
+                specularTop = Color(0x28FFFFFF),
+                rimTop = Color(0x47FFFFFF),
+                rimBottom = Color(0x1438BDF8),
+                ambientPrimary = Color(0x2E0EA5E9),
+                ambientSecondary = Color(0x1F22D3EE),
+                chromeBgTop = Color(0xE8131E32),
+                chromeBgBottom = Color(0xF509101D),
+                navPillFill = Color(0x3338BDF8),
+                navPillBorder = Color(0x7038BDF8)
+            )
+            GlossThemeStyle.NEON_CYBER -> GlossPalette(
+                accent = Color(0xFF00E5FF),
+                accentDeep = Color(0xFF0091EA),
+                secondaryGlow = Color(0xFF38BDF8),
+                bgBase = Color(0xFF040811),
+                surfaceBase = Color(0xFF0B1424),
+                surfaceVariant = Color(0xFF11213B),
+                panelTop = Color(0xE2122642),
+                panelBottom = Color(0xF008111F),
+                specularTop = Color(0x3400E5FF),
+                rimTop = Color(0x7500E5FF),
+                rimBottom = Color(0x260284C7),
+                ambientPrimary = Color(0x3B00E5FF),
+                ambientSecondary = Color(0x293B82F6),
+                chromeBgTop = Color(0xEC0E1E36),
+                chromeBgBottom = Color(0xF8060D1A),
+                navPillFill = Color(0x3D00E5FF),
+                navPillBorder = Color(0x9900E5FF)
+            )
+            GlossThemeStyle.AURORA_EMERALD -> GlossPalette(
+                accent = Color(0xFF34D399),
+                accentDeep = Color(0xFF059669),
+                secondaryGlow = Color(0xFF2DD4BF),
+                bgBase = Color(0xFF050D0E),
+                surfaceBase = Color(0xFF0D1D1E),
+                surfaceVariant = Color(0xFF152C2E),
+                panelTop = Color(0xDE163434),
+                panelBottom = Color(0xEE0B1718),
+                specularTop = Color(0x2C6EE7B7),
+                rimTop = Color(0x5A34D399),
+                rimBottom = Color(0x182DD4BF),
+                ambientPrimary = Color(0x3310B981),
+                ambientSecondary = Color(0x222DD4BF),
+                chromeBgTop = Color(0xE8112627),
+                chromeBgBottom = Color(0xF6071314),
+                navPillFill = Color(0x3434D399),
+                navPillBorder = Color(0x7834D399)
+            )
+            GlossThemeStyle.ROYAL_AMETHYST -> GlossPalette(
+                accent = LumenAmethyst,
+                accentDeep = LumenAmethystDeep,
+                secondaryGlow = Color(0xFF60A5FA),
+                bgBase = Color(0xFF080714),
+                surfaceBase = Color(0xFF141229),
+                surfaceVariant = Color(0xFF201D3D),
+                panelTop = Color(0xDF242047),
+                panelBottom = Color(0xEE100E22),
+                specularTop = Color(0x2EC4B5FD),
+                rimTop = Color(0x5CA78BFA),
+                rimBottom = Color(0x1E60A5FA),
+                ambientPrimary = Color(0x368B5CF6),
+                ambientSecondary = Color(0x2438BDF8),
+                chromeBgTop = Color(0xEA1B1836),
+                chromeBgBottom = Color(0xF60C0B1C),
+                navPillFill = Color(0x36A78BFA),
+                navPillBorder = Color(0x7FA78BFA)
+            )
+        }
+    } else {
+        when (style) {
+            GlossThemeStyle.LIQUID_GLASS -> GlossPalette(
+                accent = LumenSkyDeep,
+                accentDeep = Color(0xFF0369A1),
+                secondaryGlow = LumenSky,
+                bgBase = Color(0xFFF2F7FC),
+                surfaceBase = Color(0xFFFFFFFF),
+                surfaceVariant = Color(0xFFE3EEF8),
+                panelTop = Color(0xF4FFFFFF),
+                panelBottom = Color(0xE4ECF5FD),
+                specularTop = Color(0xB8FFFFFF),
+                rimTop = Color(0xE6FFFFFF),
+                rimBottom = Color(0x6694B8D8),
+                ambientPrimary = Color(0x2838BDF8),
+                ambientSecondary = Color(0x1E0EA5E9),
+                chromeBgTop = Color(0xF2FFFFFF),
+                chromeBgBottom = Color(0xEAF0F6FC),
+                navPillFill = Color(0x240284C7),
+                navPillBorder = Color(0x660284C7)
+            )
+            GlossThemeStyle.NEON_CYBER -> GlossPalette(
+                accent = Color(0xFF0284C7),
+                accentDeep = Color(0xFF0369A1),
+                secondaryGlow = Color(0xFF06B6D4),
+                bgBase = Color(0xFFECF8FE),
+                surfaceBase = Color(0xFFFFFFFF),
+                surfaceVariant = Color(0xFFD9F2FC),
+                panelTop = Color(0xF5FFFFFF),
+                panelBottom = Color(0xE4E2F6FF),
+                specularTop = Color(0xCCFFFFFF),
+                rimTop = Color(0x9906B6D4),
+                rimBottom = Color(0x520284C7),
+                ambientPrimary = Color(0x3206B6D4),
+                ambientSecondary = Color(0x2638BDF8),
+                chromeBgTop = Color(0xF4FFFFFF),
+                chromeBgBottom = Color(0xECE6F7FF),
+                navPillFill = Color(0x2806B6D4),
+                navPillBorder = Color(0x8806B6D4)
+            )
+            GlossThemeStyle.AURORA_EMERALD -> GlossPalette(
+                accent = Color(0xFF059669),
+                accentDeep = Color(0xFF047857),
+                secondaryGlow = Color(0xFF14B8A6),
+                bgBase = Color(0xFFEEFBF6),
+                surfaceBase = Color(0xFFFFFFFF),
+                surfaceVariant = Color(0xFFDDF5EC),
+                panelTop = Color(0xF5FFFFFF),
+                panelBottom = Color(0xE4E7F9F1),
+                specularTop = Color(0xCCFFFFFF),
+                rimTop = Color(0x8010B981),
+                rimBottom = Color(0x4D059669),
+                ambientPrimary = Color(0x2A10B981),
+                ambientSecondary = Color(0x2014B8A6),
+                chromeBgTop = Color(0xF4FFFFFF),
+                chromeBgBottom = Color(0xECE9F9F2),
+                navPillFill = Color(0x24059669),
+                navPillBorder = Color(0x75059669)
+            )
+            GlossThemeStyle.ROYAL_AMETHYST -> GlossPalette(
+                accent = LumenAmethystDeep,
+                accentDeep = Color(0xFF6D28D9),
+                secondaryGlow = Color(0xFF6366F1),
+                bgBase = Color(0xFFF5F3FF),
+                surfaceBase = Color(0xFFFFFFFF),
+                surfaceVariant = Color(0xFFEBE5FF),
+                panelTop = Color(0xF5FFFFFF),
+                panelBottom = Color(0xE5F0ECFF),
+                specularTop = Color(0xCCFFFFFF),
+                rimTop = Color(0x858B5CF6),
+                rimBottom = Color(0x4D7C3AED),
+                ambientPrimary = Color(0x2A8B5CF6),
+                ambientSecondary = Color(0x2060A5FA),
+                chromeBgTop = Color(0xF4FFFFFF),
+                chromeBgBottom = Color(0xECF2EEFF),
+                navPillFill = Color(0x227C3AED),
+                navPillBorder = Color(0x757C3AED)
+            )
+        }
+    }
+}
+
+val LocalGlossStyle = staticCompositionLocalOf { GlossThemeStyle.LIQUID_GLASS }
+val LocalGlossPalette = staticCompositionLocalOf {
+    resolveGlossPalette(GlossThemeStyle.LIQUID_GLASS, true)
+}
 
 @Composable
 fun LumenScanTheme(
     darkTheme: Boolean = true,
+    glossStyle: GlossThemeStyle = GlossThemeStyle.LIQUID_GLASS,
     content: @Composable () -> Unit
 ) {
-    MaterialTheme(
-        colorScheme = if (darkTheme) DarkColors else LightColors,
+    val palette = resolveGlossPalette(glossStyle, darkTheme)
+    val animatedPrimary by animateColorAsState(palette.accent, tween(280), label = "themePrimary")
+    val animatedSecondary by animateColorAsState(palette.secondaryGlow, tween(280), label = "themeSecondary")
+    val animatedBg by animateColorAsState(palette.bgBase, tween(280), label = "themeBg")
+    val animatedSurface by animateColorAsState(palette.surfaceBase, tween(280), label = "themeSurface")
+    val animatedVariant by animateColorAsState(palette.surfaceVariant, tween(280), label = "themeVariant")
+
+    val colorScheme = if (darkTheme) {
+        darkColorScheme(
+            primary = animatedPrimary,
+            onPrimary = Color(0xFF04101B),
+            secondary = animatedSecondary,
+            secondaryContainer = palette.navPillFill,
+            onSecondaryContainer = animatedPrimary,
+            background = animatedBg,
+            onBackground = Color(0xFFF1F5F9),
+            surface = animatedSurface,
+            onSurface = Color(0xFFF1F5F9),
+            surfaceVariant = animatedVariant,
+            onSurfaceVariant = Color(0xFF9FB0C8),
+            outline = Color(0x30FFFFFF),
+            error = LumenRose
+        )
+    } else {
+        lightColorScheme(
+            primary = animatedPrimary,
+            onPrimary = Color.White,
+            secondary = animatedSecondary,
+            secondaryContainer = palette.navPillFill,
+            onSecondaryContainer = animatedPrimary,
+            background = animatedBg,
+            onBackground = Color(0xFF0F172A),
+            surface = animatedSurface,
+            onSurface = Color(0xFF0F172A),
+            surfaceVariant = animatedVariant,
+            onSurfaceVariant = Color(0xFF475569),
+            outline = Color(0xFFCBD5E1),
+            error = LumenRose
+        )
+    }
+
+    CompositionLocalProvider(
+        LocalGlossStyle provides glossStyle,
+        LocalGlossPalette provides palette
+    ) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            content = content
+        )
+    }
+}
+
+/**
+ * Ambient liquid-glass backdrop with soft radial corner illumination so screens have
+ * luminous depth instead of flat solid fills.
+ */
+@Composable
+fun LumenGlossBackdrop(
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val palette = LocalGlossPalette.current
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(palette.bgBase)
+            .drawBehind {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(palette.ambientPrimary, Color.Transparent),
+                        center = Offset(size.width * 0.88f, size.height * 0.08f),
+                        radius = size.width * 0.82f
+                    ),
+                    radius = size.width * 0.82f,
+                    center = Offset(size.width * 0.88f, size.height * 0.08f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(palette.ambientSecondary, Color.Transparent),
+                        center = Offset(size.width * 0.12f, size.height * 0.90f),
+                        radius = size.width * 0.78f
+                    ),
+                    radius = size.width * 0.78f,
+                    center = Offset(size.width * 0.12f, size.height * 0.90f)
+                )
+            },
         content = content
     )
 }
 
+/**
+ * Specular liquid-glass surface panel with diagonal frosted depth, top-edge shine highlight,
+ * and gradient glass bevel border.
+ */
 @Composable
 fun GlossPanel(
     darkTheme: Boolean,
     modifier: Modifier = Modifier,
+    cornerRadius: Dp = 18.dp,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val brush = if (darkTheme) {
-        Brush.linearGradient(
-            colors = listOf(Color(0xDC181F2E), Color(0xEB0D111B))
-        )
-    } else {
-        Brush.linearGradient(
-            colors = listOf(Color(0xEBFFFFFF), Color(0xDCF1F5F9))
-        )
-    }
-    val border = if (darkTheme) Color(0x1EFFFFFF) else Color(0xCCCBD5E1)
+    val palette = LocalGlossPalette.current
+    val bodyBrush = Brush.linearGradient(
+        colors = listOf(palette.panelTop, palette.panelBottom)
+    )
+    val rimBrush = Brush.linearGradient(
+        colors = listOf(palette.rimTop, palette.accent.copy(alpha = if (darkTheme) 0.28f else 0.22f), palette.rimBottom)
+    )
+    val specularBrush = Brush.verticalGradient(
+        colors = listOf(palette.specularTop, Color.Transparent)
+    )
 
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(cornerRadius),
         color = Color.Transparent,
-        border = BorderStroke(1.dp, border)
+        border = BorderStroke(1.dp, rimBrush),
+        shadowElevation = if (darkTheme) 6.dp else 4.dp
     ) {
-        Box(modifier = Modifier.background(brush), content = content)
+        Box(modifier = Modifier.background(bodyBrush)) {
+            // Subtle top-edge specular glass reflection
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(26.dp)
+                    .background(specularBrush)
+            )
+            content()
+        }
     }
 }

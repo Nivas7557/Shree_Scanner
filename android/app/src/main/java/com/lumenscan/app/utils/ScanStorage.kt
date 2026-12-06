@@ -3,10 +3,16 @@ package com.lumenscan.app.utils
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import com.lumenscan.app.model.AppSettings
+import com.lumenscan.app.model.BackupCompressionMode
+import com.lumenscan.app.model.BackupDatePreset
+import com.lumenscan.app.model.BackupOptions
+import com.lumenscan.app.model.BackupScope
 import com.lumenscan.app.model.DocumentFolders
 import com.lumenscan.app.model.EdgeMesh
 import com.lumenscan.app.model.FilterMode
+import com.lumenscan.app.model.GlossThemeStyle
 import com.lumenscan.app.model.NormPoint
 import com.lumenscan.app.model.PageMarginOption
 import com.lumenscan.app.model.PageOrientationOption
@@ -18,11 +24,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -274,73 +282,199 @@ object ScanStorage {
         return freed
     }
 
-    // 1-Tap Offline Full Backup (.zip): bundles library.json (including ⭐ Important, ⏳ Short-Term, Expiry Bin & OCR index),
-    // settings_backup.json (custom groups, bin validity, defaults), saved_signature.png, and all scan images!
+    // Filters library documents based on selective BackupOptions (All / Important / Custom Groups + Date Range + Expiry Bin)
+    fun filterDocsForBackup(
+        allDocs: List<SavedDocument>,
+        options: BackupOptions,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<SavedDocument> {
+        val dayMs = 86_400_000L
+        return allDocs.filter { doc ->
+            if (doc.isTrashed && !options.includeExpiryBin) return@filter false
+            val matchesScope = when (options.scope) {
+                BackupScope.ALL -> true
+                BackupScope.IMPORTANT_ONLY -> doc.isImportant
+                BackupScope.CUSTOM_GROUPS -> {
+                    if (options.selectedGroups.isEmpty()) {
+                        true
+                    } else {
+                        options.selectedGroups.any { grp ->
+                            when {
+                                grp == DocumentFolders.IMPORTANT -> doc.isImportant
+                                grp == DocumentFolders.SHORT_TERM -> doc.isShortTerm
+                                else -> doc.folder.equals(grp, ignoreCase = true)
+                            }
+                        }
+                    }
+                }
+            }
+            if (!matchesScope) return@filter false
+
+            when (options.datePreset) {
+                BackupDatePreset.ALL_TIME -> true
+                BackupDatePreset.LAST_7_DAYS -> doc.updatedAt >= nowMillis - 7L * dayMs
+                BackupDatePreset.LAST_30_DAYS -> doc.updatedAt >= nowMillis - 30L * dayMs
+                BackupDatePreset.LAST_3_MONTHS -> doc.updatedAt >= nowMillis - 90L * dayMs
+                BackupDatePreset.CUSTOM_RANGE -> {
+                    val startOk = options.customStartMillis?.let { doc.updatedAt >= it } ?: true
+                    val endOk = options.customEndMillis?.let { doc.updatedAt <= it + dayMs - 1L } ?: true
+                    startOk && endOk
+                }
+            }
+        }
+    }
+
+    // Fast live size estimator for the Selective Backup Builder popup
+    fun estimateBackupBytes(
+        filteredDocs: List<SavedDocument>,
+        options: BackupOptions
+    ): Long {
+        val seen = HashSet<String>()
+        var total = 4_096L // library.json + settings overhead
+        for (doc in filteredDocs) {
+            for (p in doc.pages) {
+                if (options.compressionMode == BackupCompressionMode.SMART_COMPACT) {
+                    val proc = File(p.processedPath)
+                    if (proc.exists() && seen.add(proc.absolutePath)) {
+                        // WebP 92% typically saves ~42% over high-quality JPEG without visible quality loss
+                        total += (proc.length() * 0.58f).toLong().coerceAtLeast(12_000L)
+                    }
+                } else {
+                    val src = File(p.sourcePath)
+                    val proc = File(p.processedPath)
+                    if (src.exists() && seen.add(src.absolutePath)) total += src.length()
+                    if (proc.exists() && seen.add(proc.absolutePath)) total += proc.length()
+                }
+            }
+        }
+        return total
+    }
+
+    // Selective Offline Backup (.zip) with ZIP Level-9 deflation + Smart Compact (WebP 92%, default) or Lossless Full mode!
     fun exportBackupZip(
         context: Context,
         outputStream: OutputStream,
-        settings: AppSettings
+        settings: AppSettings,
+        options: BackupOptions = BackupOptions()
     ): BackupResult {
-        val docs = loadLibrary(context)
+        val docs = filterDocsForBackup(loadLibrary(context), options)
         val writtenImages = HashSet<String>()
         var imageCount = 0
+        val compactMode = options.compressionMode == BackupCompressionMode.SMART_COMPACT
 
         ZipOutputStream(BufferedOutputStream(outputStream)).use { zos ->
-            // 1. Write library.json
+            zos.setLevel(Deflater.BEST_COMPRESSION)
+
+            // Build serialized docs (in Smart Compact mode, remap each page to its compressed .webp entry name)
+            val docsToSerialize = mutableListOf<SavedDocument>()
+            val compactJobs = LinkedHashMap<String, File>() // entryName -> sourceFile
+
+            if (compactMode) {
+                docs.forEach { doc ->
+                    val mappedPages = doc.pages.map { p ->
+                        val preferred = File(p.processedPath).takeIf { it.exists() && it.isFile }
+                            ?: File(p.sourcePath).takeIf { it.exists() && it.isFile }
+                        if (preferred != null) {
+                            val stem = preferred.nameWithoutExtension
+                            val webpName = "$stem.webp"
+                            compactJobs[webpName] = preferred
+                            p.copy(sourcePath = webpName, processedPath = webpName)
+                        } else {
+                            p
+                        }
+                    }
+                    docsToSerialize.add(doc.copy(pages = mappedPages))
+                }
+            } else {
+                docsToSerialize.addAll(docs)
+            }
+
+            // 1. Write library.json (heavily compressed with Deflater Level 9)
             val libArr = JSONArray()
-            docs.forEach { libArr.put(serializeDocument(it)) }
+            docsToSerialize.forEach { libArr.put(serializeDocument(it)) }
             zos.putNextEntry(ZipEntry("library.json"))
             zos.write(libArr.toString().toByteArray(Charsets.UTF_8))
             zos.closeEntry()
 
-            // 2. Write settings_backup.json
-            val settingsJson = JSONObject().apply {
-                put("darkTheme", settings.darkTheme)
-                put("defaultFilter", settings.defaultFilter.name)
-                put("defaultQuality", settings.defaultQuality.name)
-                put("flatbedDewarp", settings.flatbedDewarp)
-                put("autoDetectEdges", settings.autoDetectEdges)
-                put("magnetSnapEnabled", settings.magnetSnapEnabled)
-                put("defaultDocPrefix", settings.defaultDocPrefix)
-                put("defaultWatermark", settings.defaultWatermark)
-                put("binValidityDays", settings.binValidityDays)
-                put("libraryGridView", settings.libraryGridView)
-                put("pageSize", settings.pageSetup.pageSize.name)
-                put("orientation", settings.pageSetup.orientation.name)
-                put("margin", settings.pageSetup.margin.name)
-                put("customFolders", JSONArray().apply {
-                    settings.customFolders.forEach { put(it) }
-                })
-            }
-            zos.putNextEntry(ZipEntry("settings_backup.json"))
-            zos.write(settingsJson.toString().toByteArray(Charsets.UTF_8))
-            zos.closeEntry()
-
-            // 3. Write saved E-Signature PNG if present
-            val sigFile = signatureFile(context)
-            if (sigFile.exists()) {
-                zos.putNextEntry(ZipEntry("saved_signature.png"))
-                FileInputStream(sigFile).use { it.copyTo(zos) }
+            // 2. Write settings_backup.json (if enabled)
+            if (options.includeSettings) {
+                val settingsJson = JSONObject().apply {
+                    put("darkTheme", settings.darkTheme)
+                    put("glossThemeStyle", settings.glossThemeStyle.name)
+                    put("defaultFilter", settings.defaultFilter.name)
+                    put("defaultQuality", settings.defaultQuality.name)
+                    put("flatbedDewarp", settings.flatbedDewarp)
+                    put("autoDetectEdges", settings.autoDetectEdges)
+                    put("magnetSnapEnabled", settings.magnetSnapEnabled)
+                    put("defaultDocPrefix", settings.defaultDocPrefix)
+                    put("defaultWatermark", settings.defaultWatermark)
+                    put("binValidityDays", settings.binValidityDays)
+                    put("libraryGridView", settings.libraryGridView)
+                    put("pageSize", settings.pageSetup.pageSize.name)
+                    put("orientation", settings.pageSetup.orientation.name)
+                    put("margin", settings.pageSetup.margin.name)
+                    put("customFolders", JSONArray().apply {
+                        settings.customFolders.forEach { put(it) }
+                    })
+                }
+                zos.putNextEntry(ZipEntry("settings_backup.json"))
+                zos.write(settingsJson.toString().toByteArray(Charsets.UTF_8))
                 zos.closeEntry()
-            }
 
-            // 4. Write all referenced scan images (source & processed) cleanly under images/<name>
-            val candidateFiles = LinkedHashSet<File>()
-            docs.forEach { doc ->
-                doc.pages.forEach { p ->
-                    val s = File(p.sourcePath)
-                    val o = File(p.processedPath)
-                    if (s.exists() && s.isFile) candidateFiles.add(s)
-                    if (o.exists() && o.isFile) candidateFiles.add(o)
+                // 3. Write saved E-Signature PNG if present
+                val sigFile = signatureFile(context)
+                if (sigFile.exists()) {
+                    zos.putNextEntry(ZipEntry("saved_signature.png"))
+                    FileInputStream(sigFile).use { it.copyTo(zos) }
+                    zos.closeEntry()
                 }
             }
-            for (imgFile in candidateFiles) {
-                val entryName = imgFile.name
-                if (writtenImages.add(entryName)) {
-                    zos.putNextEntry(ZipEntry("images/$entryName"))
-                    FileInputStream(imgFile).use { it.copyTo(zos) }
-                    zos.closeEntry()
-                    imageCount++
+
+            // 4. Write active document images under images/<name>
+            if (compactMode) {
+                val webpFmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Bitmap.CompressFormat.WEBP_LOSSY
+                } else {
+                    @Suppress("DEPRECATION")
+                    Bitmap.CompressFormat.WEBP
+                }
+                for ((webpName, srcFile) in compactJobs) {
+                    if (!writtenImages.add(webpName)) continue
+                    val bmp = BitmapFactory.decodeFile(srcFile.absolutePath)
+                    if (bmp != null) {
+                        val baos = ByteArrayOutputStream()
+                        bmp.compress(webpFmt, 92, baos)
+                        bmp.recycle()
+                        val bytes = baos.toByteArray()
+                        zos.putNextEntry(ZipEntry("images/$webpName"))
+                        zos.write(bytes)
+                        zos.closeEntry()
+                        imageCount++
+                    } else if (srcFile.exists()) {
+                        zos.putNextEntry(ZipEntry("images/${srcFile.name}"))
+                        FileInputStream(srcFile).use { it.copyTo(zos) }
+                        zos.closeEntry()
+                        imageCount++
+                    }
+                }
+            } else {
+                val candidateFiles = LinkedHashSet<File>()
+                docs.forEach { doc ->
+                    doc.pages.forEach { p ->
+                        val s = File(p.sourcePath)
+                        val o = File(p.processedPath)
+                        if (s.exists() && s.isFile) candidateFiles.add(s)
+                        if (o.exists() && o.isFile) candidateFiles.add(o)
+                    }
+                }
+                for (imgFile in candidateFiles) {
+                    val entryName = imgFile.name
+                    if (writtenImages.add(entryName)) {
+                        zos.putNextEntry(ZipEntry("images/$entryName"))
+                        FileInputStream(imgFile).use { it.copyTo(zos) }
+                        zos.closeEntry()
+                        imageCount++
+                    }
                 }
             }
         }
@@ -458,6 +592,9 @@ object ScanStorage {
 
                     currentSettings.copy(
                         darkTheme = o.optBoolean("darkTheme", currentSettings.darkTheme),
+                        glossThemeStyle = runCatching {
+                            GlossThemeStyle.valueOf(o.optString("glossThemeStyle", currentSettings.glossThemeStyle.name))
+                        }.getOrDefault(currentSettings.glossThemeStyle),
                         defaultFilter = runCatching {
                             FilterMode.valueOf(o.optString("defaultFilter", currentSettings.defaultFilter.name))
                         }.getOrDefault(currentSettings.defaultFilter),

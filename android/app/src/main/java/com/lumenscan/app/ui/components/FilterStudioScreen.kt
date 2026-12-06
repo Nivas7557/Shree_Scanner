@@ -4,16 +4,24 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -81,6 +89,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -97,6 +106,7 @@ import androidx.compose.ui.unit.dp
 import com.lumenscan.app.model.FilterMode
 import com.lumenscan.app.model.ScanPage
 import com.lumenscan.app.nativebridge.NativeScannerEngine
+import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
@@ -248,12 +258,19 @@ fun FilterStudioScreen(
                 },
             contentAlignment = Alignment.Center
         ) {
+            val glossPalette = LocalGlossPalette.current
+            val previewScale by animateFloatAsState(
+                targetValue = if (processingFilter) 0.985f else 1f,
+                animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f),
+                label = "studioProcessingScale"
+            )
             val displayedBmp = if (peekingOriginal && originalBitmap != null) originalBitmap else previewBitmap
             val previewKey = "${activePage.id}_${activePage.processedPath}_$peekingOriginal"
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(start = 6.dp, end = 6.dp, top = 48.dp, bottom = 10.dp)
+                    .graphicsLayer(scaleX = previewScale, scaleY = previewScale)
                     .lumenSharedElement(
                         key = "doc-cover-$documentId",
                         enabled = documentId.isNotEmpty() && activeIndex == 0
@@ -262,7 +279,10 @@ fun FilterStudioScreen(
             ) {
                 AnimatedContent(
                     targetState = previewKey to displayedBmp,
-                    transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                    transitionSpec = {
+                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.985f, animationSpec = tween(180))) togetherWith
+                            (fadeOut(tween(130)) + scaleOut(targetScale = 1.01f, animationSpec = tween(130)))
+                    },
                     contentKey = { it.first },
                     label = "studioPreviewSwap"
                 ) { (_, bmp) ->
@@ -282,21 +302,70 @@ fun FilterStudioScreen(
                         )
                     }
                 }
+
+                // Luminous diagonal glass shimmer wave during image enhancement
+                AnimatedVisibility(
+                    visible = processingFilter,
+                    enter = fadeIn(tween(140)),
+                    exit = fadeOut(tween(180)),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    val shimmerTransition = rememberInfiniteTransition(label = "enhanceShimmer")
+                    val waveProgress by shimmerTransition.animateFloat(
+                        initialValue = -0.35f,
+                        targetValue = 1.35f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 950, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart
+                        ),
+                        label = "enhanceWavePos"
+                    )
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val bandWidth = size.width * 0.42f
+                        val startX = waveProgress * (size.width + bandWidth) - bandWidth
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    glossPalette.accent.copy(alpha = 0.14f),
+                                    Color.White.copy(alpha = 0.24f),
+                                    glossPalette.accent.copy(alpha = 0.14f),
+                                    Color.Transparent
+                                ),
+                                start = Offset(startX, 0f),
+                                end = Offset(startX + bandWidth, size.height * 0.45f)
+                            )
+                        )
+                    }
+                }
             }
 
-            if (processingFilter) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xCC070A10))
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
+            AnimatedVisibility(
+                visible = processingFilter,
+                enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.92f, animationSpec = tween(160)),
+                exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.94f, animationSpec = tween(140))
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xD80A111F),
+                    border = BorderStroke(1.dp, glossPalette.accent.copy(alpha = 0.48f)),
+                    shadowElevation = 8.dp
                 ) {
                     Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        CircularProgressIndicator(color = LumenSky, strokeWidth = 2.5.dp, modifier = Modifier.size(18.dp))
-                        Text("Enhancing scan…", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                        CircularProgressIndicator(
+                            color = glossPalette.accent,
+                            strokeWidth = 2.4.dp,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Text(
+                            text = "Enhancing scan…",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
                     }
                 }
             }

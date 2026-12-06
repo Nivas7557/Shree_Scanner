@@ -5,6 +5,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -12,12 +13,13 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,25 +30,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CropDin
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,17 +74,21 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -89,6 +98,7 @@ import com.lumenscan.app.model.EdgeSide
 import com.lumenscan.app.model.NormPoint
 import com.lumenscan.app.nativebridge.NativeScannerEngine
 import com.lumenscan.app.ui.theme.GlossPanel
+import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenCyan
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
@@ -502,8 +512,25 @@ fun CropMeshCanvas(
                 }
                 polyPath.close()
 
-                drawPath(path = polyPath, color = animatedBorderColor.copy(alpha = 0.14f))
-                drawPath(path = polyPath, color = animatedBorderColor, style = Stroke(width = 4.5f))
+                // Soft outside-crop dimming (deepens smoothly during Dewarp & Next to highlight the cropped page)
+                val outsideAlpha = if (applying) 0.74f else 0.34f
+                clipPath(polyPath, clipOp = ClipOp.Difference) {
+                    drawRect(
+                        color = Color(0xFF04070D).copy(alpha = outsideAlpha),
+                        topLeft = Offset(imageRect.left, imageRect.top),
+                        size = Size(imageRect.width, imageRect.height)
+                    )
+                }
+
+                drawPath(
+                    path = polyPath,
+                    color = animatedBorderColor.copy(alpha = if (applying) 0.22f else 0.11f)
+                )
+                drawPath(
+                    path = polyPath,
+                    color = animatedBorderColor,
+                    style = Stroke(width = if (applying) 5.5f else 4.2f)
+                )
 
                 // Custom edge curve handles
                 for (side in EdgeSide.entries) {
@@ -729,106 +756,268 @@ fun CropMeshCanvas(
             }
         }
 
-        // Ergonomic Bottom Thumb-Zone Control Deck
+        // Ergonomic Glossy Bottom Thumb-Zone Control Deck
+        val glossPalette = LocalGlossPalette.current
+        var showModePopup by remember { mutableStateOf(false) }
+        val isPure4Flat = currentMesh.totalPointCount == 4
+        val activeModeLabel = when {
+            addPointMode -> "Tap Edge…"
+            isFullFrame -> "Full Frame"
+            isPure4Flat -> "4-Point"
+            else -> "AI Curve"
+        }
+        val activeModeIcon: ImageVector = when {
+            addPointMode -> Icons.Default.Add
+            isFullFrame -> Icons.Default.CropFree
+            isPure4Flat -> Icons.Default.CropDin
+            else -> Icons.Default.AutoFixHigh
+        }
+        val popupArrowScale by animateFloatAsState(
+            targetValue = if (showModePopup) 1.15f else 1f,
+            animationSpec = tween(160),
+            label = "modeArrowScale"
+        )
+
         GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
             Column(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Clean horizontally scrollable tool strip (zero clipped labels)
+                // Clean, Zero-Clipping 4-Control Primary Bar (AI Scan | Mode List-Up Menu | Rotate | Contextual Delete)
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FilterChip(
-                        selected = magnetEnabled,
-                        onClick = { onMagnetToggle(!magnetEnabled) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = LumenEmerald.copy(alpha = 0.22f),
-                            selectedLabelColor = LumenEmerald
-                        ),
-                        label = { Text(if (magnetEnabled) "Magnet On" else "Manual", maxLines = 1) },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Default.GpsFixed,
-                                contentDescription = null,
-                                tint = if (magnetEnabled) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    )
-
-                    OutlinedButton(
-                        onClick = {
-                            selectedNode = null
-                            alignedCorners = emptySet()
-                            if (!isFullFrame) {
-                                currentOnRecordCheckpoint("Full Frame Crop")
-                                isFullFrame = true
-                                currentOnMeshChange(EdgeMesh.fullFrame())
-                            } else {
-                                isFullFrame = false
-                                onAutoDetect()
-                            }
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Icon(
-                            if (isFullFrame) Icons.Default.DocumentScanner else Icons.Default.CropFree,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(if (isFullFrame) " Auto" else " All", maxLines = 1)
-                    }
-
+                    // 1. AI Scan
                     OutlinedButton(
                         enabled = !isBusyScanning,
                         onClick = {
                             selectedNode = null
                             alignedCorners = emptySet()
                             isFullFrame = false
+                            addPointMode = false
                             onAutoDetect()
                         },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        border = BorderStroke(1.dp, glossPalette.accent.copy(alpha = 0.45f)),
+                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
                     ) {
-                        Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Text(" AI Scan", maxLines = 1)
+                        Icon(
+                            Icons.Default.DocumentScanner,
+                            contentDescription = null,
+                            tint = glossPalette.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(" AI Scan", maxLines = 1, fontSize = 12.5.sp)
                     }
 
-                    val isPure4Flat = currentMesh.totalPointCount == 4
-                    FilterChip(
-                        selected = isPure4Flat,
-                        enabled = !isBusyScanning,
-                        onClick = {
-                            selectedNode = null
-                            if (isPure4Flat) {
-                                // Restore AI adaptive 8..20 contour detection
-                                onAutoDetect()
-                            } else {
-                                currentOnRecordCheckpoint("Flatten Mesh")
-                                currentOnMeshChange(
-                                    currentMesh.copy(
-                                        topPoints = emptyList(),
-                                        rightPoints = emptyList(),
-                                        bottomPoints = emptyList(),
-                                        leftPoints = emptyList()
-                                    )
+                    // 2. Unified Crop Mode List-Up Popup (AI Curve / 4-Point Flat / Full Frame / Add Point / Edge Magnet)
+                    Box(modifier = Modifier.weight(1f)) {
+                        val modeActiveHighlight = addPointMode || showModePopup
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(
+                                    if (modeActiveHighlight) glossPalette.navPillFill
+                                    else glossPalette.accent.copy(alpha = if (darkTheme) 0.12f else 0.09f)
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (modeActiveHighlight) glossPalette.navPillBorder
+                                    else glossPalette.rimTop.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(20.dp)
+                                )
+                                .clickable(enabled = !isBusyScanning) {
+                                    if (addPointMode) {
+                                        addPointMode = false
+                                    } else {
+                                        showModePopup = true
+                                    }
+                                }
+                                .padding(horizontal = 11.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = activeModeIcon,
+                                    contentDescription = null,
+                                    tint = if (addPointMode) LumenEmerald else glossPalette.accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = activeModeLabel,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.5.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
                                 )
                             }
-                        },
-                        label = { Text(if (isPure4Flat) "4-Flat" else "Flatten", maxLines = 1) }
-                    )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                if (magnetEnabled) {
+                                    Icon(
+                                        Icons.Default.GpsFixed,
+                                        contentDescription = "Magnet On",
+                                        tint = LumenEmerald,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                                Icon(
+                                    Icons.Default.KeyboardArrowUp,
+                                    contentDescription = "Open crop modes",
+                                    tint = glossPalette.accent,
+                                    modifier = Modifier.size((16 * popupArrowScale).dp)
+                                )
+                            }
+                        }
 
-                    FilterChip(
-                        selected = addPointMode,
-                        onClick = { addPointMode = !addPointMode },
-                        label = { Text(if (addPointMode) "Tap Edge…" else "Add Pt", maxLines = 1) },
-                        leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                    )
+                        // Glossy List-Up Mode Selector Popup
+                        DropdownMenu(
+                            expanded = showModePopup,
+                            onDismissRequest = { showModePopup = false },
+                            offset = DpOffset(x = 0.dp, y = (-8).dp),
+                            shape = RoundedCornerShape(16.dp),
+                            containerColor = if (darkTheme) Color(0xF5111B2E) else Color(0xFAFFFFFF),
+                            border = BorderStroke(1.dp, glossPalette.rimTop),
+                            modifier = Modifier.width(248.dp)
+                        ) {
+                            CropModePopupItem(
+                                icon = Icons.Default.AutoFixHigh,
+                                title = "AI Auto Curve",
+                                subtitle = "Adaptive 8–20 pts for curved pages",
+                                selected = !isFullFrame && !isPure4Flat && !addPointMode,
+                                accent = glossPalette.accent,
+                                onClick = {
+                                    showModePopup = false
+                                    selectedNode = null
+                                    alignedCorners = emptySet()
+                                    isFullFrame = false
+                                    addPointMode = false
+                                    onAutoDetect()
+                                }
+                            )
+                            CropModePopupItem(
+                                icon = Icons.Default.CropDin,
+                                title = "4-Point Flat",
+                                subtitle = "Straight 4 corners for flat sheets",
+                                selected = !isFullFrame && isPure4Flat && !addPointMode,
+                                accent = glossPalette.accent,
+                                onClick = {
+                                    showModePopup = false
+                                    selectedNode = null
+                                    isFullFrame = false
+                                    addPointMode = false
+                                    currentOnRecordCheckpoint("4-Point Flat Crop")
+                                    currentOnMeshChange(
+                                        currentMesh.copy(
+                                            topPoints = emptyList(),
+                                            rightPoints = emptyList(),
+                                            bottomPoints = emptyList(),
+                                            leftPoints = emptyList()
+                                        )
+                                    )
+                                }
+                            )
+                            CropModePopupItem(
+                                icon = Icons.Default.CropFree,
+                                title = "Full Frame (All)",
+                                subtitle = "Keep full photo without cropping",
+                                selected = isFullFrame && !addPointMode,
+                                accent = glossPalette.accent,
+                                onClick = {
+                                    showModePopup = false
+                                    selectedNode = null
+                                    alignedCorners = emptySet()
+                                    addPointMode = false
+                                    isFullFrame = true
+                                    currentOnRecordCheckpoint("Full Frame Crop")
+                                    currentOnMeshChange(EdgeMesh.fullFrame())
+                                }
+                            )
+                            CropModePopupItem(
+                                icon = Icons.Default.Add,
+                                title = "Add Custom Point",
+                                subtitle = "Tap any border to place extra node",
+                                selected = addPointMode,
+                                accent = LumenEmerald,
+                                onClick = {
+                                    showModePopup = false
+                                    addPointMode = true
+                                }
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                            )
+                            // Edge Magnet inline toggle inside the same clear list-up menu
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onMagnetToggle(!magnetEnabled)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.GpsFixed,
+                                    contentDescription = null,
+                                    tint = if (magnetEnabled) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Edge Magnet",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = if (magnetEnabled) "Auto-snaps to paper border" else "Manual freehand drag",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            if (magnetEnabled) LumenEmerald.copy(alpha = 0.2f)
+                                            else MaterialTheme.colorScheme.surfaceVariant
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = if (magnetEnabled) "ON" else "OFF",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (magnetEnabled) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
 
+                    // 3. Rotate (always visible, zero clipping!)
+                    OutlinedButton(
+                        enabled = !isBusyScanning,
+                        onClick = onRotate,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(" Rotate", maxLines = 1, fontSize = 12.5.sp)
+                    }
+
+                    // 4. Contextual Delete when a curve point is selected
                     if (selectedNode != null) {
                         OutlinedButton(
                             onClick = {
@@ -842,19 +1031,11 @@ fun CropMeshCanvas(
                                 )
                                 selectedNode = null
                             },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            border = BorderStroke(1.dp, LumenRose.copy(alpha = 0.6f)),
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 6.dp)
                         ) {
-                            Icon(Icons.Default.Delete, contentDescription = null, tint = LumenRose, modifier = Modifier.size(15.dp))
-                            Text(" Del", color = LumenRose, maxLines = 1)
+                            Icon(Icons.Default.Delete, contentDescription = "Delete point", tint = LumenRose, modifier = Modifier.size(16.dp))
                         }
-                    }
-
-                    OutlinedButton(
-                        onClick = onRotate,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.RotateRight, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Text(" Rotate", maxLines = 1)
                     }
                 }
 
@@ -1146,3 +1327,53 @@ private fun sampleEdgeCurve(mesh: EdgeMesh, side: EdgeSide, samples: Int): List<
         Offset(x, y)
     }
 }
+
+@Composable
+private fun CropModePopupItem(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (selected) accent.copy(alpha = 0.14f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
+                ),
+                color = if (selected) accent else MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (selected) {
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = "Selected",
+                tint = accent,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+

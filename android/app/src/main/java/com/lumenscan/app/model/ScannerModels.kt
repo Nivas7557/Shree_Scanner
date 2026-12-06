@@ -172,8 +172,58 @@ data class ExternalImportFile(
             displayName.endsWith(".pdf", ignoreCase = true)
 }
 
+enum class GlossThemeStyle(
+    val label: String,
+    val subtitle: String
+) {
+    LIQUID_GLASS("Liquid Glass", "Crystal sky sheen & frosted depth"),
+    NEON_CYBER("Neon Cyan", "Vivid electric cyan luminous rims"),
+    AURORA_EMERALD("Aurora Mint", "Deep emerald aurora & jade glass"),
+    ROYAL_AMETHYST("Amethyst Gloss", "Midnight velvet & jewel gloss")
+}
+
+enum class BackupScope(val label: String) {
+    ALL("All Scans"),
+    IMPORTANT_ONLY("⭐ Important"),
+    CUSTOM_GROUPS("Custom Groups")
+}
+
+enum class BackupDatePreset(val label: String) {
+    ALL_TIME("All Time"),
+    LAST_7_DAYS("Last 7 Days"),
+    LAST_30_DAYS("Last 30 Days"),
+    LAST_3_MONTHS("Last 3 Months"),
+    CUSTOM_RANGE("Custom Dates")
+}
+
+enum class BackupCompressionMode(
+    val label: String,
+    val subtitle: String
+) {
+    SMART_COMPACT(
+        "Smart Compact",
+        "WebP 92% + Max ZIP · ~45–55% smaller, crystal clear"
+    ),
+    LOSSLESS_FULL(
+        "Lossless Full",
+        "100% original JPEGs + raw sources · Max ZIP Level 9"
+    )
+}
+
+data class BackupOptions(
+    val scope: BackupScope = BackupScope.ALL,
+    val selectedGroups: Set<String> = emptySet(),
+    val datePreset: BackupDatePreset = BackupDatePreset.ALL_TIME,
+    val customStartMillis: Long? = null,
+    val customEndMillis: Long? = null,
+    val includeExpiryBin: Boolean = false,
+    val includeSettings: Boolean = true,
+    val compressionMode: BackupCompressionMode = BackupCompressionMode.SMART_COMPACT
+)
+
 data class AppSettings(
     val darkTheme: Boolean = true,
+    val glossThemeStyle: GlossThemeStyle = GlossThemeStyle.LIQUID_GLASS,
     val defaultFilter: FilterMode = FilterMode.PRINTER,
     val defaultQuality: PdfQuality = PdfQuality.HIGH,
     val flatbedDewarp: Boolean = true,

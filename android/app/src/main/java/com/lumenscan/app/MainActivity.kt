@@ -31,7 +31,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -48,15 +48,18 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,6 +70,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -79,6 +83,9 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.lumenscan.app.drive.DriveAccountInfo
 import com.lumenscan.app.drive.GoogleDriveService
 import com.lumenscan.app.model.AppSettings
+import com.lumenscan.app.model.BackupCompressionMode
+import com.lumenscan.app.model.BackupOptions
+import com.lumenscan.app.model.BackupScope
 import com.lumenscan.app.model.DocumentFolders
 import com.lumenscan.app.model.EdgeMesh
 import com.lumenscan.app.model.ExportOptions
@@ -91,6 +98,7 @@ import com.lumenscan.app.model.ScanPage
 import com.lumenscan.app.model.TargetPdfSize
 import com.lumenscan.app.nativebridge.NativeScannerEngine
 import com.lumenscan.app.state.rememberDocumentEditStateManager
+import com.lumenscan.app.ui.components.BackupBuilderDialog
 import com.lumenscan.app.ui.components.CameraCaptureScreen
 import com.lumenscan.app.ui.components.CropMeshCanvas
 import com.lumenscan.app.ui.components.DocumentExportHubScreen
@@ -114,6 +122,8 @@ import com.lumenscan.app.ui.components.WhiteoutRedactDialog
 import com.lumenscan.app.ui.components.WordViewDialog
 import com.lumenscan.app.ui.components.isBinDocExpiringToday
 import com.lumenscan.app.ui.components.rememberLumenToastController
+import com.lumenscan.app.ui.theme.LocalGlossPalette
+import com.lumenscan.app.ui.theme.LumenGlossBackdrop
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenScanTheme
 import com.lumenscan.app.ui.theme.LumenSkyDeep
@@ -227,6 +237,8 @@ class MainActivity : ComponentActivity() {
             var fallbackDeleteInput by remember { mutableStateOf("") }
             var requestedLibraryTab by remember { mutableStateOf<String?>(null) }
             var backupBusy by remember { mutableStateOf(false) }
+            var showBackupBuilderDialog by remember { mutableStateOf(false) }
+            var pendingBackupOptions by remember { mutableStateOf(BackupOptions()) }
 
             val activeLibraryDocs = remember(libraryDocs) { libraryDocs.filter { !it.isTrashed } }
             val trashedLibraryDocs = remember(libraryDocs) { libraryDocs.filter { it.isTrashed } }
@@ -1002,20 +1014,22 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // 1-Tap Local Full Backup (.zip) exporter via Android Storage Access Framework
+            // Selective Compressed Backup (.zip) exporter via Android Storage Access Framework
             val exportBackupLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.CreateDocument("application/zip")
             ) { destUri: Uri? ->
                 if (destUri == null) return@rememberLauncherForActivityResult
+                val chosenOptions = pendingBackupOptions
                 scope.launch {
                     backupBusy = true
                     try {
                         val result = withContext(Dispatchers.IO) {
                             contentResolver.openOutputStream(destUri)?.use { out ->
-                                ScanStorage.exportBackupZip(this@MainActivity, out, appSettings)
+                                ScanStorage.exportBackupZip(this@MainActivity, out, appSettings, chosenOptions)
                             } ?: throw IllegalStateException("Unable to open backup destination")
                         }
-                        showToast("Backup saved: ${result.documentCount} scans (${result.imageCount} images)")
+                        val modeTag = if (chosenOptions.compressionMode == BackupCompressionMode.SMART_COMPACT) "Compact" else "Lossless"
+                        showToast("$modeTag backup saved: ${result.documentCount} scans (${result.imageCount} images)")
                     } catch (e: Exception) {
                         showToast("Backup failed: ${e.message ?: "Unknown error"}")
                     } finally {
@@ -1353,84 +1367,137 @@ class MainActivity : ComponentActivity() {
                 label = "toastBottomOffset"
             )
 
-            LumenScanTheme(darkTheme = appSettings.darkTheme) {
-                Box(modifier = Modifier.fillMaxSize()) {
+            LumenScanTheme(
+                darkTheme = appSettings.darkTheme,
+                glossStyle = appSettings.glossThemeStyle
+            ) {
+                val glossPalette = LocalGlossPalette.current
+                val navItemColors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = glossPalette.accent,
+                    selectedTextColor = glossPalette.accent,
+                    indicatorColor = glossPalette.navPillFill,
+                    unselectedIconColor = if (appSettings.darkTheme) Color(0xFF9FB0C8) else Color(0xFF64748B),
+                    unselectedTextColor = if (appSettings.darkTheme) Color(0xFF9FB0C8) else Color(0xFF64748B)
+                )
+
+                LumenGlossBackdrop(modifier = Modifier.fillMaxSize()) {
                     Scaffold(
+                        containerColor = Color.Transparent,
                         topBar = {
-                        TopAppBar(
-                            navigationIcon = {
-                                if (isFullScreenWork) {
-                                    IconButton(onClick = { handleStepBack() }) {
-                                        Icon(
-                                            Icons.AutoMirrored.Filled.ArrowBack,
-                                            contentDescription = "Back"
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(glossPalette.chromeBgTop, glossPalette.chromeBgBottom)
                                         )
-                                    }
-                                }
-                            },
-                            title = {
-                                Text(
-                                    text = when {
-                                        activeTab == AppTab.SCANNER && scannerStage == ScannerStage.CROP -> "Adjust Crop"
-                                        activeTab == AppTab.SCANNER && scannerStage == ScannerStage.ENHANCE -> "Filter Studio"
-                                        activeTab == AppTab.SCANNER && scannerStage == ScannerStage.EXPORT_HUB -> "Export Document"
-                                        else -> "LumenScan"
+                                    )
+                            ) {
+                                TopAppBar(
+                                    colors = TopAppBarDefaults.topAppBarColors(
+                                        containerColor = Color.Transparent,
+                                        scrolledContainerColor = Color.Transparent
+                                    ),
+                                    navigationIcon = {
+                                        if (isFullScreenWork) {
+                                            IconButton(onClick = { handleStepBack() }) {
+                                                Icon(
+                                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                                    contentDescription = "Back"
+                                                )
+                                            }
+                                        }
+                                    },
+                                    title = {
+                                        Text(
+                                            text = when {
+                                                activeTab == AppTab.SCANNER && scannerStage == ScannerStage.CROP -> "Adjust Crop"
+                                                activeTab == AppTab.SCANNER && scannerStage == ScannerStage.ENHANCE -> "Filter Studio"
+                                                activeTab == AppTab.SCANNER && scannerStage == ScannerStage.EXPORT_HUB -> "Export Document"
+                                                else -> "LumenScan"
+                                            }
+                                        )
+                                    },
+                                    actions = {
+                                        if (activeTab == AppTab.LIBRARY) {
+                                            GlowingExpiryBinAction(
+                                                trashedCount = trashedLibraryDocs.size,
+                                                hasExpiringToday = hasBinExpiringToday,
+                                                onClick = { showExpiryBinSheet = true }
+                                            )
+                                        }
+                                        IconButton(onClick = {
+                                            updateSettings(appSettings.copy(darkTheme = !appSettings.darkTheme))
+                                        }) {
+                                            Icon(
+                                                imageVector = if (appSettings.darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                                contentDescription = "Toggle theme",
+                                                tint = glossPalette.accent
+                                            )
+                                        }
                                     }
                                 )
-                            },
-                            actions = {
-                                if (activeTab == AppTab.LIBRARY) {
-                                    GlowingExpiryBinAction(
-                                        trashedCount = trashedLibraryDocs.size,
-                                        hasExpiringToday = hasBinExpiringToday,
-                                        onClick = { showExpiryBinSheet = true }
+                                HorizontalDivider(
+                                    thickness = 0.75.dp,
+                                    color = glossPalette.rimTop.copy(alpha = 0.4f)
+                                )
+                            }
+                        },
+                        bottomBar = {
+                            // Translucent Liquid-Glass Bottom Navigation Bar with luminous theme-matched active pill
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(glossPalette.chromeBgTop, glossPalette.chromeBgBottom)
+                                        )
                                     )
-                                }
-                                IconButton(onClick = {
-                                    updateSettings(appSettings.copy(darkTheme = !appSettings.darkTheme))
-                                }) {
-                                    Icon(
-                                        imageVector = if (appSettings.darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                                        contentDescription = "Toggle theme"
+                            ) {
+                                HorizontalDivider(
+                                    thickness = 0.75.dp,
+                                    color = glossPalette.rimTop.copy(alpha = 0.45f)
+                                )
+                                NavigationBar(
+                                    containerColor = Color.Transparent,
+                                    tonalElevation = 0.dp
+                                ) {
+                                    NavigationBarItem(
+                                        selected = activeTab == AppTab.LIBRARY,
+                                        onClick = { activeTab = AppTab.LIBRARY },
+                                        colors = navItemColors,
+                                        icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+                                        label = { Text("Library") }
+                                    )
+                                    NavigationBarItem(
+                                        selected = activeTab == AppTab.SCANNER,
+                                        onClick = {
+                                            // Never land on an empty Crop/Filter/Export stage when no pages exist
+                                            if (pages.isEmpty()) scannerStage = ScannerStage.CAPTURE
+                                            activeTab = AppTab.SCANNER
+                                        },
+                                        colors = navItemColors,
+                                        icon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
+                                        label = { Text("Scanner") }
+                                    )
+                                    NavigationBarItem(
+                                        selected = activeTab == AppTab.DRIVE,
+                                        onClick = { activeTab = AppTab.DRIVE },
+                                        colors = navItemColors,
+                                        icon = { Icon(Icons.Default.Cloud, contentDescription = null) },
+                                        label = { Text("Drive") }
+                                    )
+                                    NavigationBarItem(
+                                        selected = activeTab == AppTab.SETTINGS,
+                                        onClick = { activeTab = AppTab.SETTINGS },
+                                        colors = navItemColors,
+                                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                                        label = { Text("Settings") }
                                     )
                                 }
                             }
-                        )
-                    },
-                    bottomBar = {
-                        // Persistent bottom navigation bar stays accessible on every screen (Home, Crop, Filter, Export, Drive, Settings)
-                        NavigationBar {
-                            NavigationBarItem(
-                                selected = activeTab == AppTab.LIBRARY,
-                                onClick = { activeTab = AppTab.LIBRARY },
-                                icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
-                                label = { Text("Library") }
-                            )
-                            NavigationBarItem(
-                                selected = activeTab == AppTab.SCANNER,
-                                onClick = {
-                                    // Never land on an empty Crop/Filter/Export stage when no pages exist
-                                    if (pages.isEmpty()) scannerStage = ScannerStage.CAPTURE
-                                    activeTab = AppTab.SCANNER
-                                },
-                                icon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
-                                label = { Text("Scanner") }
-                            )
-                            NavigationBarItem(
-                                selected = activeTab == AppTab.DRIVE,
-                                onClick = { activeTab = AppTab.DRIVE },
-                                icon = { Icon(Icons.Default.Cloud, contentDescription = null) },
-                                label = { Text("Drive") }
-                            )
-                            NavigationBarItem(
-                                selected = activeTab == AppTab.SETTINGS,
-                                onClick = { activeTab = AppTab.SETTINGS },
-                                icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                                label = { Text("Settings") }
-                            )
                         }
-                    }
-                ) { innerPadding ->
+                    ) { innerPadding ->
                     SharedTransitionLayout(
                         modifier = Modifier
                             .fillMaxSize()
@@ -2642,9 +2709,7 @@ class MainActivity : ComponentActivity() {
                                 onClearCacheFeedback = { msg -> showToast(msg) },
                                 backupBusy = backupBusy,
                                 onExportBackupZip = {
-                                    val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmm", java.util.Locale.US)
-                                        .format(java.util.Date())
-                                    exportBackupLauncher.launch("LumenScan_Backup_$stamp.zip")
+                                    showBackupBuilderDialog = true
                                 },
                                 onRestoreBackupZip = {
                                     restoreBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
@@ -2663,6 +2728,28 @@ class MainActivity : ComponentActivity() {
                     bottomPadding = toastBottomOffset,
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
+                }
+
+                // Selective Compressed Backup Builder Popup
+                if (showBackupBuilderDialog) {
+                    BackupBuilderDialog(
+                        allDocuments = libraryDocs,
+                        customFolders = appSettings.customFolders,
+                        darkTheme = appSettings.darkTheme,
+                        onDismiss = { showBackupBuilderDialog = false },
+                        onConfirmExport = { chosen ->
+                            pendingBackupOptions = chosen
+                            showBackupBuilderDialog = false
+                            val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmm", java.util.Locale.US)
+                                .format(java.util.Date())
+                            val scopeTag = when (chosen.scope) {
+                                BackupScope.ALL -> "Backup"
+                                BackupScope.IMPORTANT_ONLY -> "Important"
+                                BackupScope.CUSTOM_GROUPS -> "Groups"
+                            }
+                            exportBackupLauncher.launch("LumenScan_${scopeTag}_$stamp.zip")
+                        }
+                    )
                 }
 
                 // Expiry Bin (Recycle Bin) Modal Sheet

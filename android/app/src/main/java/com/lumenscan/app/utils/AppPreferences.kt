@@ -4,6 +4,7 @@ import android.content.Context
 import com.lumenscan.app.model.AppSettings
 import com.lumenscan.app.model.DocumentFolders
 import com.lumenscan.app.model.FilterMode
+import com.lumenscan.app.model.GlossThemeStyle
 import com.lumenscan.app.model.LinkedImportFolder
 import com.lumenscan.app.model.PageMarginOption
 import com.lumenscan.app.model.PageOrientationOption
@@ -17,6 +18,9 @@ object AppPreferences {
 
     fun load(context: Context): AppSettings {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val glossThemeStyle = runCatching {
+            GlossThemeStyle.valueOf(prefs.getString("glossThemeStyle", GlossThemeStyle.LIQUID_GLASS.name)!!)
+        }.getOrDefault(GlossThemeStyle.LIQUID_GLASS)
         val filter = runCatching {
             FilterMode.valueOf(prefs.getString("defaultFilter", FilterMode.PRINTER.name)!!)
         }.getOrDefault(FilterMode.PRINTER)
@@ -80,6 +84,7 @@ object AppPreferences {
 
         return AppSettings(
             darkTheme = prefs.getBoolean("darkTheme", true),
+            glossThemeStyle = glossThemeStyle,
             defaultFilter = filter,
             defaultQuality = quality,
             flatbedDewarp = prefs.getBoolean("flatbedDewarp", true),
@@ -126,6 +131,7 @@ object AppPreferences {
 
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean("darkTheme", settings.darkTheme)
+            .putString("glossThemeStyle", settings.glossThemeStyle.name)
             .putString("defaultFilter", settings.defaultFilter.name)
             .putString("defaultQuality", settings.defaultQuality.name)
             .putBoolean("flatbedDewarp", settings.flatbedDewarp)
