@@ -109,23 +109,20 @@ object NativeScannerEngine {
         )
     }
 
-    // Runs C++ paper detection and converts returned normalized floats into an 8-point EdgeMesh
+    // Runs C++ paper detection and converts returned normalized floats into a crisp 4-corner EdgeMesh
+    // (curved edge handles can be toggled on demand in CropMeshCanvas for bent pages)
     fun detectEdges(bitmap: Bitmap): EdgeMesh {
         val rgba = ensureArgb8888(bitmap)
         val raw = nativeDetectEdges(rgba)
         if (rgba !== bitmap) rgba.recycle()
-        if (raw.size < 16) return EdgeMesh.default8Point()
+        if (raw.size < 8) return EdgeMesh.default4Point()
         return EdgeMesh(
             corners = listOf(
                 NormPoint(x = raw[0], y = raw[1]),
                 NormPoint(x = raw[2], y = raw[3]),
                 NormPoint(x = raw[4], y = raw[5]),
                 NormPoint(x = raw[6], y = raw[7])
-            ),
-            topPoints = listOf(NormPoint(x = raw[8], y = raw[9])),
-            rightPoints = listOf(NormPoint(x = raw[10], y = raw[11])),
-            bottomPoints = listOf(NormPoint(x = raw[12], y = raw[13])),
-            leftPoints = listOf(NormPoint(x = raw[14], y = raw[15]))
+            )
         )
     }
 

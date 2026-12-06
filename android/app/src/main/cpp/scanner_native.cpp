@@ -587,11 +587,11 @@ float estimateDeskewAngleFromSource(
     return bestAngleDeg;
 }
 
-// Per-Band Linear Line-Leveling (Folded / Curved Sheet Text Flattener):
-// Measures the exact linear text slope independently across 6 overlapping horizontal bands
-// and flattens each band using smooth 1D vertical Catmull-Rom shear (zero wavy artifacts,
-// zero corner cutoffs!). Straightens middle-of-page fold slants while leaving already-flat
-// top/bottom rows completely untouched at 0.00 deg!
+// Coherent Fold / Curve Baseline Straightener:
+// Measures horizontal printed-ink alignment across left and right page halves.
+// Zero distortion on flat sheets or straight tables; applies a single smooth global parabolic
+// arch correction shiftY(x) ONLY when printed text baselines show genuine continuous curvature
+// or slant across the full width (>= 22% energy improvement).
 void levelSlantedTextBands(
     std::vector<float>& warpedRGB,
     std::vector<float>& gray,
@@ -600,7 +600,7 @@ void levelSlantedTextBands(
 ) {
     if (dw < 240 || dh < 240) return;
 
-    const int ds = std::max(1, dw / 300);
+    const int ds = std::max(1, dw / 320);
     const int pw = std::max(80, dw / ds);
     const int ph = std::max(80, dh / ds);
 
@@ -615,43 +615,47 @@ void levelSlantedTextBands(
 
     std::vector<double> integ;
     buildIntegral(subGray, pw, ph, integ);
-    const int rad = std::max(3, std::min(pw, ph) / 32);
+    const int rad = std::max(3, std::min(pw, ph) / 34);
 
-    // Collect both horizontal printed text strokes and crisp vertical box/table border strokes
-    std::vector<Pt> textPts;
-    std::vector<Pt> vertPts;
-    textPts.reserve((pw * ph) / 7);
-    vertPts.reserve((pw * ph) / 14);
-    const int x0 = static_cast<int>(pw * 0.07f);
-    const int x1 = static_cast<int>(pw * 0.93f);
-    const int y0 = static_cast<int>(ph * 0.04f);
-    const int y1 = static_cast<int>(ph * 0.96f);
+    // Collect horizontal printed text strokes and tall vertical table border strokes
+    std::vector<Pt> leftPts, rightPts, allPrintedPts, vertPts;
+    allPrintedPts.reserve((pw * ph) / 8);
+    leftPts.reserve((pw * ph) / 14);
+    rightPts.reserve((pw * ph) / 14);
+    vertPts.reserve((pw * ph) / 16);
+
+    const int x0 = static_cast<int>(pw * 0.09f);
+    const int x1 = static_cast<int>(pw * 0.91f);
+    const int y0 = static_cast<int>(ph * 0.06f);
+    const int y1 = static_cast<int>(ph * 0.94f);
+    const float midPx = pw * 0.5f;
 
     for (int y = y0; y < y1; ++y) {
         for (int x = x0; x < x1; ++x) {
             float mean = static_cast<float>(queryIntegralMean(integ, pw, ph, x, y, rad));
             float diff = mean - subGray[y * pw + x];
-            if (diff > 15.0f) {
+            if (diff > 17.0f) {
                 float leftD = (x > 1) ? (mean - subGray[y * pw + (x - 1)]) : 0.0f;
                 float rightD = (x + 1 < pw) ? (mean - subGray[y * pw + (x + 1)]) : 0.0f;
-                if (leftD > 7.5f || rightD > 7.5f) {
-                    textPts.push_back({static_cast<float>(x), static_cast<float>(y)});
-                }
                 float upD = (y > 1) ? (mean - subGray[(y - 1) * pw + x]) : 0.0f;
                 float dnD = (y + 1 < ph) ? (mean - subGray[(y + 1) * pw + x]) : 0.0f;
-                // Tall vertical strokes without wide horizontal fill identify straight form/invoice column borders
+
+                if (leftD > 8.0f || rightD > 8.0f) {
+                    Pt p{static_cast<float>(x), static_cast<float>(y)};
+                    allPrintedPts.push_back(p);
+                    if (x < midPx) leftPts.push_back(p);
+                    else rightPts.push_back(p);
+                }
                 if (upD > 10.0f && dnD > 10.0f && leftD < 6.0f && rightD < 6.0f) {
                     vertPts.push_back({static_cast<float>(x), static_cast<float>(y)});
                 }
             }
         }
     }
-    if (textPts.size() < 90) return;
+    if (allPrintedPts.size() < 120 || leftPts.size() < 45 || rightPts.size() < 45) return;
 
-    // Orthogonal Box/Table Straightness Guard:
-    // If straight 0.0 deg vertical column/border lines exist on this page (e.g., GST invoices, digital forms),
-    // skip per-band shear completely so outer table edges NEVER develop an S-wave bend!
-    if (vertPts.size() >= 70) {
+    // 1. Orthogonal table/column straightness guard: never bend straight tables/invoices
+    if (vertPts.size() >= 60) {
         auto scoreVertical = [&](float deg) -> double {
             float radA = deg * 3.14159265f / 180.0f;
             float s = std::sin(radA);
@@ -675,129 +679,83 @@ void levelSlantedTextBands(
             if (std::fabs(a) < 0.4f) continue;
             vTiltMax = std::max(vTiltMax, scoreVertical(a));
         }
-        // Vertical lines peak cleanly at 0.0 deg -> page is already straight; keep 0.00 deg!
-        if (vZero >= vTiltMax * 1.04) {
+        if (vZero >= vTiltMax * 1.02) {
             return;
         }
     }
 
-    const int numBands = 6;
-    const float cx = pw * 0.5f;
-    float bandCentersY[numBands];
-    float bandAngles[numBands];
-    const float halfBandH = ph * 0.16f;
-
-    auto scoreBandPts = [&](const std::vector<Pt>& pts, float cyBand, float deg) -> double {
-        float radA = deg * 3.14159265f / 180.0f;
-        float s = std::sin(radA);
-        float c = std::cos(radA);
-        std::vector<int> hist(ph, 0);
-        for (const auto& p : pts) {
-            int ry = static_cast<int>((p.x - cx) * s + (p.y - cyBand) * c + cyBand + 0.5f);
-            if (ry >= 0 && ry < ph) hist[ry]++;
+    // Measure dominant printed baseline slant independently on left and right halves
+    auto findHalfSlant = [&](const std::vector<Pt>& pts, float& bestDeg, double& zeroSc, double& bestSc) {
+        auto evalDeg = [&](float deg) -> double {
+            float radA = deg * 3.14159265f / 180.0f;
+            float s = std::sin(radA);
+            float c = std::cos(radA);
+            float cyAll = ph * 0.5f;
+            std::vector<int> hist(ph, 0);
+            for (const auto& p : pts) {
+                int ry = static_cast<int>((p.x - midPx) * s + (p.y - cyAll) * c + cyAll + 0.5f);
+                if (ry >= 0 && ry < ph) hist[ry]++;
+            }
+            double energy = 0.0;
+            for (int y = 1; y < ph; ++y) {
+                double d = static_cast<double>(hist[y] - hist[y - 1]);
+                energy += d * d;
+            }
+            return energy;
+        };
+        zeroSc = evalDeg(0.0f);
+        bestSc = zeroSc;
+        bestDeg = 0.0f;
+        for (float a = -3.2f; a <= 3.21f; a += 0.25f) {
+            double sc = evalDeg(a);
+            if (sc > bestSc) {
+                bestSc = sc;
+                bestDeg = a;
+            }
         }
-        double energy = 0.0;
-        for (int y = 1; y < ph; ++y) {
-            double diff = static_cast<double>(hist[y] - hist[y - 1]);
-            energy += diff * diff;
-        }
-        return energy;
     };
 
-    int activeBandCount = 0;
-    for (int b = 0; b < numBands; ++b) {
-        float frac = 0.10f + (0.80f * b) / (numBands - 1);
-        float cyBand = ph * frac;
-        bandCentersY[b] = dh * frac;
-        bandAngles[b] = 0.0f;
+    float degL = 0.0f, degR = 0.0f;
+    double zeroL = 0.0, bestL = 0.0, zeroR = 0.0, bestR = 0.0;
+    findHalfSlant(leftPts, degL, zeroL, bestL);
+    findHalfSlant(rightPts, degR, zeroR, bestR);
 
-        std::vector<Pt> bandPts;
-        bandPts.reserve(textPts.size() / 3);
-        for (const auto& p : textPts) {
-            if (std::fabs(p.y - cyBand) <= halfBandH) {
-                bandPts.push_back(p);
-            }
-        }
-        if (bandPts.size() < 55) continue;
+    bool leftTilted = (std::fabs(degL) >= 0.65f && bestL > zeroL * 1.22);
+    bool rightTilted = (std::fabs(degR) >= 0.65f && bestR > zeroR * 1.22);
 
-        double zeroSc = scoreBandPts(bandPts, cyBand, 0.0f);
-        double bestSc = zeroSc;
-        float bestDeg = 0.0f;
-
-        // Coarse search [-2.8..+2.8 deg]
-        for (float a = -2.8f; a <= 2.81f; a += 0.20f) {
-            double sc = scoreBandPts(bandPts, cyBand, a);
-            if (sc > bestSc) {
-                bestSc = sc;
-                bestDeg = a;
-            }
-        }
-        // Fine 0.06 deg refinement
-        float baseA = bestDeg;
-        for (float a = baseA - 0.24f; a <= baseA + 0.25f; a += 0.06f) {
-            if (std::fabs(a) > 3.0f) continue;
-            double sc = scoreBandPts(bandPts, cyBand, a);
-            if (sc > bestSc) {
-                bestSc = sc;
-                bestDeg = a;
-            }
-        }
-
-        // Strict threshold: require >= 0.42 deg slant AND > 14% energy gain so diagonal stamps/watermarks cannot falsely trigger
-        if (std::fabs(bestDeg) >= 0.42f && bestSc > zeroSc * 1.14) {
-            bandAngles[b] = bestDeg;
-            activeBandCount++;
-        }
+    // Leave already-straight documents completely untouched (zero micro-shear distortion)
+    if (!(leftTilted && rightTilted)) {
+        return;
     }
 
-    // Require at least 2 real slanted bands before shearing
-    if (activeBandCount < 2) return;
-
-    // Smooth angles across adjacent bands & clamp curvature jump so transitions down the page never create an S-wave
-    float smoothAngles[numBands];
-    float maxAbsAngle = 0.0f;
-    for (int b = 0; b < numBands; ++b) {
-        float wSum = 0.5f;
-        float sum = bandAngles[b] * 0.5f;
-        if (b > 0) { sum += bandAngles[b - 1] * 0.25f; wSum += 0.25f; }
-        if (b + 1 < numBands) { sum += bandAngles[b + 1] * 0.25f; wSum += 0.25f; }
-        smoothAngles[b] = sum / wSum;
-    }
-    for (int b = 1; b < numBands; ++b) {
-        float delta = smoothAngles[b] - smoothAngles[b - 1];
-        if (delta > 0.45f) smoothAngles[b] = smoothAngles[b - 1] + 0.45f;
-        if (delta < -0.45f) smoothAngles[b] = smoothAngles[b - 1] - 0.45f;
-    }
-    for (int b = 0; b < numBands; ++b) {
-        maxAbsAngle = std::max(maxAbsAngle, std::fabs(smoothAngles[b]));
-    }
-
-    // Skip resampling altogether when all bands are already straight (< 0.35 deg)
-    if (maxAbsAngle < 0.35f) return;
-
+    // Fit smooth global quadratic curve shiftY(x) across page width so arched folds flatten cleanly
+    float tanL = std::tan(degL * 3.14159265f / 180.0f);
+    float tanR = std::tan(degR * 3.14159265f / 180.0f);
     const float halfW = (dw - 1) * 0.5f;
+    float slopeL = -tanL * halfW;
+    float slopeR = -tanR * halfW;
+    float c1 = 0.5f * (slopeL + slopeR);
+    float c2 = 0.5f * (slopeR - slopeL);
+
+    float maxShift = dh * 0.032f;
+    float peakEst = std::fabs(c1) + std::fabs(c2);
+    if (peakEst < 2.2f) return;
+    if (peakEst > maxShift) {
+        float scaleCap = maxShift / peakEst;
+        c1 *= scaleCap;
+        c2 *= scaleCap;
+    }
+
+    std::vector<float> shiftYAtX(dw, 0.0f);
+    for (int x = 0; x < dw; ++x) {
+        float u = (x - halfW) / std::max(1.0f, halfW);
+        shiftYAtX[x] = c1 * u + c2 * (u * u - 0.333f);
+    }
+
     std::vector<float> flatRGB(dw * dh * 3, 255.0f);
-
     for (int y = 0; y < dh; ++y) {
-        // Interpolate band angle smoothly for row y
-        float degY;
-        if (y <= bandCentersY[0]) {
-            degY = smoothAngles[0];
-        } else if (y >= bandCentersY[numBands - 1]) {
-            degY = smoothAngles[numBands - 1];
-        } else {
-            int b0 = 0;
-            while (b0 + 1 < numBands - 1 && y > bandCentersY[b0 + 1]) b0++;
-            float span = std::max(1.0f, bandCentersY[b0 + 1] - bandCentersY[b0]);
-            float t = clampf((y - bandCentersY[b0]) / span, 0.0f, 1.0f);
-            degY = smoothAngles[b0] + (smoothAngles[b0 + 1] - smoothAngles[b0]) * t;
-        }
-
-        const float tanA = std::tan(degY * 3.14159265f / 180.0f);
-
         for (int x = 0; x < dw; ++x) {
-            // Pure vertical shear levels upward/downward slanted printed rows to exact 0.00 deg horizontal
-            float sy = y - (x - halfW) * tanA;
+            float sy = y + shiftYAtX[x];
             int dstIdx = (y * dw + x) * 3;
 
             if (sy < 0.0f || sy > static_cast<float>(dh - 1)) {
@@ -834,8 +792,8 @@ void levelSlantedTextBands(
 }
 
 // Smart Flatbed Rim Cleaner:
-// Flood-removes dark desk/shadow strips touching the outer 4.5% frame border while stopping
-// immediately at crisp high-gradient printed ink strokes or clean white paper!
+// Flood-removes dark desk/shadow AND warm cream/beige rim strips touching the outer 4.8% border
+// while stopping immediately at crisp printed ink strokes, vivid colored stamps, or pure white paper!
 void cleanOuterBorderShadows(
     std::vector<float>& filteredRGB,
     const std::vector<float>& origGray,
@@ -859,7 +817,7 @@ void cleanOuterBorderShadows(
     }
 
     // Step 2: Flood-fill connected non-white border smudges inward up to 4.8% margin
-    // Stops immediately on white paper (luma > 236) OR sharp high-chroma / ink transitions
+    // Cleans warm tan/yellowish aged rim edges while protecting vivid stamps and sharp ink
     std::vector<uint8_t> visited(dw * dh, 0);
     std::queue<int> q;
 
@@ -869,16 +827,15 @@ void cleanOuterBorderShadows(
         float r = filteredRGB[idx], g = filteredRGB[idx + 1], b = filteredRGB[idx + 2];
         float lum = 0.299f * r + 0.587f * g + 0.114f * b;
         // Already clean white paper -> stop flood here
-        if (lum >= 238.0f) return false;
-        // Preserve vivid pen/stamp ink even if very close to border
+        if (lum >= 244.0f) return false;
+        // Protect dark printed text & vivid saturated pen/stamp ink
         float chroma = std::max(r, std::max(g, b)) - std::min(r, std::min(g, b));
-        if (chroma > 28.0f) return false;
-        // Check local source sharpness: sharp printed letters have high 3x3 gradient (> 42),
-        // whereas gray desk/shadow bars are smooth low-gradient patches
+        if (chroma >= 62.0f || (chroma >= 26.0f && lum < 155.0f)) return false;
+        if (lum <= 115.0f) return false;
         if (x > 1 && x < dw - 2 && y > 1 && y < dh - 2) {
             float gx = std::fabs(origGray[y * dw + (x + 1)] - origGray[y * dw + (x - 1)]);
             float gy = std::fabs(origGray[(y + 1) * dw + x] - origGray[(y - 1) * dw + x]);
-            if (gx + gy > 46.0f && lum < 90.0f) return false;
+            if (gx + gy > 44.0f && lum < 165.0f) return false;
         }
         return true;
     };
@@ -893,9 +850,8 @@ void cleanOuterBorderShadows(
         }
     };
 
-    // Seed flood-fill across the outer 0.8% strip on all 4 sides so thin disconnected paper-edge
-    // shadow lines are removed cleanly while crisp ink & colored stamps stay 100% protected
-    int seedRim = std::max(hardRim + 4, std::min(dw, dh) / 135);
+    // Seed flood-fill across the outer 1.5% strip on all 4 sides to erase yellow/gray paper rim lines cleanly
+    int seedRim = std::max(hardRim + 6, std::min(dw, dh) / 72);
     for (int r = hardRim; r <= seedRim; ++r) {
         for (int x = hardRim; x < dw - hardRim; ++x) {
             trySeed(x, r);

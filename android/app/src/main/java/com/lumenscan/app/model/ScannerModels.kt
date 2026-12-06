@@ -53,18 +53,14 @@ data class EdgeMesh(
             leftPoints = listOf(NormPoint(x = 0.08f, y = 0.5f))
         )
 
-        // Full-frame 100% crop preset (used for All / Auto toggle)
+        // Full-frame 100% straight perspective preset (used for All toggle & imported documents)
         fun fullFrame(): EdgeMesh = EdgeMesh(
             corners = listOf(
-                NormPoint(x = 0.01f, y = 0.01f),
-                NormPoint(x = 0.99f, y = 0.01f),
-                NormPoint(x = 0.99f, y = 0.99f),
-                NormPoint(x = 0.01f, y = 0.99f)
-            ),
-            topPoints = listOf(NormPoint(x = 0.5f, y = 0.01f)),
-            rightPoints = listOf(NormPoint(x = 0.99f, y = 0.5f)),
-            bottomPoints = listOf(NormPoint(x = 0.5f, y = 0.99f)),
-            leftPoints = listOf(NormPoint(x = 0.01f, y = 0.5f))
+                NormPoint(x = 0.005f, y = 0.005f),
+                NormPoint(x = 0.995f, y = 0.005f),
+                NormPoint(x = 0.995f, y = 0.995f),
+                NormPoint(x = 0.005f, y = 0.995f)
+            )
         )
 
         // Minimal 4-corner flat perspective preset

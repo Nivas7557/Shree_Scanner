@@ -897,11 +897,16 @@ class MainActivity : ComponentActivity() {
                                 val raw = ScanStorage.decodeSampledBitmap(page.sourcePath, 2400)
                                 if (raw != null) {
                                     val rotated = NativeScannerEngine.rotateBitmap(raw, page.rotation)
-                                    val ocrBmp = NativeScannerEngine.renderForOcr(
+                                    val ocrBmp = NativeScannerEngine.warpAndFilter(
                                         source = rotated,
                                         mesh = page.mesh,
+                                        filter = FilterMode.PRINTER,
+                                        brightness = page.brightness,
+                                        contrast = page.contrast,
+                                        sharpness = 26f,
                                         flatbedDewarp = page.flatbedDewarp,
-                                        maxOutputDim = 2200
+                                        manualSkewDeg = page.fineStraightenDeg,
+                                        maxOutputDim = 2400
                                     )
                                     if (rotated !== raw) rotated.recycle()
                                     raw.recycle()

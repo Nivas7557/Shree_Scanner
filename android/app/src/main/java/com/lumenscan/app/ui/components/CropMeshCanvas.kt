@@ -656,6 +656,36 @@ fun CropMeshCanvas(
                         Text(" Detect", maxLines = 1)
                     }
 
+                    val hasCurves = currentMesh.totalPointCount > 4
+                    FilterChip(
+                        selected = hasCurves,
+                        onClick = {
+                            pushUndoSnapshot(currentMesh)
+                            selectedNode = null
+                            val c = currentMesh.corners
+                            if (hasCurves) {
+                                currentOnMeshChange(
+                                    currentMesh.copy(
+                                        topPoints = emptyList(),
+                                        rightPoints = emptyList(),
+                                        bottomPoints = emptyList(),
+                                        leftPoints = emptyList()
+                                    )
+                                )
+                            } else if (c.size == 4) {
+                                currentOnMeshChange(
+                                    currentMesh.copy(
+                                        topPoints = listOf(NormPoint(x = (c[0].x + c[1].x) * 0.5f, y = (c[0].y + c[1].y) * 0.5f)),
+                                        rightPoints = listOf(NormPoint(x = (c[1].x + c[2].x) * 0.5f, y = (c[1].y + c[2].y) * 0.5f)),
+                                        bottomPoints = listOf(NormPoint(x = (c[2].x + c[3].x) * 0.5f, y = (c[2].y + c[3].y) * 0.5f)),
+                                        leftPoints = listOf(NormPoint(x = (c[3].x + c[0].x) * 0.5f, y = (c[3].y + c[0].y) * 0.5f))
+                                    )
+                                )
+                            }
+                        },
+                        label = { Text(if (hasCurves) "Straight" else "Curves", maxLines = 1) }
+                    )
+
                     FilterChip(
                         selected = addPointMode,
                         onClick = { addPointMode = !addPointMode },

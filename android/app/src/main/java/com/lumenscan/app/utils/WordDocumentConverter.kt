@@ -180,11 +180,10 @@ object WordDocumentConverter {
         }
     }
 
-    // Spatial Layout Analyzer:
-    // 1. Collects all word/element bounding boxes
-    // 2. Groups vertically overlapping words into visual horizontal rows
-    // 3. Splits each visual row into column cells wherever wide horizontal whitespace gaps occur
-    // 4. Clusters consecutive multi-cell rows into bordered Tables, tall/centered rows into Headings, and prose into Paragraphs
+    // Spatial Layout Analyzer v2:
+    // - Uses median word height per row (immune to tall cursive loops/stamps skewing font size)
+    // - Verifies strict vertical column gutter alignment & prose-sentence rejection before emitting Tables
+    // - Preserves numbered clauses (1), 2)...), form Key:Value pairs, and line breaks faithfully
     private fun buildStructuredBlocksFromPage(
         result: Text,
         pageW: Int,
@@ -212,10 +211,15 @@ object WordDocumentConverter {
         }
         if (words.isEmpty()) return emptyList()
 
-        val sortedHeights = words.map { it.height }.sorted()
-        val medianH = sortedHeights[sortedHeights.size / 2].toFloat().coerceAtLeast(12f)
+        // Compute baseline median word height from alphanumeric tokens only (skip tiny dots/underscores)
+        val alphaHeights = words
+            .filter { w -> w.text.any { it.isLetterOrDigit() } }
+            .map { it.height }
+            .sorted()
+        val heightPool = if (alphaHeights.isNotEmpty()) alphaHeights else words.map { it.height }.sorted()
+        val medianH = heightPool[heightPool.size / 2].toFloat().coerceAtLeast(12f)
 
-        // Sort top-to-bottom then cluster into visual rows
+        // Sort top-to-bottom then cluster vertically overlapping spans into visual horizontal rows
         val sortedByTop = words.sortedWith(compareBy<WordSpan>({ it.top }, { it.left }))
         val rawRows = mutableListOf<MutableList<WordSpan>>()
 
@@ -223,7 +227,7 @@ object WordDocumentConverter {
             val matchedRow = rawRows.lastOrNull { row ->
                 val refY = row.map { it.centerY }.average().toFloat()
                 val refH = row.map { it.height }.average().toFloat().coerceAtLeast(10f)
-                abs(w.centerY - refY) <= max(refH, w.height.toFloat()) * 0.56f
+                abs(w.centerY - refY) <= max(refH, w.height.toFloat()) * 0.54f
             }
             if (matchedRow != null) {
                 matchedRow.add(w)
@@ -232,8 +236,8 @@ object WordDocumentConverter {
             }
         }
 
-        // Convert each raw row into spatial cell chunks split by horizontal column gaps
-        val gapThreshold = max(medianH * 1.45f, pageW * 0.022f)
+        // Convert each raw row into spatial chunks split ONLY on real column gutters (>= 5.2% width)
+        val gapThreshold = max(medianH * 2.30f, pageW * 0.052f)
         val visualRows = rawRows.mapNotNull { row ->
             val ordered = row.sortedBy { it.left }
             if (ordered.isEmpty()) return@mapNotNull null
@@ -270,12 +274,17 @@ object WordDocumentConverter {
                 )
             )
 
-            val avgH = ordered.map { it.height }.average().toFloat()
+            val alphaRowH = ordered.filter { s -> s.text.any { it.isLetterOrDigit() } }.map { it.height }.sorted()
+            val rowMedH = if (alphaRowH.isNotEmpty()) {
+                alphaRowH[alphaRowH.size / 2].toFloat()
+            } else {
+                ordered.map { it.height }.average().toFloat()
+            }
             val top = ordered.minOf { it.top }
             val bottom = ordered.maxOf { it.bottom }
             VisualRow(
                 spans = ordered,
-                avgHeight = avgH,
+                avgHeight = rowMedH,
                 top = top,
                 bottom = bottom,
                 centerY = (top + bottom) * 0.5f,
@@ -283,10 +292,63 @@ object WordDocumentConverter {
             )
         }
 
+        val proseConnectors = setOf(
+            "of", "is", "to", "the", "a", "an", "in", "on", "for", "and", "or",
+            "that", "which", "belongs", "state", "certified", "native", "place",
+            "birth", "son", "daughter", "district", "mandal", "village", "town", "sri"
+        )
+        val clauseStartRegex = Regex("""^(\d+[).\]\s]|\([a-zA-Z0-9]{1,3}\)\s|\*\s|•\s|-\s)""")
+        val formLabelRegex = Regex("""^[A-Za-z][A-Za-z0-9 /().]{1,26}:\s*""")
+
+        // Strictly validates whether multi-cell rows represent a genuine columnar table vs fill-in form prose
+        fun isGenuineTableBlock(tableRows: List<VisualRow>, alignedGrid: List<List<String>>): Boolean {
+            if (tableRows.size < 2 || alignedGrid.isEmpty()) return false
+            val colCount = alignedGrid.maxOfOrNull { it.size } ?: 0
+            if (colCount < 2) return false
+
+            // Count how many columns actually contain vertical repetition across >= 2 rows
+            val colHits = IntArray(colCount)
+            var totalCells = 0
+            var proseConnectorHits = 0
+            var numericOrCodeCells = 0
+            for (row in alignedGrid) {
+                row.forEachIndexed { c, rawCell ->
+                    val cell = rawCell.trim()
+                    if (cell.isNotEmpty()) {
+                        colHits[c]++
+                        totalCells++
+                        val wordsInCell = cell.lowercase().split(Regex("""[\s/.,;:()]+""")).filter { it.isNotEmpty() }
+                        if (wordsInCell.any { it in proseConnectors }) {
+                            proseConnectorHits++
+                        }
+                        if (wordsInCell.any { tok -> tok.any { it.isDigit() } || tok.endsWith("%") }) {
+                            numericOrCodeCells++
+                        }
+                    }
+                }
+            }
+
+            // Require at least 2 shared vertical columns that align across multiple rows
+            val repeatingCols = colHits.count { it >= 2 }
+            if (repeatingCols < 2) return false
+
+            // Reject natural-language fill-in-the-blank prose split by wide handwritten gaps
+            if (tableRows.size <= 3 && colCount <= 4 && proseConnectorHits >= 2 && numericOrCodeCells == 0) {
+                return false
+            }
+            if (totalCells > 0 && proseConnectorHits.toFloat() / totalCells > 0.42f && numericOrCodeCells <= 1) {
+                return false
+            }
+            // Genuine tables either span >= 3 aligned rows or >= 3 clean repeating columns
+            return (tableRows.size >= 3 && repeatingCols >= 2) || (colCount >= 3 && repeatingCols >= 3)
+        }
+
         val blocks = mutableListOf<WordBlock>()
         val paraBuf = StringBuilder()
         var lastParaBottom = -1
         var lastParaH = medianH
+        var lastLineEndedSentence = true
+        var lastRowWasMultiCell = false
 
         fun flushParagraph() {
             val txt = paraBuf.toString().trim()
@@ -306,7 +368,7 @@ object WordDocumentConverter {
                 while (endIdx + 1 < visualRows.size) {
                     val nextRow = visualRows[endIdx + 1]
                     val verticalDist = nextRow.top - visualRows[endIdx].bottom
-                    if (nextRow.cells.size >= 2 && verticalDist <= medianH * 3.8f) {
+                    if (nextRow.cells.size >= 2 && verticalDist <= medianH * 3.4f) {
                         endIdx++
                     } else {
                         break
@@ -314,48 +376,101 @@ object WordDocumentConverter {
                 }
 
                 if (endIdx > idx) {
-                    flushParagraph()
                     val tableRows = visualRows.subList(idx, endIdx + 1)
                     val alignedGrid = alignCellsIntoTableColumns(tableRows, pageW)
-                    if (alignedGrid.isNotEmpty()) {
+                    if (isGenuineTableBlock(tableRows, alignedGrid)) {
+                        flushParagraph()
                         blocks.add(WordBlock.Table(id = "t_${seqProvider()}", rows = alignedGrid))
+                        lastParaBottom = visualRows[endIdx].bottom
+                        lastParaH = visualRows[endIdx].avgHeight
+                        lastLineEndedSentence = true
+                        lastRowWasMultiCell = false
+                        idx = endIdx + 1
+                        continue
                     }
-                    lastParaBottom = visualRows[endIdx].bottom
-                    idx = endIdx + 1
-                    continue
                 }
             }
 
-            // Single-cell / prose or Heading row
-            val fullLineText = row.cells.joinToString("   ") { it.text }.trim()
+            // Reconstruct natural spacing (keep wide gap inside paired Key:Value lines, single space inside prose)
+            val isMultiCellFormRow = row.cells.size >= 2
+            val fullLineText = if (isMultiCellFormRow) {
+                row.cells.joinToString("    ") { it.text }.trim()
+            } else {
+                row.cells.joinToString(" ") { it.text }.trim()
+            }
+
             val rowLeft = row.cells.first().left
             val rowRight = row.cells.last().right
             val rowCenter = (rowLeft + rowRight) * 0.5f
-            val isCentered = abs(rowCenter - pageW * 0.5f) <= pageW * 0.14f &&
-                (rowRight - rowLeft) <= pageW * 0.72f
-            val isTallHeader = row.avgHeight >= medianH * 1.24f && fullLineText.length <= 80
-            val isAllCapsHeader = fullLineText.length in 3..58 &&
-                fullLineText.any { it.isLetter() } &&
-                fullLineText == fullLineText.uppercase() &&
-                !fullLineText.contains('.')
+            val verticalGap = if (lastParaBottom > 0) (row.top - lastParaBottom).toFloat() else medianH * 2f
 
-            if (isTallHeader || (isCentered && fullLineText.length <= 64) || isAllCapsHeader) {
+            val hasLowerProseFlow = fullLineText.lowercase()
+                .split(Regex("""\s+"""))
+                .count { it.trimEnd('.', ',', ':') in proseConnectors } >= 2
+            val startsClause = clauseStartRegex.containsMatchIn(fullLineText)
+            val startsFormLabel = formLabelRegex.containsMatchIn(fullLineText)
+            val startsLowercase = fullLineText.firstOrNull()?.isLowerCase() == true
+
+            val isAllCapsHeader = fullLineText.length in 4..74 &&
+                fullLineText.count { it.isLetter() } >= 4 &&
+                fullLineText == fullLineText.uppercase() &&
+                !startsClause
+            val isCenteredBlock = rowLeft >= pageW * 0.12f &&
+                rowRight <= pageW * 0.88f &&
+                abs(rowCenter - pageW * 0.5f) <= pageW * 0.085f &&
+                fullLineText.length <= 68 &&
+                !startsLowercase &&
+                !startsClause &&
+                !hasLowerProseFlow
+            val prevWasHeading = blocks.lastOrNull() is WordBlock.Heading && paraBuf.isEmpty()
+            val isolatedVertically = (idx == 0) || verticalGap >= medianH * 0.68f || lastLineEndedSentence || prevWasHeading
+
+            val isTallHeader = row.avgHeight >= medianH * 1.38f &&
+                fullLineText.length <= 72 &&
+                !startsLowercase &&
+                !startsClause &&
+                !hasLowerProseFlow &&
+                isolatedVertically
+
+            val isHeading = (isAllCapsHeader && (isolatedVertically || isCenteredBlock)) ||
+                isTallHeader ||
+                (isCenteredBlock && isolatedVertically && !fullLineText.contains(':'))
+
+            if (isHeading) {
                 flushParagraph()
-                val lvl = if (row.avgHeight >= medianH * 1.38f || isCentered) 1 else 2
-                blocks.add(WordBlock.Heading(id = "h_${seqProvider()}", text = fullLineText, level = lvl))
+                val lvl = if (isAllCapsHeader || isCenteredBlock || row.avgHeight >= medianH * 1.48f) 1 else 2
+                // Merge consecutive centered Title lines into a single clean Title Heading block
+                val prevBlock = blocks.lastOrNull()
+                if (prevBlock is WordBlock.Heading && prevBlock.level == lvl && verticalGap <= medianH * 1.5f) {
+                    blocks[blocks.lastIndex] = prevBlock.copy(text = "${prevBlock.text}\n$fullLineText")
+                } else {
+                    blocks.add(WordBlock.Heading(id = "h_${seqProvider()}", text = fullLineText, level = lvl))
+                }
                 lastParaBottom = row.bottom
                 lastParaH = row.avgHeight
+                lastLineEndedSentence = fullLineText.endsWith('.') || isAllCapsHeader
+                lastRowWasMultiCell = false
             } else {
-                // Merge consecutive lines with normal line spacing into cohesive Word paragraphs
-                val verticalGap = if (lastParaBottom > 0) (row.top - lastParaBottom).toFloat() else 0f
-                val startsNewPara = paraBuf.isNotEmpty() && verticalGap > max(medianH, lastParaH) * 1.25f
+                // Separate paragraphs at numbered clauses (1), 2)...), form Key:Value labels, or blank vertical gaps
+                val isShortPairedFormLine = isMultiCellFormRow &&
+                    row.cells.first().text.length <= 34 &&
+                    (fullLineText.contains(':') || fullLineText.contains("No."))
+                val keepSameBlockLineBreak = isShortPairedFormLine || (lastRowWasMultiCell && startsFormLabel) || startsFormLabel
+                val startsNewPara = paraBuf.isNotEmpty() && (
+                    verticalGap > max(medianH, lastParaH) * 1.22f ||
+                        startsClause ||
+                        (lastLineEndedSentence && verticalGap > medianH * 0.55f)
+                    )
                 if (startsNewPara) {
                     flushParagraph()
+                } else if (paraBuf.isNotEmpty()) {
+                    paraBuf.append(if (keepSameBlockLineBreak) '\n' else ' ')
                 }
-                if (paraBuf.isNotEmpty()) paraBuf.append(' ')
                 paraBuf.append(fullLineText)
                 lastParaBottom = row.bottom
                 lastParaH = row.avgHeight
+                lastLineEndedSentence = fullLineText.endsWith('.') || fullLineText.endsWith(':')
+                lastRowWasMultiCell = isShortPairedFormLine
             }
             idx++
         }
@@ -369,7 +484,7 @@ object WordDocumentConverter {
         val allStarts = rows.flatMap { r -> r.cells.map { it.left } }.sorted()
         if (allStarts.isEmpty()) return emptyList()
 
-        val colSnapTol = max(18f, pageW * 0.055f)
+        val colSnapTol = max(22f, pageW * 0.065f)
         val colAnchors = mutableListOf<Int>()
         for (x in allStarts) {
             val matchIdx = colAnchors.indexOfFirst { abs(it - x) <= colSnapTol }
@@ -379,10 +494,8 @@ object WordDocumentConverter {
         }
         colAnchors.sort()
 
-        // Cap extreme fragmentation on messy pages
         val numCols = colAnchors.size.coerceIn(2, 10)
         val anchors = if (colAnchors.size > numCols) {
-            // Merge closest pairs until numCols remains
             val merged = colAnchors.toMutableList()
             while (merged.size > numCols) {
                 var minGap = Int.MAX_VALUE
@@ -434,33 +547,39 @@ object WordDocumentConverter {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val outFile = File(exportDir, "$cleanName.docx")
 
+        fun encodeMultiLineRuns(rawText: String, rPrXml: String): String {
+            val lines = rawText.split('\n')
+            return buildString {
+                lines.forEachIndexed { lineIdx, lineStr ->
+                    if (lineIdx > 0) append("<w:r><w:br/></w:r>")
+                    append("<w:r>$rPrXml<w:t xml:space=\"preserve\">${escapeXml(lineStr)}</w:t></w:r>")
+                }
+            }
+        }
+
         val bodyXml = buildString {
             for (block in doc.blocks) {
                 when (block) {
                     is WordBlock.Heading -> {
-                        val sizeHalfPts = if (block.level == 1) 30 else 24
+                        val sizeHalfPts = if (block.level == 1) 28 else 23
                         val jc = if (block.level == 1) "<w:jc w:val=\"center\"/>" else ""
+                        val rPr = "<w:rPr><w:b/><w:color w:val=\"0F172A\"/><w:sz w:val=\"$sizeHalfPts\"/><w:szCs w:val=\"$sizeHalfPts\"/></w:rPr>"
                         append(
                             """
                             <w:p>
                               <w:pPr>$jc<w:spacing w:before="140" w:after="90"/></w:pPr>
-                              <w:r>
-                                <w:rPr><w:b/><w:color w:val="0F172A"/><w:sz w:val="$sizeHalfPts"/><w:szCs w:val="$sizeHalfPts"/></w:rPr>
-                                <w:t xml:space="preserve">${escapeXml(block.text)}</w:t>
-                              </w:r>
+                              ${encodeMultiLineRuns(block.text, rPr)}
                             </w:p>
                             """.trimIndent()
                         )
                     }
                     is WordBlock.Paragraph -> {
+                        val rPr = "<w:rPr><w:sz w:val=\"21\"/><w:szCs w:val=\"21\"/></w:rPr>"
                         append(
                             """
                             <w:p>
                               <w:pPr><w:spacing w:before="40" w:after="100" w:line="264" w:lineRule="auto"/></w:pPr>
-                              <w:r>
-                                <w:rPr><w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr>
-                                <w:t xml:space="preserve">${escapeXml(block.text)}</w:t>
-                              </w:r>
+                              ${encodeMultiLineRuns(block.text, rPr)}
                             </w:p>
                             """.trimIndent()
                         )
