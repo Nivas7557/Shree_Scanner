@@ -3,8 +3,10 @@ package com.lumenscan.app.nativebridge
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import com.lumenscan.app.model.EdgeMesh
+import com.lumenscan.app.model.EdgeSide
 import com.lumenscan.app.model.FilterMode
 import com.lumenscan.app.model.NormPoint
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -110,6 +112,95 @@ object NativeScannerEngine {
 
     // Analyzes document class, clean paper fraction, real ruled table grids, and stamp/signature regions in C++
     external fun nativeAnalyzeDocumentVisuals(bitmap: Bitmap): FloatArray
+
+    // Scans current clockwise 4 sides and finds the exact highest-bend / highest-edge-error spot for the next AI knot
+    external fun nativeFindBestNextEdgePoint(
+        bitmap: Bitmap,
+        topPts: FloatArray,
+        rightPts: FloatArray,
+        bottomPts: FloatArray,
+        leftPts: FloatArray
+    ): FloatArray
+
+    // Inserts ONE AI-guided knot at the exact spot where the physical paper edge bends/deviates most (+ button)
+    fun addSmartAiEdgePoint(bitmap: Bitmap, mesh: EdgeMesh): Pair<EdgeMesh, Pair<EdgeSide, String>>? {
+        if (mesh.corners.size != 4) return null
+        val tl = mesh.corners[0]
+        val tr = mesh.corners[1]
+        val br = mesh.corners[2]
+        val bl = mesh.corners[3]
+
+        val topAll = packPoints(listOf(tl) + mesh.topPoints + listOf(tr))
+        val rightAll = packPoints(listOf(tr) + mesh.rightPoints + listOf(br))
+        val botAll = packPoints(listOf(br) + mesh.bottomPoints + listOf(bl))
+        val leftAll = packPoints(listOf(bl) + mesh.leftPoints + listOf(tl))
+
+        val rgba = ensureArgb8888(bitmap)
+        val raw = nativeFindBestNextEdgePoint(rgba, topAll, rightAll, botAll, leftAll)
+        if (rgba !== bitmap) rgba.recycle()
+        if (raw.size < 4) return null
+
+        val sideIdx = raw[0].roundToInt().coerceIn(0, 3)
+        val side = when (sideIdx) {
+            0 -> EdgeSide.TOP
+            1 -> EdgeSide.RIGHT
+            2 -> EdgeSide.BOTTOM
+            else -> EdgeSide.LEFT
+        }
+        val existing = mesh.pointsForSide(side).toMutableList()
+        val insertIdx = raw[1].roundToInt().coerceIn(0, existing.size)
+        val newPt = NormPoint(
+            x = raw[2].coerceIn(0.008f, 0.992f),
+            y = raw[3].coerceIn(0.008f, 0.992f)
+        )
+        existing.add(insertIdx, newPt)
+        return mesh.updateSide(side, existing) to (side to newPt.id)
+    }
+
+    // Removes ONE least-important (flattest/most redundant) interior knot via reverse-RDP priority (- button)
+    fun removeLeastImportantEdgePoint(mesh: EdgeMesh): EdgeMesh {
+        if (mesh.corners.size != 4 || mesh.totalPointCount <= 4) return mesh
+        val c = mesh.corners
+        var bestSide: EdgeSide? = null
+        var bestIdx = -1
+        var lowestScore = Float.MAX_VALUE
+
+        for (side in EdgeSide.entries) {
+            val pts = mesh.pointsForSide(side)
+            if (pts.isEmpty()) continue
+            val (startCorner, endCorner) = when (side) {
+                EdgeSide.TOP -> c[0] to c[1]
+                EdgeSide.RIGHT -> c[1] to c[2]
+                EdgeSide.BOTTOM -> c[2] to c[3]
+                EdgeSide.LEFT -> c[3] to c[0]
+            }
+            val full = listOf(startCorner) + pts + listOf(endCorner)
+            for (i in pts.indices) {
+                val prev = full[i]
+                val curr = full[i + 1]
+                val next = full[i + 2]
+                val vx = next.x - prev.x
+                val vy = next.y - prev.y
+                val len = max(1e-4f, hypot(vx, vy))
+                val perpDev = abs((curr.x - prev.x) * vy - (curr.y - prev.y) * vx) / len
+                // Slight tie-breaker removes redundant points from denser sides first while preserving sharp curves
+                val score = perpDev - pts.size * 0.00025f
+                if (score < lowestScore) {
+                    lowestScore = score
+                    bestSide = side
+                    bestIdx = i
+                }
+            }
+        }
+
+        val targetSide = bestSide ?: return mesh
+        val updated = mesh.pointsForSide(targetSide).toMutableList()
+        if (bestIdx in updated.indices) {
+            updated.removeAt(bestIdx)
+            return mesh.updateSide(targetSide, updated)
+        }
+        return mesh
+    }
 
     // Runs fast native visual document analysis (ruled grid tables, official stamps/seals, document class)
     fun analyzeDocumentVisuals(bitmap: Bitmap): DocumentVisualAnalysis {

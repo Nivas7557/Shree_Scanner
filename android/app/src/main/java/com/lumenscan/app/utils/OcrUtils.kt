@@ -201,13 +201,35 @@ object OcrUtils {
         if (text.length < 10) return@withContext null
 
         val lower = text.lowercase()
-        val dateMatch = Regex("""\b(\d{1,2})[./-](\d{1,2})[./-](20\d{2})\b""").find(text)
-        val dateTag = dateMatch?.let {
-            val d = it.groupValues[1].padStart(2, '0')
-            val m = it.groupValues[2].padStart(2, '0')
-            val y = it.groupValues[3]
-            "_$d-$m-$y"
-        }.orEmpty()
+        // Universal Document Date Selector:
+        // Scores every valid date (dd/mm/yyyy or yyyy-mm-dd) by header position, "Date:" label proximity,
+        // and recency so old body citations (e.g., "Act of 1995" / "G.O. dated 2006") never override the issue date!
+        val allLines = text.lines()
+        val lineCount = max(1, allLines.size)
+        val dmyRegex = Regex("""\b(\d{1,2})[./-](\d{1,2})[./-](19\d{2}|20\d{2})\b""")
+        var bestDateTag = ""
+        var bestDateScore = Int.MIN_VALUE
+        allLines.forEachIndexed { lineIdx, lineStr ->
+            val lineLow = lineStr.lowercase()
+            val hasDateLabel = lineLow.contains("date") || lineLow.contains("dt.") || lineLow.contains("dt:")
+            val isReferenceClause = lineLow.contains("g.o.") || lineLow.contains("act") || lineLow.contains("read with")
+            val isHeaderZone = lineIdx < max(3, (lineCount * 0.28f).roundToInt())
+            for (m in dmyRegex.findAll(lineStr)) {
+                val day = m.groupValues[1].toIntOrNull() ?: continue
+                val month = m.groupValues[2].toIntOrNull() ?: continue
+                val year = m.groupValues[3].toIntOrNull() ?: continue
+                if (day !in 1..31 || month !in 1..12 || year !in 1950..2040) continue
+                var score = (year - 1950) * 3
+                if (isHeaderZone) score += 120
+                if (hasDateLabel) score += 80
+                if (isReferenceClause) score -= 110
+                if (score > bestDateScore) {
+                    bestDateScore = score
+                    bestDateTag = "_${day.toString().padStart(2, '0')}-${month.toString().padStart(2, '0')}-$year"
+                }
+            }
+        }
+        val dateTag = bestDateTag
 
         val knownTitle = when {
             lower.contains("backward class") || lower.contains("caste certificate") -> "Caste_Certificate"

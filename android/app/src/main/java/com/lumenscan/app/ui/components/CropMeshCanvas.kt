@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +59,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -82,6 +84,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.lumenscan.app.model.EdgeMesh
 import com.lumenscan.app.model.EdgeSide
 import com.lumenscan.app.model.NormPoint
@@ -92,6 +95,9 @@ import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -131,6 +137,8 @@ fun CropMeshCanvas(
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var justCompletedAiScan by remember { mutableStateOf(false) }
     var wasScanning by remember { mutableStateOf(false) }
+    var steppingPoint by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     // Tracks which corners (0..3) are verified aligned on a true paper edge so they stay glowing green
     var alignedCorners by remember(sourceBitmap) { mutableStateOf<Set<Int>>(emptySet()) }
@@ -855,7 +863,7 @@ fun CropMeshCanvas(
                     }
                 }
 
-                // Bottom Action Row: Undo / Redo / Points count + Dewarp & Next
+                // Bottom Action Row: Undo / Redo / [- N pts +] AI Stepper + Dewarp & Next
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -866,7 +874,7 @@ fun CropMeshCanvas(
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         IconButton(
-                            enabled = undoStack.isNotEmpty(),
+                            enabled = undoStack.isNotEmpty() && !steppingPoint,
                             onClick = {
                                 if (undoStack.isNotEmpty()) {
                                     redoStack.add(currentMesh)
@@ -875,12 +883,12 @@ fun CropMeshCanvas(
                                     currentOnMeshChange(prev)
                                 }
                             },
-                            modifier = Modifier.size(34.dp)
+                            modifier = Modifier.size(32.dp)
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", modifier = Modifier.size(18.dp))
                         }
                         IconButton(
-                            enabled = redoStack.isNotEmpty(),
+                            enabled = redoStack.isNotEmpty() && !steppingPoint,
                             onClick = {
                                 if (redoStack.isNotEmpty()) {
                                     undoStack.add(currentMesh)
@@ -889,7 +897,7 @@ fun CropMeshCanvas(
                                     currentOnMeshChange(next)
                                 }
                             },
-                            modifier = Modifier.size(34.dp)
+                            modifier = Modifier.size(32.dp)
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", modifier = Modifier.size(18.dp))
                         }
@@ -915,23 +923,108 @@ fun CropMeshCanvas(
                                 }
                             }
                         }
-                        val ptTag = when {
-                            mesh.totalPointCount > 20 -> "${mesh.totalPointCount} pts · Manual"
-                            hasCurvedBends -> "${mesh.totalPointCount} pts · AI Hybrid"
-                            mesh.totalPointCount >= 8 -> "${mesh.totalPointCount} pts · AI Straight"
-                            else -> "${mesh.totalPointCount} pts · Flat"
+                        val modeTag = when {
+                            mesh.totalPointCount > 20 -> "Manual"
+                            hasCurvedBends -> "AI Curve"
+                            mesh.totalPointCount >= 8 -> "AI Smart"
+                            else -> "Flat"
                         }
-                        Text(
-                            text = ptTag,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 4.dp)
-                        )
+                        val canRemovePt = !isBusyScanning && !steppingPoint && currentMesh.totalPointCount > 4
+                        val canAddPt = !isBusyScanning && !steppingPoint && currentMesh.totalPointCount < 28
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .padding(start = 2.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    if (darkTheme) Color.White.copy(alpha = 0.08f)
+                                    else Color.Black.copy(alpha = 0.05f)
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (hasCurvedBends) LumenEmerald.copy(alpha = 0.45f)
+                                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(50)
+                                )
+                                .padding(horizontal = 2.dp, vertical = 1.dp)
+                        ) {
+                            IconButton(
+                                enabled = canRemovePt,
+                                onClick = {
+                                    val updated = NativeScannerEngine.removeLeastImportantEdgePoint(currentMesh)
+                                    if (updated != currentMesh) {
+                                        pushUndoSnapshot(currentMesh)
+                                        selectedNode = null
+                                        isFullFrame = false
+                                        currentOnMeshChange(updated)
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Remove,
+                                    contentDescription = "Decrease AI edge point",
+                                    tint = if (canRemovePt) MaterialTheme.colorScheme.onSurface
+                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            ) {
+                                Text(
+                                    text = "${mesh.totalPointCount} pts",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = modeTag,
+                                    fontSize = 9.sp,
+                                    lineHeight = 10.sp,
+                                    color = if (hasCurvedBends) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                            IconButton(
+                                enabled = canAddPt,
+                                onClick = {
+                                    val snapshot = currentMesh
+                                    steppingPoint = true
+                                    scope.launch {
+                                        val result = withContext(Dispatchers.Default) {
+                                            NativeScannerEngine.addSmartAiEdgePoint(sourceBitmap, snapshot)
+                                        }
+                                        steppingPoint = false
+                                        if (result != null) {
+                                            pushUndoSnapshot(snapshot)
+                                            isFullFrame = false
+                                            currentOnMeshChange(result.first)
+                                            selectedNode = result.second
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Add,
+                                    contentDescription = "Add smart AI edge point",
+                                    tint = if (canAddPt) LumenSky
+                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                     }
 
                     Button(
                         onClick = onApply,
-                        enabled = !isBusyScanning,
+                        enabled = !isBusyScanning && !steppingPoint,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep)
                     ) {
                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
