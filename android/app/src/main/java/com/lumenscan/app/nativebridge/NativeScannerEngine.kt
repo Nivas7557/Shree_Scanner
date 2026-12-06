@@ -24,6 +24,16 @@ data class MagnetSnapResult(
     val alignedOnEdge: Boolean get() = directAlignmentScore > 0.22f
 }
 
+// Result from zero-allocation live CameraX YUV frame analyzer
+data class LiveFrameAnalysis(
+    val corners: List<NormPoint>,
+    val confidence: Float,
+    val sharpness: Float,
+    val frameAspect: Float
+) {
+    val hasDocument: Boolean get() = corners.size == 4 && confidence >= 0.34f
+}
+
 object NativeScannerEngine {
     init {
         System.loadLibrary("lumenscan_native")
@@ -42,6 +52,15 @@ object NativeScannerEngine {
         handleType: Int
     ): FloatArray
 
+    // Analyzes raw CameraX Y-plane bytes directly in C++ for live polygon overlay & focus sharpness guard
+    external fun nativeAnalyzeLiveYuv(
+        yPlane: ByteArray,
+        width: Int,
+        height: Int,
+        rowStride: Int,
+        rotationDeg: Int
+    ): FloatArray
+
     // Executes single-pass bicubic perspective + Coons warp, flatbed deskew, and clarity filtering
     external fun nativeWarpAndFilter(
         srcBitmap: Bitmap,
@@ -58,6 +77,37 @@ object NativeScannerEngine {
         manualSkewDeg: Float,
         outBitmap: Bitmap
     )
+
+    // Runs fast Y-plane edge & sharpness detection for live viewfinder guidance & smart auto-capture
+    fun analyzeLiveYuv(
+        yPlane: ByteArray,
+        width: Int,
+        height: Int,
+        rowStride: Int,
+        rotationDeg: Int
+    ): LiveFrameAnalysis {
+        val rot = ((rotationDeg % 360) + 360) % 360
+        val swapped = (rot == 90 || rot == 270)
+        val upW = if (swapped) height else width
+        val upH = if (swapped) width else height
+        val aspect = if (upH > 0) upW.toFloat() / upH.toFloat() else 0.75f
+
+        val raw = nativeAnalyzeLiveYuv(yPlane, width, height, rowStride, rotationDeg)
+        if (raw.size < 10) {
+            return LiveFrameAnalysis(emptyList(), 0f, 0f, aspect)
+        }
+        return LiveFrameAnalysis(
+            corners = listOf(
+                NormPoint(raw[0], raw[1]),
+                NormPoint(raw[2], raw[3]),
+                NormPoint(raw[4], raw[5]),
+                NormPoint(raw[6], raw[7])
+            ),
+            confidence = raw[8],
+            sharpness = raw[9],
+            frameAspect = aspect
+        )
+    }
 
     // Runs C++ paper detection and converts returned normalized floats into an 8-point EdgeMesh
     fun detectEdges(bitmap: Bitmap): EdgeMesh {

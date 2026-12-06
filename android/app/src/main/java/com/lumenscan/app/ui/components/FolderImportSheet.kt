@@ -317,11 +317,15 @@ fun FolderImportHubDialog(
     var activeFileFilter by remember { mutableStateOf(FolderFileFilter.ALL) }
     val selectedKeys = remember { mutableStateListOf<String>() }
     var directOriginalMode by remember { mutableStateOf(true) }
-    var chosenGroup by remember(initialTargetGroup) {
-        mutableStateOf(if (initialTargetGroup == "All") "General" else initialTargetGroup)
-    }
-
     val assignableGroups = remember(customFolders) { DocumentFolders.allAssignableGroups(customFolders) }
+    var chosenGroup by remember(initialTargetGroup, assignableGroups) {
+        val preferred = if (initialTargetGroup != "All" && assignableGroups.any { it.equals(initialTargetGroup, ignoreCase = true) }) {
+            initialTargetGroup
+        } else {
+            assignableGroups.firstOrNull { it.equals("Imports", ignoreCase = true) } ?: DocumentFolders.UNASSIGNED
+        }
+        mutableStateOf(preferred)
+    }
 
     // Load dashboard counts & auto-detected folders whenever permissions, linked folders, or refresh change
     LaunchedEffect(linkedFolders, hiddenAutoFolders, hasAllFilesAccess, refreshNonce, localRefresh, importedSourceKeys) {
@@ -1088,6 +1092,23 @@ fun FolderImportHubDialog(
                                     }
                                 }
                             }
+                            item {
+                                val selectedAll = chosenGroup.equals("All", ignoreCase = true)
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (selectedAll) LumenSkyDeep else surfaceBg,
+                                    border = BorderStroke(1.dp, if (selectedAll) LumenSky else borderColor),
+                                    modifier = Modifier.clickable { chosenGroup = DocumentFolders.UNASSIGNED }
+                                ) {
+                                    Text(
+                                        text = "All",
+                                        color = if (selectedAll) Color.White else textSecondary,
+                                        fontWeight = if (selectedAll) FontWeight.Bold else FontWeight.Medium,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
                             items(assignableGroups) { group ->
                                 val selected = chosenGroup.equals(group, ignoreCase = true)
                                 Surface(
@@ -1112,9 +1133,10 @@ fun FolderImportHubDialog(
                         Button(
                             onClick = {
                                 if (chosenItems.isNotEmpty() && !importingBusy) {
-                                    val shouldCreate = !assignableGroups.any {
-                                        it.equals(chosenGroup, ignoreCase = true)
-                                    }
+                                    val shouldCreate = !chosenGroup.equals("All", ignoreCase = true) &&
+                                        !assignableGroups.any {
+                                            it.equals(chosenGroup, ignoreCase = true)
+                                        }
                                     onImportSelectedFiles(
                                         chosenItems,
                                         chosenGroup,
@@ -1180,8 +1202,13 @@ fun ShareInImportDialog(
     val textSecondary = if (darkTheme) Color(0xFF9FB0C7) else Color(0xFF566882)
 
     val assignableGroups = remember(customFolders) { DocumentFolders.allAssignableGroups(customFolders) }
-    var targetGroup by remember(initialGroup) {
-        mutableStateOf(if (initialGroup == "All") "General" else initialGroup)
+    var targetGroup by remember(initialGroup, assignableGroups) {
+        val preferred = if (initialGroup != "All" && assignableGroups.any { it.equals(initialGroup, ignoreCase = true) }) {
+            initialGroup
+        } else {
+            assignableGroups.firstOrNull { it.equals("Imports", ignoreCase = true) } ?: DocumentFolders.UNASSIGNED
+        }
+        mutableStateOf(preferred)
     }
 
     Dialog(onDismissRequest = { if (!importingBusy) onDismiss() }) {
@@ -1280,6 +1307,23 @@ fun ShareInImportDialog(
                         fontWeight = FontWeight.Medium
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            val selectedAll = targetGroup.equals("All", ignoreCase = true)
+                            Surface(
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (selectedAll) LumenSkyDeep else tileBg,
+                                border = BorderStroke(1.dp, if (selectedAll) LumenSky else borderColor),
+                                modifier = Modifier.clickable { targetGroup = DocumentFolders.UNASSIGNED }
+                            ) {
+                                Text(
+                                    text = "All",
+                                    color = if (selectedAll) Color.White else textSecondary,
+                                    fontWeight = if (selectedAll) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 11.5.sp,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
                         items(assignableGroups) { group ->
                             val selected = targetGroup == group
                             Surface(

@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Share
@@ -83,6 +84,7 @@ fun BuiltInPdfViewerDialog(
     pageSetup: PageSetupConfig = PageSetupConfig(),
     onDismiss: () -> Unit,
     onEditDocument: (SavedDocument) -> Unit,
+    onConvertToWord: (SavedDocument) -> Unit,
     onSharePdfFile: (File) -> Unit,
     onUploadToDrive: (SavedDocument, PdfQuality) -> Unit
 ) {
@@ -306,40 +308,52 @@ fun BuiltInPdfViewerDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             OutlinedButton(
                                 onClick = {
                                     onDismiss()
                                     onEditDocument(document)
                                 },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1f)
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                                modifier = Modifier.weight(0.9f)
                             ) {
-                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Text(" Edit", maxLines = 1)
+                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Text(" Edit", maxLines = 1, softWrap = false)
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onConvertToWord(document)
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                                modifier = Modifier.weight(0.98f)
+                            ) {
+                                Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Text(" Word", maxLines = 1, softWrap = false)
                             }
 
                             OutlinedButton(
                                 enabled = pdfFile != null && !loading,
                                 onClick = { pdfFile?.let(onSharePdfFile) },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1f)
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                                modifier = Modifier.weight(0.98f)
                             ) {
-                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Text(" Share", maxLines = 1)
+                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Text(" Share", maxLines = 1, softWrap = false)
                             }
 
                             Button(
                                 enabled = !loading,
                                 onClick = { onUploadToDrive(document, quality) },
                                 colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1.15f)
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                                modifier = Modifier.weight(1.05f)
                             ) {
-                                Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Text(" Drive", color = Color.White, maxLines = 1)
+                                Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Text(" Drive", color = Color.White, maxLines = 1, softWrap = false)
                             }
                         }
                     }

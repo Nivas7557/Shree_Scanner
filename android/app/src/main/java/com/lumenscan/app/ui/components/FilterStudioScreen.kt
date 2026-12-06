@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Layers
@@ -129,6 +130,7 @@ fun FilterStudioScreen(
     onMergeIdCards: () -> Unit,
     onSplitCurrentPage: () -> Unit,
     onExtractOcrText: () -> Unit,
+    onOpenWordView: () -> Unit,
     onOpenSignatureTool: () -> Unit,
     onOpenRedactTool: () -> Unit,
     onApplyFilter: (FilterMode, Float, Float, Float, Boolean, Float) -> Unit,
@@ -242,7 +244,7 @@ fun FilterStudioScreen(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 10.dp, vertical = 56.dp)
+                        .padding(start = 6.dp, end = 6.dp, top = 48.dp, bottom = 10.dp)
                         .graphicsLayer(
                             scaleX = zoomScale,
                             scaleY = zoomScale,
@@ -519,6 +521,7 @@ fun FilterStudioScreen(
                                 ) {
                                     OverlayToolTile(Icons.Default.Crop, "Crop") { onEditCrop(activeIndex) }
                                     OverlayToolTile(Icons.AutoMirrored.Filled.RotateRight, "Rotate") { onRotatePage(activeIndex) }
+                                    OverlayToolTile(Icons.Default.Description, "Word View") { onOpenWordView() }
                                     OverlayToolTile(Icons.Default.TextFields, "OCR Text") { onExtractOcrText() }
                                     OverlayToolTile(Icons.Default.Draw, "Sign") { onOpenSignatureTool() }
                                     OverlayToolTile(Icons.Default.Brush, "Erase/Mask") { onOpenRedactTool() }

@@ -110,6 +110,7 @@ fun LibraryScreen(
     pageSetup: PageSetupConfig,
     onOpenDocument: (SavedDocument) -> Unit,
     onOpenExportHub: (SavedDocument) -> Unit,
+    onConvertToWord: (SavedDocument) -> Unit,
     onSharePdfFile: (File) -> Unit,
     onShareDocument: (SavedDocument) -> Unit,
     onShareMultipleIndividual: (List<SavedDocument>) -> Unit,
@@ -170,7 +171,7 @@ fun LibraryScreen(
     }
 
     val currentGroup = allGroups.getOrElse(pagerState.currentPage) { "All" }
-    val activeTargetFolder = if (currentGroup == "All") "General" else currentGroup
+    val activeTargetFolder = if (currentGroup == "All") DocumentFolders.UNASSIGNED else currentGroup
     val currentVisibleDocs = remember(documents, searchQuery, currentGroup) {
         documents.filter { doc ->
             val folderMatch = currentGroup == "All" || doc.folder.equals(currentGroup, ignoreCase = true)
@@ -446,18 +447,22 @@ fun LibraryScreen(
                                                 modifier = Modifier.weight(1f)
                                             )
                                             Spacer(Modifier.width(6.dp))
-                                            // Tap group pill directly on any card to move scan to another group!
+                                            // Tap group pill directly on any card to move scan to a group!
+                                            val hasCustomGroup = assignableGroups.any { it.equals(doc.folder, ignoreCase = true) }
                                             Box(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(6.dp))
-                                                    .background(LumenSky.copy(alpha = 0.13f))
+                                                    .background(
+                                                        if (hasCustomGroup) LumenSky.copy(alpha = 0.13f)
+                                                        else subtleFill
+                                                    )
                                                     .clickable { movingDoc = doc }
                                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                                             ) {
                                                 Text(
-                                                    text = "${doc.folder} ▾",
+                                                    text = if (hasCustomGroup) "${doc.folder} ▾" else "+ Group",
                                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    color = LumenSky,
+                                                    color = if (hasCustomGroup) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 1
                                                 )
                                             }
@@ -975,13 +980,13 @@ fun LibraryScreen(
         )
     }
 
-    // Dialog 2: Delete Custom Group (moves any documents safely back to General)
+    // Dialog 2: Delete Custom Group (moves any documents safely back to All)
     val delGrp = deletingGroup
     if (delGrp != null) {
         AlertDialog(
             onDismissRequest = { deletingGroup = null },
             title = { Text("Delete group \"$delGrp\"?") },
-            text = { Text("Scans inside \"$delGrp\" will not be deleted — they will simply move back to General.") },
+            text = { Text("Scans inside \"$delGrp\" will not be deleted — they will stay safely in All.") },
             confirmButton = {
                 Button(
                     colors = ButtonDefaults.buttonColors(containerColor = LumenRose),
@@ -1000,7 +1005,7 @@ fun LibraryScreen(
         )
     }
 
-    // Dialog 3: Move Single Document to Any Group (or Create New Group on the spot)
+    // Dialog 3: Move Single Document to Any Group (or remove back to All / create New Group)
     val docToMove = movingDoc
     if (docToMove != null) {
         AlertDialog(
@@ -1011,6 +1016,33 @@ fun LibraryScreen(
                     modifier = Modifier.heightIn(max = 280.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val isUnassigned = assignableGroups.none { it.equals(docToMove.folder, ignoreCase = true) }
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isUnassigned) LumenSky.copy(alpha = 0.16f) else subtleFill)
+                                .clickable {
+                                    onMoveDocumentsToFolder(listOf(docToMove.id), DocumentFolders.UNASSIGNED)
+                                    movingDoc = null
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "All (No Group)",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = if (isUnassigned) FontWeight.SemiBold else FontWeight.Normal
+                                ),
+                                color = if (isUnassigned) LumenSky else MaterialTheme.colorScheme.onSurface
+                            )
+                            if (isUnassigned) {
+                                Icon(Icons.Default.Check, contentDescription = null, tint = LumenSky, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
                     items(assignableGroups) { grp ->
                         val isCurrent = docToMove.folder.equals(grp, ignoreCase = true)
                         Row(
@@ -1106,8 +1138,9 @@ fun LibraryScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(doc.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val curLabel = if (assignableGroups.any { it.equals(doc.folder, ignoreCase = true) }) doc.folder else "All"
                                 Text(
-                                    text = "Currently: ${doc.folder} · ${doc.pages.size} pg",
+                                    text = "Currently: $curLabel · ${doc.pages.size} pg",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1125,7 +1158,7 @@ fun LibraryScreen(
                             .filter { it.folder.equals(targetGrpForAdd, ignoreCase = true) && !pickedForGroup.contains(it.id) }
                             .map { it.id }
                         if (toAdd.isNotEmpty()) onMoveDocumentsToFolder(toAdd, targetGrpForAdd)
-                        if (toRemove.isNotEmpty()) onMoveDocumentsToFolder(toRemove, "General")
+                        if (toRemove.isNotEmpty()) onMoveDocumentsToFolder(toRemove, DocumentFolders.UNASSIGNED)
                         addingToGroup = null
                     }
                 ) {
@@ -1147,6 +1180,10 @@ fun LibraryScreen(
             pageSetup = pageSetup,
             onDismiss = { previewingDoc = null },
             onEditDocument = onOpenDocument,
+            onConvertToWord = { targetDoc ->
+                previewingDoc = null
+                onConvertToWord(targetDoc)
+            },
             onSharePdfFile = onSharePdfFile,
             onUploadToDrive = onUploadDocumentToDrive
         )
@@ -1243,6 +1280,25 @@ fun LibraryScreen(
                     modifier = Modifier.heightIn(max = 280.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(subtleFill)
+                                .clickable {
+                                    onMoveDocumentsToFolder(idsToMove, DocumentFolders.UNASSIGNED)
+                                    showBulkMoveDialog = false
+                                    selectionMode = false
+                                    selectedIds.clear()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("All (No Group)", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
                     items(assignableGroups) { grp ->
                         Row(
                             modifier = Modifier
@@ -1260,6 +1316,25 @@ fun LibraryScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(grp, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(LumenEmerald.copy(alpha = 0.14f))
+                                .clickable {
+                                    showBulkMoveDialog = false
+                                    newGroupName = ""
+                                    showCreateGroupDialog = true
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, tint = LumenEmerald, modifier = Modifier.size(18.dp))
+                            Text("Create New Group…", style = MaterialTheme.typography.labelLarge, color = LumenEmerald)
                         }
                     }
                 }

@@ -131,8 +131,11 @@ dependencies {
     // EXIF auto-rotation for gallery and shared photo imports
     implementation("androidx.exifinterface:exifinterface:1.3.7")
 
-    // Thin Play-Services-hosted OCR client for text copy and line-angle deskew assist
+    // Thin Play-Services-hosted OCR client for text copy, Word conversion, and line-angle deskew assist
     implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
+
+    // Lightweight Play-Services-hosted AI Document Scanner client (~300 KB client) for optional AI Quick Scan
+    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

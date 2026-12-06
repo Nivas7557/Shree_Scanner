@@ -32,11 +32,22 @@ object AppPreferences {
             PageMarginOption.valueOf(prefs.getString("pageMargin", PageMarginOption.NARROW.name)!!)
         }.getOrDefault(PageMarginOption.NARROW)
 
-        val customFolders = runCatching {
-            val raw = prefs.getString("customFolders", "[]") ?: "[]"
-            val arr = org.json.JSONArray(raw)
-            (0 until arr.length()).mapNotNull { i -> arr.optString(i).trim().takeIf { it.isNotEmpty() } }
-        }.getOrDefault(emptyList())
+        val groupsInitialized = prefs.getBoolean("groupsInitialized", false)
+        val customFolders = if (!groupsInitialized) {
+            prefs.edit()
+                .putBoolean("groupsInitialized", true)
+                .putString("customFolders", "[\"Imports\"]")
+                .apply()
+            listOf("Imports")
+        } else {
+            runCatching {
+                val raw = prefs.getString("customFolders", "[]") ?: "[]"
+                val arr = org.json.JSONArray(raw)
+                (0 until arr.length()).mapNotNull { i ->
+                    arr.optString(i).trim().takeIf { it.isNotEmpty() && !it.equals("All", ignoreCase = true) }
+                }
+            }.getOrDefault(emptyList())
+        }
 
         val linkedFolders = runCatching {
             val raw = prefs.getString("linkedFolders", "[]") ?: "[]"

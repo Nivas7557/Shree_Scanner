@@ -60,6 +60,9 @@ import androidx.core.content.FileProvider
 import com.google.android.gms.auth.UserRecoverableAuthException
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.lumenscan.app.drive.DriveAccountInfo
 import com.lumenscan.app.drive.GoogleDriveService
 import com.lumenscan.app.model.AppSettings
@@ -88,6 +91,7 @@ import com.lumenscan.app.ui.components.SettingsScreen
 import com.lumenscan.app.ui.components.ShareInImportDialog
 import com.lumenscan.app.ui.components.SignatureStampDialog
 import com.lumenscan.app.ui.components.WhiteoutRedactDialog
+import com.lumenscan.app.ui.components.WordViewDialog
 import com.lumenscan.app.ui.theme.LumenScanTheme
 import com.lumenscan.app.ui.theme.LumenSkyDeep
 import com.lumenscan.app.utils.AppPreferences
@@ -95,6 +99,8 @@ import com.lumenscan.app.utils.FolderImportUtils
 import com.lumenscan.app.utils.OcrUtils
 import com.lumenscan.app.utils.PdfUtils
 import com.lumenscan.app.utils.ScanStorage
+import com.lumenscan.app.utils.StructuredWordDocument
+import com.lumenscan.app.utils.WordDocumentConverter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -170,7 +176,7 @@ class MainActivity : ComponentActivity() {
             var documentTitle by remember {
                 mutableStateOf(appSettings.defaultDocPrefix.ifBlank { "Scanned Document" })
             }
-            var documentFolder by remember { mutableStateOf("General") }
+            var documentFolder by remember { mutableStateOf(DocumentFolders.UNASSIGNED) }
             var pages by remember { mutableStateOf<List<ScanPage>>(emptyList()) }
             var activePageIndex by remember { mutableIntStateOf(0) }
             var libraryDocs by remember { mutableStateOf(ScanStorage.loadLibrary(this)) }
@@ -192,17 +198,21 @@ class MainActivity : ComponentActivity() {
             // Temporary compiled PDF waiting for System Drive/Files CreateDocument picker URI
             var pendingSystemSavePdf by remember { mutableStateOf<File?>(null) }
 
-            // Filter Studio tool dialogs (OCR, E-Signature, Whiteout/Redact)
+            // Filter Studio tool dialogs (OCR, Live Word View/.docx, E-Signature, Whiteout/Redact)
             var showOcrDialog by remember { mutableStateOf(false) }
             var ocrLoading by remember { mutableStateOf(false) }
             var ocrResultText by remember { mutableStateOf<String?>(null) }
+            var showWordViewDialog by remember { mutableStateOf(false) }
+            var wordViewLoading by remember { mutableStateOf(false) }
+            var wordViewProgress by remember { mutableStateOf("") }
+            var wordDocument by remember { mutableStateOf<StructuredWordDocument?>(null) }
             var signaturePageBitmap by remember { mutableStateOf<Bitmap?>(null) }
             var redactPageBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
             // Smart Folder Import Hub & Upgraded Share-In dialog states
             var showImportEntryDialog by remember { mutableStateOf(false) }
             var showFolderImportHub by remember { mutableStateOf(false) }
-            var importTargetGroup by remember { mutableStateOf("General") }
+            var importTargetGroup by remember { mutableStateOf(DocumentFolders.UNASSIGNED) }
             var folderHubRefreshNonce by remember { mutableIntStateOf(0) }
             var hasAllFilesAccess by remember { mutableStateOf(FolderImportUtils.hasAllFilesAccess(this)) }
             var folderImportBusy by remember { mutableStateOf(false) }
@@ -578,7 +588,7 @@ class MainActivity : ComponentActivity() {
                         documentTitle = titleHint?.takeIf { it.isNotBlank() }
                             ?: currentSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
                         // Preserve any pre-selected group (e.g., when scanning/importing from a specific Home group)
-                        documentFolder = folderHint ?: documentFolder.ifBlank { "General" }
+                        documentFolder = folderHint ?: documentFolder.ifBlank { DocumentFolders.UNASSIGNED }
                         activeDocId = UUID.randomUUID().toString()
                         openedFromLibrary = false
                     } else if (folderHint != null) {
@@ -625,10 +635,10 @@ class MainActivity : ComponentActivity() {
                 folderImportBusy = true
                 var importedDocsCount = 0
                 val newlyImportedKeys = mutableSetOf<String>()
-                val finalGroup = targetGroup.trim().ifEmpty { "General" }
+                val finalGroup = targetGroup.trim().ifEmpty { DocumentFolders.UNASSIGNED }
 
                 try {
-                    if (createGroupIfMissing) {
+                    if (createGroupIfMissing && !finalGroup.equals("All", ignoreCase = true)) {
                         val existingGroups = DocumentFolders.allFilterGroups(appSettings.customFolders)
                         if (existingGroups.none { it.equals(finalGroup, ignoreCase = true) }) {
                             updateSettings(
@@ -805,6 +815,46 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Optional Play Services ML Kit AI Document Scanner launcher (auto-capture + shadow removal)
+            val aiScannerLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.StartIntentSenderForResult()
+            ) { result ->
+                if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
+                val scanRes = GmsDocumentScanningResult.fromActivityResultIntent(result.data) ?: return@rememberLauncherForActivityResult
+                val imageUris = scanRes.pages?.map { it.imageUri }.orEmpty()
+                if (imageUris.isEmpty()) return@rememberLauncherForActivityResult
+                scope.launch {
+                    val bitmaps = decodeUrisToBitmaps(imageUris)
+                    if (bitmaps.isNotEmpty()) {
+                        val titleHint = if (bitmaps.size == 1) "AI Scan" else "AI Scan (${bitmaps.size} pages)"
+                        ingestBitmaps(
+                            bitmaps = bitmaps,
+                            titleHint = titleHint,
+                            openCropIfSingle = false
+                        )
+                    } else {
+                        showToast("Could not decode AI scanned pages")
+                    }
+                }
+            }
+
+            fun launchAiQuickScan() {
+                val options = GmsDocumentScannerOptions.Builder()
+                    .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+                    .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+                    .setGalleryImportAllowed(true)
+                    .setPageLimit(20)
+                    .build()
+                GmsDocumentScanning.getClient(options)
+                    .getStartScanIntent(this@MainActivity)
+                    .addOnSuccessListener { intentSender ->
+                        aiScannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                    }
+                    .addOnFailureListener {
+                        showToast("AI Quick Scan is unavailable on this device")
+                    }
+            }
+
             fun sharePdfFile(pdfFile: File) {
                 val uri = FileProvider.getUriForFile(
                     this,
@@ -817,6 +867,67 @@ class MainActivity : ComponentActivity() {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 startActivity(Intent.createChooser(shareIntent, "Share Scanned PDF"))
+            }
+
+            fun shareDocxFile(docxFile: File) {
+                val uri = FileProvider.getUriForFile(
+                    this,
+                    "${packageName}.fileprovider",
+                    docxFile
+                )
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(shareIntent, "Share Word Document (.docx)"))
+            }
+
+            // Converts scanned pages into live editable Word View (Headings, Paragraphs & Tables)
+            fun openWordViewForPages(title: String, targetPages: List<ScanPage>) {
+                if (targetPages.isEmpty()) return
+                showWordViewDialog = true
+                wordViewLoading = true
+                wordViewProgress = "Preparing HD pages…"
+                wordDocument = null
+                scope.launch {
+                    try {
+                        val ocrBitmaps = withContext(Dispatchers.Default) {
+                            targetPages.mapNotNull { page ->
+                                val raw = ScanStorage.decodeSampledBitmap(page.sourcePath, 2400)
+                                if (raw != null) {
+                                    val rotated = NativeScannerEngine.rotateBitmap(raw, page.rotation)
+                                    val ocrBmp = NativeScannerEngine.renderForOcr(
+                                        source = rotated,
+                                        mesh = page.mesh,
+                                        flatbedDewarp = page.flatbedDewarp,
+                                        maxOutputDim = 2200
+                                    )
+                                    if (rotated !== raw) rotated.recycle()
+                                    raw.recycle()
+                                    ocrBmp
+                                } else {
+                                    BitmapFactory.decodeFile(page.processedPath)
+                                }
+                            }
+                        }
+                        val doc = WordDocumentConverter.convertBitmapsToWordDocument(
+                            title = title,
+                            bitmaps = ocrBitmaps,
+                            onProgress = { cur, total ->
+                                wordViewProgress = "Analyzing layout (page $cur of $total)…"
+                            }
+                        )
+                        ocrBitmaps.forEach { it.recycle() }
+                        wordDocument = doc
+                    } catch (_: Throwable) {
+                        showToast("Could not convert scan to Word layout")
+                        showWordViewDialog = false
+                    } finally {
+                        wordViewLoading = false
+                        wordViewProgress = ""
+                    }
+                }
             }
 
             // Shares multiple separate PDF files together via ACTION_SEND_MULTIPLE
@@ -1101,8 +1212,7 @@ class MainActivity : ComponentActivity() {
                                                     ingestBitmaps(
                                                         bitmaps = listOf(merged),
                                                         titleHint = "ID Card (Front & Back)",
-                                                        openCropIfSingle = false,
-                                                        folderHint = "IDs"
+                                                        openCropIfSingle = false
                                                     )
                                                 } finally {
                                                     processing = false
@@ -1114,14 +1224,14 @@ class MainActivity : ComponentActivity() {
                                                 ingestBitmaps(
                                                     bitmaps = splitPages,
                                                     titleHint = "Book Scan (${splitPages.size} pages)",
-                                                    openCropIfSingle = false,
-                                                    folderHint = "Notes"
+                                                    openCropIfSingle = false
                                                 )
                                             }
                                         },
                                         onPickFilesClick = {
                                             filePickerLauncher.launch(arrayOf("image/*", "application/pdf"))
-                                        }
+                                        },
+                                        onLaunchAiQuickScan = { launchAiQuickScan() }
                                     )
 
                                     ScannerStage.CROP -> {
@@ -1280,7 +1390,7 @@ class MainActivity : ComponentActivity() {
                                                             m
                                                         }
                                                         pages = emptyList()
-                                                        ingestBitmaps(listOf(merged), "$documentTitle — ID Merged", false, "IDs")
+                                                        ingestBitmaps(listOf(merged), "$documentTitle — ID Merged", false)
                                                     } finally {
                                                         processing = false
                                                     }
@@ -1358,6 +1468,9 @@ class MainActivity : ComponentActivity() {
                                                 ocrResultText = text
                                                 ocrLoading = false
                                             }
+                                        },
+                                        onOpenWordView = {
+                                            openWordViewForPages(documentTitle, pages)
                                         },
                                         onOpenSignatureTool = {
                                             val target = pages.getOrNull(activePageIndex) ?: return@FilterStudioScreen
@@ -1661,6 +1774,9 @@ class MainActivity : ComponentActivity() {
                                     activeTab = AppTab.SCANNER
                                     scannerStage = ScannerStage.EXPORT_HUB
                                 },
+                                onConvertToWord = { doc ->
+                                    openWordViewForPages(doc.title, doc.pages)
+                                },
                                 onSharePdfFile = { pdfFile ->
                                     sharePdfFile(pdfFile)
                                 },
@@ -1740,7 +1856,7 @@ class MainActivity : ComponentActivity() {
                                             id = UUID.randomUUID().toString(),
                                             title = "Merged Scan (${combinedPages.size} pages)",
                                             pages = combinedPages,
-                                            folder = selectedDocs.firstOrNull()?.folder ?: "General"
+                                            folder = selectedDocs.firstOrNull()?.folder ?: DocumentFolders.UNASSIGNED
                                         )
                                         libraryDocs = ScanStorage.saveDocument(this@MainActivity, mergedDoc)
                                         activeDocId = mergedDoc.id
@@ -1768,7 +1884,7 @@ class MainActivity : ComponentActivity() {
                                     showToast("Deleted $label from library")
                                 },
                                 onMoveDocumentsToFolder = { docIds, targetFolder ->
-                                    // Re-assign one or more existing scans into the chosen preset/custom group
+                                    // Re-assign one or more existing scans into the chosen custom group or back to All
                                     val idSet = docIds.toSet()
                                     var updatedDocs = libraryDocs
                                     var movedCount = 0
@@ -1800,39 +1916,45 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onDeleteCustomFolder = { folderName ->
-                                    // Safely move any scans inside the deleted custom group back to General
+                                    // Safely move any scans inside the deleted group back to All
                                     var updatedDocs = libraryDocs
                                     for (doc in libraryDocs) {
-                                        if (doc.folder == folderName) {
+                                        if (doc.folder.equals(folderName, ignoreCase = true)) {
                                             updatedDocs = ScanStorage.saveDocument(
                                                 this@MainActivity,
-                                                doc.copy(folder = "General")
+                                                doc.copy(folder = DocumentFolders.UNASSIGNED)
                                             )
                                         }
                                     }
                                     libraryDocs = updatedDocs
-                                    if (documentFolder == folderName) {
-                                        documentFolder = "General"
+                                    if (documentFolder.equals(folderName, ignoreCase = true)) {
+                                        documentFolder = DocumentFolders.UNASSIGNED
                                     }
                                     updateSettings(
                                         appSettings.copy(
-                                            customFolders = appSettings.customFolders.filterNot { it == folderName }
+                                            customFolders = appSettings.customFolders.filterNot { it.equals(folderName, ignoreCase = true) }
                                         )
                                     )
-                                    showToast("Removed group \"$folderName\" (scans kept in General)")
+                                    showToast("Removed group \"$folderName\" (scans kept in All)")
                                 },
                                 onStartNewScan = { targetFolder ->
                                     pages = emptyList()
                                     activePageIndex = 0
                                     activeDocId = UUID.randomUUID().toString()
                                     documentTitle = appSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
-                                    documentFolder = targetFolder.ifBlank { "General" }
+                                    documentFolder = targetFolder.ifBlank { DocumentFolders.UNASSIGNED }
                                     openedFromLibrary = false
                                     activeTab = AppTab.SCANNER
                                     scannerStage = ScannerStage.CAPTURE
                                 },
                                 onImportFiles = { targetFolder ->
-                                    importTargetGroup = targetFolder.ifBlank { "General" }
+                                    val cleanTarget = targetFolder.ifBlank { DocumentFolders.UNASSIGNED }
+                                    importTargetGroup = if (cleanTarget.equals("All", ignoreCase = true)) {
+                                        appSettings.customFolders.firstOrNull { it.equals("Imports", ignoreCase = true) }
+                                            ?: DocumentFolders.UNASSIGNED
+                                    } else {
+                                        cleanTarget
+                                    }
                                     showImportEntryDialog = true
                                 }
                             )
@@ -1852,7 +1974,7 @@ class MainActivity : ComponentActivity() {
                                     activePageIndex = 0
                                     activeDocId = UUID.randomUUID().toString()
                                     documentTitle = appSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
-                                    documentFolder = "General"
+                                    documentFolder = DocumentFolders.UNASSIGNED
                                     openedFromLibrary = false
                                     filePickerLauncher.launch(arrayOf("image/*", "application/pdf"))
                                 },
@@ -1933,6 +2055,20 @@ class MainActivity : ComponentActivity() {
                         extractedText = ocrResultText,
                         onDismiss = { showOcrDialog = false },
                         onCopiedFeedback = { msg -> showToast(msg) }
+                    )
+                }
+
+                // Live Word View & Editor (.docx) Dialog
+                if (showWordViewDialog) {
+                    WordViewDialog(
+                        loading = wordViewLoading,
+                        progressText = wordViewProgress,
+                        wordDocument = wordDocument,
+                        darkTheme = appSettings.darkTheme,
+                        onDismiss = { showWordViewDialog = false },
+                        onUpdateDocument = { updated -> wordDocument = updated },
+                        onShareDocxFile = { docxFile -> shareDocxFile(docxFile) },
+                        onFeedback = { msg -> showToast(msg) }
                     )
                 }
 
@@ -2042,7 +2178,7 @@ class MainActivity : ComponentActivity() {
                             activePageIndex = 0
                             activeDocId = UUID.randomUUID().toString()
                             documentTitle = appSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
-                            documentFolder = importTargetGroup.ifBlank { "General" }
+                            documentFolder = importTargetGroup.ifBlank { DocumentFolders.UNASSIGNED }
                             openedFromLibrary = false
                             filePickerLauncher.launch(arrayOf("image/*", "application/pdf"))
                         },

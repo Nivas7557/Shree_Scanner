@@ -210,7 +210,7 @@ data class SavedDocument(
     val pages: List<ScanPage>,
     val updatedAt: Long = System.currentTimeMillis(),
     val driveFileId: String? = null,
-    val folder: String = "General"
+    val folder: String = DocumentFolders.UNASSIGNED
 )
 
 data class DriveFileItem(
@@ -223,12 +223,15 @@ data class DriveFileItem(
 )
 
 object DocumentFolders {
-    val PRESETS = listOf("All", "General", "Certificates", "IDs", "Bills", "Notes")
-    val ASSIGNABLE = listOf("General", "Certificates", "IDs", "Bills", "Notes")
+    val PRESETS = listOf("All")
+    const val UNASSIGNED = "All"
 
     fun allFilterGroups(customFolders: List<String>): List<String> =
-        (PRESETS + customFolders.map { it.trim() }.filter { it.isNotEmpty() }).distinctBy { it.lowercase() }
+        (PRESETS + customFolders.map { it.trim() }.filter { it.isNotEmpty() && !it.equals("All", ignoreCase = true) })
+            .distinctBy { it.lowercase() }
 
     fun allAssignableGroups(customFolders: List<String>): List<String> =
-        (ASSIGNABLE + customFolders.map { it.trim() }.filter { it.isNotEmpty() }).distinctBy { it.lowercase() }
+        customFolders.map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals("All", ignoreCase = true) }
+            .distinctBy { it.lowercase() }
 }

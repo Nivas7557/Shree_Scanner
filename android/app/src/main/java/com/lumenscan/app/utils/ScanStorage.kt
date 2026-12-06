@@ -3,6 +3,7 @@ package com.lumenscan.app.utils
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import com.lumenscan.app.model.DocumentFolders
 import com.lumenscan.app.model.EdgeMesh
 import com.lumenscan.app.model.FilterMode
 import com.lumenscan.app.model.NormPoint
@@ -227,7 +228,7 @@ object ScanStorage {
             pages = pages,
             updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
             driveFileId = obj.optString("driveFileId").ifBlank { null },
-            folder = obj.optString("folder", "General").ifBlank { "General" }
+            folder = obj.optString("folder", DocumentFolders.UNASSIGNED).ifBlank { DocumentFolders.UNASSIGNED }
         )
     }
 }

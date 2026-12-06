@@ -995,7 +995,7 @@ fun DocumentExportHubScreen(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                DocumentFolders.allAssignableGroups(customFolders).forEach { folder ->
+                                DocumentFolders.allFilterGroups(customFolders).forEach { folder ->
                                     SlimOptionChip(
                                         text = folder,
                                         selected = documentFolder == folder,

@@ -9,12 +9,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -35,8 +38,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FlashAuto
@@ -47,6 +52,7 @@ import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +63,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,7 +73,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -77,13 +88,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.lumenscan.app.model.NormPoint
+import com.lumenscan.app.nativebridge.LiveFrameAnalysis
 import com.lumenscan.app.nativebridge.NativeScannerEngine
 import com.lumenscan.app.ui.theme.GlossPanel
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
 import kotlinx.coroutines.delay
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -107,7 +122,8 @@ fun CameraCaptureScreen(
     onBatchFinished: (List<Bitmap>) -> Unit,
     onIdCardCaptured: (Bitmap, Bitmap) -> Unit,
     onBookSpreadCaptured: (List<Bitmap>) -> Unit,
-    onPickFilesClick: () -> Unit
+    onPickFilesClick: () -> Unit,
+    onLaunchAiQuickScan: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -135,15 +151,97 @@ fun CameraCaptureScreen(
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var flashState by remember { mutableStateOf(FlashState.OFF) }
     var showGrid by remember { mutableStateOf(true) }
+    var autoCaptureEnabled by remember { mutableStateOf(true) }
     var captureMode by remember { mutableStateOf(CaptureMode.SINGLE) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
 
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     val previewView = remember { PreviewView(context) }
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
 
     val batchQueue = remember { mutableStateListOf<Bitmap>() }
     var idFrontBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    // Live neural edge detection & auto-capture state
+    var liveAnalysis by remember { mutableStateOf<LiveFrameAnalysis?>(null) }
+    var prevStableCorners by remember { mutableStateOf<List<NormPoint>>(emptyList()) }
+    var stabilityCount by remember { mutableIntStateOf(0) }
+    var isCapturing by remember { mutableStateOf(false) }
+    var lastAutoTriggerMs by remember { mutableLongStateOf(0L) }
+
+    // Shared high-resolution capture routine for both manual Shutter and Smart Auto-Capture
+    fun performHighResCapture() {
+        val cap = imageCapture ?: return
+        if (isCapturing) return
+        isCapturing = true
+        cap.takePicture(
+            ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageCapturedCallback() {
+                override fun onCaptureSuccess(image: ImageProxy) {
+                    val decodedBitmap: Bitmap? = try {
+                        val buffer = image.planes[0].buffer
+                        val bytes = ByteArray(buffer.remaining())
+                        buffer.get(bytes)
+                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        if (decoded != null) {
+                            val rotated = NativeScannerEngine.rotateBitmap(
+                                decoded,
+                                image.imageInfo.rotationDegrees
+                            )
+                            if (rotated !== decoded) decoded.recycle()
+                            rotated
+                        } else {
+                            null
+                        }
+                    } finally {
+                        image.close()
+                    }
+                    isCapturing = false
+                    if (decodedBitmap == null) return
+
+                    // Cap capture dimension at 2600px for 300-DPI-class crisp text & accurate OCR
+                    val maxDim = max(decodedBitmap.width, decodedBitmap.height)
+                    val finalBmp = if (maxDim > 2600) {
+                        val s = 2600f / maxDim
+                        val scaled = Bitmap.createScaledBitmap(
+                            decodedBitmap,
+                            (decodedBitmap.width * s).roundToInt(),
+                            (decodedBitmap.height * s).roundToInt(),
+                            true
+                        )
+                        decodedBitmap.recycle()
+                        scaled
+                    } else {
+                        decodedBitmap
+                    }
+
+                    when (captureMode) {
+                        CaptureMode.SINGLE -> onCapturedBitmap(finalBmp)
+                        CaptureMode.BATCH -> batchQueue.add(finalBmp)
+                        CaptureMode.ID_CARD -> {
+                            val front = idFrontBitmap
+                            if (front == null) {
+                                idFrontBitmap = finalBmp
+                            } else {
+                                idFrontBitmap = null
+                                onIdCardCaptured(front, finalBmp)
+                            }
+                        }
+                        CaptureMode.BOOK_SPLIT -> {
+                            val splitPages = NativeScannerEngine.splitBookSpreadBitmap(finalBmp)
+                            finalBmp.recycle()
+                            onBookSpreadCaptured(splitPages)
+                        }
+                    }
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    isCapturing = false
+                }
+            }
+        )
+    }
 
     // Auto-hide the tap-to-focus ring after 1.1 seconds
     LaunchedEffect(focusPoint) {
@@ -153,10 +251,11 @@ fun CameraCaptureScreen(
         }
     }
 
-    // Bind CameraX lifecycle safely whenever permission or lens changes
+    // Bind CameraX Preview + ImageCapture + real-time zero-allocation Y-plane ImageAnalysis
     LaunchedEffect(hasCameraPermission, lensFacing, lifecycleOwner) {
         if (!hasCameraPermission) return@LaunchedEffect
         val providerFuture = ProcessCameraProvider.getInstance(context)
+        val mainExec = ContextCompat.getMainExecutor(context)
         providerFuture.addListener({
             val provider = providerFuture.get()
             val preview = Preview.Builder().build().also {
@@ -166,14 +265,104 @@ fun CameraCaptureScreen(
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                 .build()
             imageCapture = capture
+
+            val analyzer = ImageAnalysis.Builder()
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+
+            var lastFrameMs = 0L
+            var reusableYBuf = ByteArray(0)
+            analyzer.setAnalyzer(analysisExecutor) { imageProxy ->
+                try {
+                    val now = System.currentTimeMillis()
+                    if (lensFacing != CameraSelector.LENS_FACING_BACK || now - lastFrameMs < 130L) {
+                        if (lensFacing != CameraSelector.LENS_FACING_BACK) {
+                            mainExec.execute { liveAnalysis = null }
+                        }
+                        return@setAnalyzer
+                    }
+                    lastFrameMs = now
+
+                    val yPlane = imageProxy.planes.firstOrNull() ?: return@setAnalyzer
+                    val buf = yPlane.buffer
+                    val needed = buf.remaining()
+                    if (reusableYBuf.size < needed) {
+                        reusableYBuf = ByteArray(needed)
+                    }
+                    buf.rewind()
+                    buf.get(reusableYBuf, 0, needed)
+
+                    val result = NativeScannerEngine.analyzeLiveYuv(
+                        yPlane = reusableYBuf,
+                        width = imageProxy.width,
+                        height = imageProxy.height,
+                        rowStride = yPlane.rowStride,
+                        rotationDeg = imageProxy.imageInfo.rotationDegrees
+                    )
+                    mainExec.execute { liveAnalysis = result }
+                } finally {
+                    imageProxy.close()
+                }
+            }
+
             val selector = CameraSelector.Builder()
                 .requireLensFacing(lensFacing)
                 .build()
             runCatching {
                 provider.unbindAll()
-                cameraRef = provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                cameraRef = provider.bindToLifecycle(
+                    lifecycleOwner,
+                    selector,
+                    preview,
+                    capture,
+                    analyzer
+                )
             }
-        }, ContextCompat.getMainExecutor(context))
+        }, mainExec)
+    }
+
+    // Track document quad stability & focus sharpness -> trigger Smart Auto-Capture when locked
+    LaunchedEffect(liveAnalysis, autoCaptureEnabled, isCapturing) {
+        val current = liveAnalysis
+        if (current == null || !current.hasDocument || isCapturing ||
+            lensFacing != CameraSelector.LENS_FACING_BACK
+        ) {
+            stabilityCount = 0
+            prevStableCorners = emptyList()
+            return@LaunchedEffect
+        }
+
+        if (current.sharpness < 0.24f) {
+            // Focus is blurry — wait for camera AF to settle before counting stability
+            stabilityCount = 0
+            prevStableCorners = current.corners
+            return@LaunchedEffect
+        }
+
+        val prev = prevStableCorners
+        if (prev.size == 4 && current.corners.size == 4) {
+            val maxDrift = (0 until 4).maxOf { idx ->
+                max(
+                    abs(current.corners[idx].x - prev[idx].x),
+                    abs(current.corners[idx].y - prev[idx].y)
+                )
+            }
+            if (maxDrift <= 0.026f) {
+                stabilityCount = (stabilityCount + 1).coerceAtMost(6)
+            } else {
+                stabilityCount = 0
+            }
+        } else {
+            stabilityCount = 1
+        }
+        prevStableCorners = current.corners
+
+        val now = System.currentTimeMillis()
+        if (autoCaptureEnabled && stabilityCount >= 5 && now - lastAutoTriggerMs > 2600L) {
+            lastAutoTriggerMs = now
+            stabilityCount = 0
+            performHighResCapture()
+        }
     }
 
     // Apply flash/torch setting immediately to the bound camera controller
@@ -203,9 +392,21 @@ fun CameraCaptureScreen(
             runCatching {
                 cameraRef?.cameraControl?.enableTorch(false)
                 ProcessCameraProvider.getInstance(context).get().unbindAll()
+                analysisExecutor.shutdown()
             }
         }
     }
+
+    // Smooth animated corner coordinates for the real-time viewfinder polygon
+    val targetCorners = liveAnalysis?.takeIf { it.hasDocument }?.corners
+    val c0x by animateFloatAsState(targetCorners?.getOrNull(0)?.x ?: 0.08f, tween(140), label = "c0x")
+    val c0y by animateFloatAsState(targetCorners?.getOrNull(0)?.y ?: 0.08f, tween(140), label = "c0y")
+    val c1x by animateFloatAsState(targetCorners?.getOrNull(1)?.x ?: 0.92f, tween(140), label = "c1x")
+    val c1y by animateFloatAsState(targetCorners?.getOrNull(1)?.y ?: 0.08f, tween(140), label = "c1y")
+    val c2x by animateFloatAsState(targetCorners?.getOrNull(2)?.x ?: 0.92f, tween(140), label = "c2x")
+    val c2y by animateFloatAsState(targetCorners?.getOrNull(2)?.y ?: 0.92f, tween(140), label = "c2y")
+    val c3x by animateFloatAsState(targetCorners?.getOrNull(3)?.x ?: 0.08f, tween(140), label = "c3x")
+    val c3y by animateFloatAsState(targetCorners?.getOrNull(3)?.y ?: 0.92f, tween(140), label = "c3y")
 
     Column(
         modifier = Modifier
@@ -213,7 +414,7 @@ fun CameraCaptureScreen(
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Full-height Camera Viewfinder with top floating Flash & Grid controls
+        // Full-height Camera Viewfinder with top floating Flash, Grid & Auto-Capture controls
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -240,10 +441,13 @@ fun CameraCaptureScreen(
                     factory = { previewView }
                 )
 
-                // Optional 3x3 alignment grid + Book Split center divider
-                if (showGrid || captureMode == CaptureMode.BOOK_SPLIT) {
+                // Live Neural Document Edge Polygon + Optional 3x3 alignment grid + Book Split divider
+                val activeLive = liveAnalysis
+                val hasDoc = activeLive?.hasDocument == true
+                val isLockedReady = hasDoc && stabilityCount >= 2 && (activeLive?.sharpness ?: 0f) >= 0.24f
+                if (showGrid || captureMode == CaptureMode.BOOK_SPLIT || hasDoc) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        val gridColor = Color.White.copy(alpha = 0.28f)
+                        val gridColor = Color.White.copy(alpha = 0.24f)
                         if (showGrid) {
                             drawLine(gridColor, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), 1.5f)
                             drawLine(gridColor, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), 1.5f)
@@ -253,10 +457,57 @@ fun CameraCaptureScreen(
                         if (captureMode == CaptureMode.BOOK_SPLIT) {
                             drawLine(LumenSky, Offset(0f, size.height * 0.5f), Offset(size.width, size.height * 0.5f), 3f)
                         }
+                        if (hasDoc && activeLive != null) {
+                            // Map frame normalized [0,1] coords to PreviewView FILL_CENTER box coordinates
+                            val boxAspect = if (size.height > 0f) size.width / size.height else 0.6f
+                            val camAspect = activeLive.frameAspect.coerceIn(0.4f, 2.2f)
+                            val dispW: Float
+                            val dispH: Float
+                            if (boxAspect < camAspect) {
+                                dispH = size.height
+                                dispW = dispH * camAspect
+                            } else {
+                                dispW = size.width
+                                dispH = dispW / camAspect
+                            }
+                            val offX = (size.width - dispW) * 0.5f
+                            val offY = (size.height - dispH) * 0.5f
+
+                            fun mapPt(nx: Float, ny: Float) = Offset(
+                                x = (offX + nx * dispW).coerceIn(6f, size.width - 6f),
+                                y = (offY + ny * dispH).coerceIn(6f, size.height - 6f)
+                            )
+
+                            val p0 = mapPt(c0x, c0y)
+                            val p1 = mapPt(c1x, c1y)
+                            val p2 = mapPt(c2x, c2y)
+                            val p3 = mapPt(c3x, c3y)
+
+                            val polyColor = if (isLockedReady) LumenEmerald else LumenSky
+                            val path = Path().apply {
+                                moveTo(p0.x, p0.y)
+                                lineTo(p1.x, p1.y)
+                                lineTo(p2.x, p2.y)
+                                lineTo(p3.x, p3.y)
+                                close()
+                            }
+                            drawPath(path = path, color = polyColor.copy(alpha = 0.12f))
+                            drawPath(
+                                path = path,
+                                color = polyColor,
+                                style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            )
+
+                            // Crisp corner marker dots
+                            listOf(p0, p1, p2, p3).forEach { corner ->
+                                drawCircle(color = polyColor, radius = 6.dp.toPx(), center = corner)
+                                drawCircle(color = Color.White, radius = 2.6.dp.toPx(), center = corner)
+                            }
+                        }
                     }
                 }
 
-                // Subtle framing guide for ID Card vs general documents
+                // Subtle framing guide for ID Card vs general documents (dimmed when live edge locks)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -265,13 +516,17 @@ fun CameraCaptureScreen(
                             vertical = if (captureMode == CaptureMode.ID_CARD) 110.dp else 24.dp
                         )
                         .border(
-                            1.5.dp,
-                            if (captureMode == CaptureMode.ID_CARD) LumenEmerald.copy(alpha = 0.7f) else LumenSky.copy(alpha = 0.45f),
+                            1.2.dp,
+                            when {
+                                captureMode == CaptureMode.ID_CARD -> LumenEmerald.copy(alpha = 0.7f)
+                                hasDoc -> Color.Transparent
+                                else -> LumenSky.copy(alpha = 0.38f)
+                            },
                             RoundedCornerShape(16.dp)
                         )
                 )
 
-                // Floating Top Toolbar (Flash / Grid / Mode hint)
+                // Floating Top Toolbar (Flash / Grid / Auto-Capture / Status Badge)
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -320,25 +575,66 @@ fun CameraCaptureScreen(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (autoCaptureEnabled) LumenEmerald.copy(alpha = 0.26f)
+                                    else Color.Transparent
+                                )
+                                .clickable { autoCaptureEnabled = !autoCaptureEnabled }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CenterFocusStrong,
+                                contentDescription = "Toggle Smart Auto-Capture",
+                                tint = if (autoCaptureEnabled) LumenEmerald else Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Auto",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (autoCaptureEnabled) LumenEmerald else Color.White.copy(alpha = 0.8f)
+                            )
+                        }
                     }
 
-                    // Contextual mode badge
-                    val badgeText = when (captureMode) {
-                        CaptureMode.SINGLE -> "Tap anywhere to focus"
-                        CaptureMode.BATCH -> "Batch: ${batchQueue.size} queued"
-                        CaptureMode.ID_CARD -> if (idFrontBitmap == null) "ID Step 1/2: Front Side" else "ID Step 2/2: Back Side"
-                        CaptureMode.BOOK_SPLIT -> "Align book spine on center line"
+                    // Contextual mode & AI stabilization status badge
+                    val badgeText = when {
+                        isCapturing -> "Capturing crisp scan…"
+                        hasDoc && (activeLive?.sharpness ?: 0f) < 0.24f -> "Focusing… hold steady"
+                        hasDoc && autoCaptureEnabled && stabilityCount >= 2 -> "Hold still · Locking…"
+                        captureMode == CaptureMode.BATCH -> "Batch: ${batchQueue.size} queued"
+                        captureMode == CaptureMode.ID_CARD -> if (idFrontBitmap == null) "ID 1/2: Front Side" else "ID 2/2: Back Side"
+                        captureMode == CaptureMode.BOOK_SPLIT -> "Align book spine on line"
+                        hasDoc -> "Document Ready"
+                        else -> "Align sheet in frame"
                     }
-                    Box(
+                    Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xB3070A10))
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .background(Color(0xB8070A10))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        if (isCapturing || (hasDoc && autoCaptureEnabled && stabilityCount >= 2)) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = LumenEmerald,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
                         Text(
                             text = badgeText,
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White
+                            color = when {
+                                isLockedReady -> LumenEmerald
+                                hasDoc -> LumenSky
+                                else -> Color.White
+                            }
                         )
                     }
                 }
@@ -495,6 +791,30 @@ fun CameraCaptureScreen(
                             )
                         }
                     }
+
+                    // Optional On-Device AI Document Scanner Pill (auto-capture & shadow cleanup)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(LumenEmerald.copy(alpha = 0.16f))
+                            .border(1.dp, LumenEmerald.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                            .clickable(onClick = onLaunchAiQuickScan)
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = "AI Scan",
+                            tint = LumenEmerald,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "AI Scan",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = LumenEmerald
+                        )
+                    }
                 }
 
                 // Shutter Row
@@ -509,65 +829,8 @@ fun CameraCaptureScreen(
                     }
 
                     IconButton(
-                        onClick = {
-                            val cap = imageCapture ?: return@IconButton
-                            cap.takePicture(
-                                ContextCompat.getMainExecutor(context),
-                                object : ImageCapture.OnImageCapturedCallback() {
-                                    override fun onCaptureSuccess(image: ImageProxy) {
-                                        val buffer = image.planes[0].buffer
-                                        val bytes = ByteArray(buffer.remaining())
-                                        buffer.get(bytes)
-                                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                        val rotated = NativeScannerEngine.rotateBitmap(
-                                            decoded,
-                                            image.imageInfo.rotationDegrees
-                                        )
-                                        if (rotated !== decoded) decoded.recycle()
-                                        image.close()
-
-                                        // Cap capture dimension at 2600px for 300-DPI-class crisp text & accurate OCR
-                                        val maxDim = max(rotated.width, rotated.height)
-                                        val finalBmp = if (maxDim > 2600) {
-                                            val s = 2600f / maxDim
-                                            val scaled = Bitmap.createScaledBitmap(
-                                                rotated,
-                                                (rotated.width * s).roundToInt(),
-                                                (rotated.height * s).roundToInt(),
-                                                true
-                                            )
-                                            rotated.recycle()
-                                            scaled
-                                        } else {
-                                            rotated
-                                        }
-
-                                        when (captureMode) {
-                                            CaptureMode.SINGLE -> onCapturedBitmap(finalBmp)
-                                            CaptureMode.BATCH -> batchQueue.add(finalBmp)
-                                            CaptureMode.ID_CARD -> {
-                                                val front = idFrontBitmap
-                                                if (front == null) {
-                                                    idFrontBitmap = finalBmp
-                                                } else {
-                                                    idFrontBitmap = null
-                                                    onIdCardCaptured(front, finalBmp)
-                                                }
-                                            }
-                                            CaptureMode.BOOK_SPLIT -> {
-                                                val splitPages = NativeScannerEngine.splitBookSpreadBitmap(finalBmp)
-                                                finalBmp.recycle()
-                                                onBookSpreadCaptured(splitPages)
-                                            }
-                                        }
-                                    }
-
-                                    override fun onError(exception: ImageCaptureException) {
-                                        // User can retry capture or import from gallery
-                                    }
-                                }
-                            )
-                        },
+                        onClick = { performHighResCapture() },
+                        enabled = !isCapturing,
                         modifier = Modifier
                             .size(64.dp)
                             .clip(CircleShape)
