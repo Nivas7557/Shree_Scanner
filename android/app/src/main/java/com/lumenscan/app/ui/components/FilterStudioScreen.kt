@@ -52,7 +52,7 @@ import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewColumn
@@ -518,7 +518,7 @@ fun FilterStudioScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     OverlayToolTile(Icons.Default.Crop, "Crop") { onEditCrop(activeIndex) }
-                                    OverlayToolTile(Icons.Default.RotateRight, "Rotate") { onRotatePage(activeIndex) }
+                                    OverlayToolTile(Icons.AutoMirrored.Filled.RotateRight, "Rotate") { onRotatePage(activeIndex) }
                                     OverlayToolTile(Icons.Default.TextFields, "OCR Text") { onExtractOcrText() }
                                     OverlayToolTile(Icons.Default.Draw, "Sign") { onOpenSignatureTool() }
                                     OverlayToolTile(Icons.Default.Brush, "Erase/Mask") { onOpenRedactTool() }

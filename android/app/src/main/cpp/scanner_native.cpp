@@ -556,10 +556,12 @@ float estimateDeskewAngleFromSource(
     return bestAngleDeg;
 }
 
-// Gentle Wave-Only Text Straightener:
-// Only engages when real curved paper waves (> 2.5px amplitude) exist, using bicubic vertical
-// shifting so crisp straight documents suffer ZERO unnecessary resampling blur.
-void straightenCurvedBookWaves(
+// Per-Band Linear Line-Leveling (Folded / Curved Sheet Text Flattener):
+// Measures the exact linear text slope independently across 6 overlapping horizontal bands
+// and flattens each band using smooth 1D vertical Catmull-Rom shear (zero wavy artifacts,
+// zero corner cutoffs!). Straightens middle-of-page fold slants while leaving already-flat
+// top/bottom rows completely untouched at 0.00 deg!
+void levelSlantedTextBands(
     std::vector<float>& warpedRGB,
     std::vector<float>& gray,
     int dw,
@@ -567,152 +569,165 @@ void straightenCurvedBookWaves(
 ) {
     if (dw < 240 || dh < 240) return;
 
-    const int cols = 8;
-    const int ds = 2;
-    int sw = dw / ds;
-    int sh = dh / ds;
-    if (sw < cols * 8 || sh < 48) return;
+    const int ds = std::max(1, dw / 300);
+    const int pw = std::max(80, dw / ds);
+    const int ph = std::max(80, dh / ds);
 
-    std::vector<float> subGray(sw * sh);
-    for (int y = 0; y < sh; ++y) {
-        for (int x = 0; x < sw; ++x) {
-            subGray[y * sw + x] = gray[(y * ds) * dw + (x * ds)];
+    std::vector<float> subGray(pw * ph, 255.0f);
+    for (int y = 0; y < ph; ++y) {
+        int sy = std::min(dh - 1, y * ds);
+        for (int x = 0; x < pw; ++x) {
+            int sx = std::min(dw - 1, x * ds);
+            subGray[y * pw + x] = gray[sy * dw + sx];
         }
     }
 
-    std::vector<double> subInt;
-    buildIntegral(subGray, sw, sh, subInt);
-    int rad = std::max(4, std::min(sw, sh) / 36);
+    std::vector<double> integ;
+    buildIntegral(subGray, pw, ph, integ);
+    const int rad = std::max(3, std::min(pw, ph) / 32);
 
-    int colW = sw / cols;
-    std::vector<std::vector<float>> profiles(cols, std::vector<float>(sh, 0.0f));
-    for (int c = 0; c < cols; ++c) {
-        int x0 = c * colW + colW / 8;
-        int x1 = std::min(sw - 1, (c + 1) * colW - colW / 8);
-        for (int y = 0; y < sh; ++y) {
-            float inkSum = 0.0f;
-            for (int x = x0; x <= x1; ++x) {
-                float mean = static_cast<float>(queryIntegralMean(subInt, sw, sh, x, y, rad));
-                float diff = mean - subGray[y * sw + x];
-                if (diff > 14.0f) inkSum += std::min(diff, 70.0f);
-            }
-            profiles[c][y] = inkSum / std::max(1, x1 - x0 + 1);
-        }
-        std::vector<float> sm(sh, 0.0f);
-        for (int y = 1; y < sh - 1; ++y) {
-            sm[y] = 0.25f * profiles[c][y - 1] + 0.5f * profiles[c][y] + 0.25f * profiles[c][y + 1];
-        }
-        profiles[c] = std::move(sm);
-    }
+    // Collect horizontal printed text stroke pixels (favoring horizontal continuity over tall vertical bars)
+    std::vector<Pt> textPts;
+    textPts.reserve((pw * ph) / 7);
+    const int x0 = static_cast<int>(pw * 0.07f);
+    const int x1 = static_cast<int>(pw * 0.93f);
+    const int y0 = static_cast<int>(ph * 0.04f);
+    const int y1 = static_cast<int>(ph * 0.96f);
 
-    const int bands = 5;
-    int bandH = sh / bands;
-    int maxLag = std::max(5, std::min(16, sh / 26));
-    std::vector<float> shiftGrid(bands * cols, 0.0f);
-    float maxDetectedAmp = 0.0f;
-
-    for (int b = 0; b < bands; ++b) {
-        int yStart = std::max(maxLag + 2, b * bandH);
-        int yEnd = std::min(sh - maxLag - 2, (b + 1) * bandH);
-        if (yEnd - yStart < 14) continue;
-
-        std::vector<float> rawShift(cols, 0.0f);
-        int midCol = cols / 2;
-        for (int dir = -1; dir <= 1; dir += 2) {
-            int c = midCol;
-            while (true) {
-                int next = c + dir;
-                if (next < 0 || next >= cols) break;
-
-                double refE = 0.0, nxtE = 0.0;
-                for (int y = yStart; y < yEnd; ++y) {
-                    refE += profiles[c][y] * profiles[c][y];
-                    nxtE += profiles[next][y] * profiles[next][y];
+    for (int y = y0; y < y1; ++y) {
+        for (int x = x0; x < x1; ++x) {
+            float mean = static_cast<float>(queryIntegralMean(integ, pw, ph, x, y, rad));
+            float diff = mean - subGray[y * pw + x];
+            if (diff > 15.0f) {
+                float leftD = (x > 1) ? (mean - subGray[y * pw + (x - 1)]) : 0.0f;
+                float rightD = (x + 1 < pw) ? (mean - subGray[y * pw + (x + 1)]) : 0.0f;
+                if (leftD > 7.5f || rightD > 7.5f) {
+                    textPts.push_back({static_cast<float>(x), static_cast<float>(y)});
                 }
+            }
+        }
+    }
+    if (textPts.size() < 90) return;
 
-                float bestDelta = 0.0f;
-                if (refE > 120.0 && nxtE > 120.0) {
-                    double bestCorr = -1.0;
-                    for (int lag = -maxLag; lag <= maxLag; ++lag) {
-                        double dot = 0.0;
-                        for (int y = yStart; y < yEnd; ++y) {
-                            dot += profiles[c][y] * profiles[next][y + lag];
-                        }
-                        if (dot > bestCorr) {
-                            bestCorr = dot;
-                            bestDelta = static_cast<float>(lag);
-                        }
-                    }
-                }
-                rawShift[next] = clampf(rawShift[c] + bestDelta * 0.75f, -maxLag * 1.4f, maxLag * 1.4f);
-                c = next;
+    const int numBands = 6;
+    const float cx = pw * 0.5f;
+    float bandCentersY[numBands];
+    float bandAngles[numBands];
+    const float halfBandH = ph * 0.16f;
+
+    auto scoreBandPts = [&](const std::vector<Pt>& pts, float cyBand, float deg) -> double {
+        float radA = deg * 3.14159265f / 180.0f;
+        float s = std::sin(radA);
+        float c = std::cos(radA);
+        std::vector<int> hist(ph, 0);
+        for (const auto& p : pts) {
+            int ry = static_cast<int>((p.x - cx) * s + (p.y - cyBand) * c + cyBand + 0.5f);
+            if (ry >= 0 && ry < ph) hist[ry]++;
+        }
+        double energy = 0.0;
+        for (int y = 1; y < ph; ++y) {
+            double diff = static_cast<double>(hist[y] - hist[y - 1]);
+            energy += diff * diff;
+        }
+        return energy;
+    };
+
+    for (int b = 0; b < numBands; ++b) {
+        float frac = 0.10f + (0.80f * b) / (numBands - 1);
+        float cyBand = ph * frac;
+        bandCentersY[b] = dh * frac;
+        bandAngles[b] = 0.0f;
+
+        std::vector<Pt> bandPts;
+        bandPts.reserve(textPts.size() / 3);
+        for (const auto& p : textPts) {
+            if (std::fabs(p.y - cyBand) <= halfBandH) {
+                bandPts.push_back(p);
+            }
+        }
+        if (bandPts.size() < 45) continue;
+
+        double zeroSc = scoreBandPts(bandPts, cyBand, 0.0f);
+        double bestSc = zeroSc;
+        float bestDeg = 0.0f;
+
+        // Coarse search [-2.8..+2.8 deg]
+        for (float a = -2.8f; a <= 2.81f; a += 0.20f) {
+            double sc = scoreBandPts(bandPts, cyBand, a);
+            if (sc > bestSc) {
+                bestSc = sc;
+                bestDeg = a;
+            }
+        }
+        // Fine 0.06 deg refinement
+        float baseA = bestDeg;
+        for (float a = baseA - 0.24f; a <= baseA + 0.25f; a += 0.06f) {
+            if (std::fabs(a) > 3.0f) continue;
+            double sc = scoreBandPts(bandPts, cyBand, a);
+            if (sc > bestSc) {
+                bestSc = sc;
+                bestDeg = a;
             }
         }
 
-        std::vector<float> sorted = rawShift;
-        std::sort(sorted.begin(), sorted.end());
-        float med = sorted[cols / 2];
-        for (int c = 0; c < cols; ++c) {
-            float v = (rawShift[c] - med) * ds;
-            shiftGrid[b * cols + c] = v;
-            maxDetectedAmp = std::max(maxDetectedAmp, std::fabs(v));
+        // Engage band leveling only when it clearly sharpens horizontal row alignment (> 6% gain)
+        if (std::fabs(bestDeg) >= 0.28f && bestSc > zeroSc * 1.06) {
+            bandAngles[b] = bestDeg;
         }
     }
 
-    // Count how many vertical bands show genuine curved paper warp (>= 6px amplitude).
-    // Flat certificates with cursive handwriting/stamps stay 100% untouched (zero wavy ripples or extra resampling)!
-    int curvedBands = 0;
-    for (int b = 0; b < bands; ++b) {
-        float bAmp = 0.0f;
-        for (int c = 0; c < cols; ++c) {
-            bAmp = std::max(bAmp, std::fabs(shiftGrid[b * cols + c]));
-        }
-        if (bAmp >= 5.5f) curvedBands++;
-    }
-    if (maxDetectedAmp < 6.0f || curvedBands < 2) return;
-
-    // Apply gentle 0.65x damping so genuine book spines flatten smoothly without over-bending
-    for (float& sVal : shiftGrid) sVal *= 0.65f;
-
-    std::vector<float> smoothGrid = shiftGrid;
-    for (int pass = 0; pass < 2; ++pass) {
-        std::vector<float> next = smoothGrid;
-        for (int b = 0; b < bands; ++b) {
-            for (int c = 0; c < cols; ++c) {
-                float sum = smoothGrid[b * cols + c] * 2.0f;
-                float wSum = 2.0f;
-                if (b > 0) { sum += smoothGrid[(b - 1) * cols + c]; wSum += 1.0f; }
-                if (b + 1 < bands) { sum += smoothGrid[(b + 1) * cols + c]; wSum += 1.0f; }
-                if (c > 0) { sum += smoothGrid[b * cols + (c - 1)]; wSum += 1.0f; }
-                if (c + 1 < cols) { sum += smoothGrid[b * cols + (c + 1)]; wSum += 1.0f; }
-                next[b * cols + c] = sum / wSum;
-            }
-        }
-        smoothGrid = std::move(next);
+    // Smooth angles across adjacent bands so transitions down the page are completely seamless
+    float smoothAngles[numBands];
+    float maxAbsAngle = 0.0f;
+    for (int b = 0; b < numBands; ++b) {
+        float wSum = 0.6f;
+        float sum = bandAngles[b] * 0.6f;
+        if (b > 0) { sum += bandAngles[b - 1] * 0.2f; wSum += 0.2f; }
+        if (b + 1 < numBands) { sum += bandAngles[b + 1] * 0.2f; wSum += 0.2f; }
+        smoothAngles[b] = sum / wSum;
+        maxAbsAngle = std::max(maxAbsAngle, std::fabs(smoothAngles[b]));
     }
 
+    // Skip resampling altogether when all bands are already dead-straight (< 0.22 deg)
+    if (maxAbsAngle < 0.22f) return;
+
+    const float halfW = (dw - 1) * 0.5f;
     std::vector<float> flatRGB(dw * dh * 3, 255.0f);
+
     for (int y = 0; y < dh; ++y) {
-        float bf = (static_cast<float>(y) / std::max(1, dh - 1)) * (bands - 1);
-        int b0 = std::min(bands - 2, std::max(0, static_cast<int>(bf)));
-        float bt = bf - b0;
+        // Interpolate band angle smoothly for row y
+        float degY;
+        if (y <= bandCentersY[0]) {
+            degY = smoothAngles[0];
+        } else if (y >= bandCentersY[numBands - 1]) {
+            degY = smoothAngles[numBands - 1];
+        } else {
+            int b0 = 0;
+            while (b0 + 1 < numBands - 1 && y > bandCentersY[b0 + 1]) b0++;
+            float span = std::max(1.0f, bandCentersY[b0 + 1] - bandCentersY[b0]);
+            float t = clampf((y - bandCentersY[b0]) / span, 0.0f, 1.0f);
+            degY = smoothAngles[b0] + (smoothAngles[b0 + 1] - smoothAngles[b0]) * t;
+        }
+
+        const float tanA = std::tan(degY * 3.14159265f / 180.0f);
+
         for (int x = 0; x < dw; ++x) {
-            float cf = (static_cast<float>(x) / std::max(1, dw - 1)) * (cols - 1);
-            int c0 = std::min(cols - 2, std::max(0, static_cast<int>(cf)));
-            float ct = cf - c0;
+            // Pure vertical shear levels upward/downward slanted printed rows to exact 0.00 deg horizontal
+            float sy = y - (x - halfW) * tanA;
+            int dstIdx = (y * dw + x) * 3;
 
-            float s00 = smoothGrid[b0 * cols + c0];
-            float s10 = smoothGrid[b0 * cols + (c0 + 1)];
-            float s01 = smoothGrid[(b0 + 1) * cols + c0];
-            float s11 = smoothGrid[(b0 + 1) * cols + (c0 + 1)];
-            float shiftY = (s00 + (s10 - s00) * ct) * (1.0f - bt) +
-                           (s01 + (s11 - s01) * ct) * bt;
+            if (sy < 0.0f || sy > static_cast<float>(dh - 1)) {
+                flatRGB[dstIdx] = 255.0f;
+                flatRGB[dstIdx + 1] = 255.0f;
+                flatRGB[dstIdx + 2] = 255.0f;
+                gray[y * dw + x] = 255.0f;
+                continue;
+            }
 
-            float sy = clampf(y + shiftY, 0.0f, static_cast<float>(dh - 1));
             int iy = static_cast<int>(std::floor(sy));
             float fy = sy - iy;
 
-            // 1D vertical Catmull-Rom keeps horizontal sharpness 100% untouched
+            // 1D vertical Catmull-Rom preserves 100% horizontal sharpness
             float r = 0.0f, g = 0.0f, bVal = 0.0f;
             for (int k = 0; k < 4; ++k) {
                 int py = std::max(0, std::min(dh - 1, iy + k - 1));
@@ -725,7 +740,6 @@ void straightenCurvedBookWaves(
             r = clampf(r, 0.0f, 255.0f);
             g = clampf(g, 0.0f, 255.0f);
             bVal = clampf(bVal, 0.0f, 255.0f);
-            int dstIdx = (y * dw + x) * 3;
             flatRGB[dstIdx] = r;
             flatRGB[dstIdx + 1] = g;
             flatRGB[dstIdx + 2] = bVal;
@@ -850,12 +864,12 @@ void despeckleIsolatedDust(std::vector<float>& rgb, int dw, int dh) {
         }
     }
 
-    const int ringR = 4;
+    const int ringR = 6;
     for (int y = ringR; y < dh - ringR; ++y) {
         for (int x = ringR; x < dw - ringR; ++x) {
             if (!isDark[y * dw + x]) continue;
 
-            // Check that the full 9x9 outer perimeter ring is completely pure white
+            // Check that the full 13x13 outer perimeter ring is completely pure white
             bool perimeterClean = true;
             for (int dx = -ringR; dx <= ringR && perimeterClean; ++dx) {
                 if (isDark[(y - ringR) * dw + (x + dx)] || isDark[(y + ringR) * dw + (x + dx)]) {
@@ -869,14 +883,14 @@ void despeckleIsolatedDust(std::vector<float>& rgb, int dw, int dh) {
             }
             if (!perimeterClean) continue;
 
-            // Count dark pixels inside inner 7x7 core; erase only tiny isolated specks (<= 10 px)
+            // Count dark pixels inside inner 11x11 core; erase isolated toner/dust spots (<= 28 px)
             int darkCount = 0;
             for (int dy = -ringR + 1; dy <= ringR - 1; ++dy) {
                 for (int dx = -ringR + 1; dx <= ringR - 1; ++dx) {
                     if (isDark[(y + dy) * dw + (x + dx)]) darkCount++;
                 }
             }
-            if (darkCount <= 10) {
+            if (darkCount <= 28) {
                 for (int dy = -ringR + 1; dy <= ringR - 1; ++dy) {
                     for (int dx = -ringR + 1; dx <= ringR - 1; ++dx) {
                         int p = (y + dy) * dw + (x + dx);
@@ -1635,9 +1649,10 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
     }
     AndroidBitmap_unlockPixels(env, srcBitmap);
 
-    // Stage 2: Gentle wave-only straightening (engages ONLY when real curved book waves exist)
-    if (flatbedDewarp == JNI_TRUE && filterMode != 0) {
-        straightenCurvedBookWaves(warpedRGB, gray, dw, dh);
+    // Stage 2: Per-Band Linear Line-Leveling (flattens folded/slanted middle lines to 0.00 deg horizontal!)
+    // Skipped if user explicitly set a manual Fine Straighten angle so manual control stays exact.
+    if (flatbedDewarp == JNI_TRUE && filterMode != 0 && std::fabs(manualSkewDeg) < 0.05f) {
+        levelSlantedTextBands(warpedRGB, gray, dw, dh);
     }
 
     // Stage 3: Precompute tight edge-preserving illumination background

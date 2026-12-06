@@ -63,9 +63,12 @@ import com.google.android.gms.common.api.ApiException
 import com.lumenscan.app.drive.DriveAccountInfo
 import com.lumenscan.app.drive.GoogleDriveService
 import com.lumenscan.app.model.AppSettings
+import com.lumenscan.app.model.DocumentFolders
 import com.lumenscan.app.model.EdgeMesh
 import com.lumenscan.app.model.ExportOptions
+import com.lumenscan.app.model.ExternalImportFile
 import com.lumenscan.app.model.FilterMode
+import com.lumenscan.app.model.LinkedImportFolder
 import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.model.SavedDocument
 import com.lumenscan.app.model.ScanPage
@@ -77,14 +80,18 @@ import com.lumenscan.app.ui.components.DocumentExportHubScreen
 import com.lumenscan.app.ui.components.DriveBrowserScreen
 import com.lumenscan.app.ui.components.DriveConnectPanel
 import com.lumenscan.app.ui.components.FilterStudioScreen
+import com.lumenscan.app.ui.components.FolderImportHubDialog
+import com.lumenscan.app.ui.components.ImportEntryDialog
 import com.lumenscan.app.ui.components.LibraryScreen
 import com.lumenscan.app.ui.components.OcrTextResultDialog
 import com.lumenscan.app.ui.components.SettingsScreen
+import com.lumenscan.app.ui.components.ShareInImportDialog
 import com.lumenscan.app.ui.components.SignatureStampDialog
 import com.lumenscan.app.ui.components.WhiteoutRedactDialog
 import com.lumenscan.app.ui.theme.LumenScanTheme
 import com.lumenscan.app.ui.theme.LumenSkyDeep
 import com.lumenscan.app.utils.AppPreferences
+import com.lumenscan.app.utils.FolderImportUtils
 import com.lumenscan.app.utils.OcrUtils
 import com.lumenscan.app.utils.PdfUtils
 import com.lumenscan.app.utils.ScanStorage
@@ -191,6 +198,16 @@ class MainActivity : ComponentActivity() {
             var ocrResultText by remember { mutableStateOf<String?>(null) }
             var signaturePageBitmap by remember { mutableStateOf<Bitmap?>(null) }
             var redactPageBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+            // Smart Folder Import Hub & Upgraded Share-In dialog states
+            var showImportEntryDialog by remember { mutableStateOf(false) }
+            var showFolderImportHub by remember { mutableStateOf(false) }
+            var importTargetGroup by remember { mutableStateOf("General") }
+            var folderHubRefreshNonce by remember { mutableIntStateOf(0) }
+            var hasAllFilesAccess by remember { mutableStateOf(FolderImportUtils.hasAllFilesAccess(this)) }
+            var folderImportBusy by remember { mutableStateOf(false) }
+            var folderImportProgressText by remember { mutableStateOf("") }
+            var pendingShareInItems by remember { mutableStateOf<List<ExternalImportFile>>(emptyList()) }
 
             val snackbarHostState = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
@@ -560,7 +577,8 @@ class MainActivity : ComponentActivity() {
                     if (pages.isEmpty()) {
                         documentTitle = titleHint?.takeIf { it.isNotBlank() }
                             ?: currentSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
-                        documentFolder = folderHint ?: "General"
+                        // Preserve any pre-selected group (e.g., when scanning/importing from a specific Home group)
+                        documentFolder = folderHint ?: documentFolder.ifBlank { "General" }
                         activeDocId = UUID.randomUUID().toString()
                         openedFromLibrary = false
                     } else if (folderHint != null) {
@@ -595,16 +613,178 @@ class MainActivity : ComponentActivity() {
                 list
             }
 
-            // Handle incoming Share-In intents (images/PDFs shared from Gallery, WhatsApp, or Files)
+            // Bulk imports external PDF/image files directly into Library preserving exact original filenames.
+            // Supports both Direct Original Quality (lossless, no re-crop) and Re-Enhance (C++ dewarp + Printer Pro).
+            suspend fun importExternalFilesIntoLibrary(
+                items: List<ExternalImportFile>,
+                targetGroup: String,
+                createGroupIfMissing: Boolean,
+                directOriginalMode: Boolean
+            ): Int {
+                if (items.isEmpty()) return 0
+                folderImportBusy = true
+                var importedDocsCount = 0
+                val newlyImportedKeys = mutableSetOf<String>()
+                val finalGroup = targetGroup.trim().ifEmpty { "General" }
+
+                try {
+                    if (createGroupIfMissing) {
+                        val existingGroups = DocumentFolders.allFilterGroups(appSettings.customFolders)
+                        if (existingGroups.none { it.equals(finalGroup, ignoreCase = true) }) {
+                            updateSettings(
+                                appSettings.copy(customFolders = appSettings.customFolders + finalGroup)
+                            )
+                        }
+                    }
+
+                    val currentSettings = appSettings
+                    for ((idx, item) in items.withIndex()) {
+                        folderImportProgressText = "Importing ${idx + 1} / ${items.size}…"
+                        val bitmaps = withContext(Dispatchers.IO) {
+                            FolderImportUtils.decodeExternalItemToBitmaps(this@MainActivity, item)
+                        }
+                        if (bitmaps.isEmpty()) continue
+
+                        val docPages = mutableListOf<ScanPage>()
+                        for (bmp in bitmaps) {
+                            if (directOriginalMode) {
+                                // Direct As-Is mode: zero re-cropping or double-filtering for already-scanned docs
+                                val savedPath = withContext(Dispatchers.IO) {
+                                    ScanStorage.saveBitmapFile(this@MainActivity, "out", bmp, 96)
+                                }
+                                bmp.recycle()
+                                docPages.add(
+                                    ScanPage(
+                                        sourcePath = savedPath,
+                                        processedPath = savedPath,
+                                        mesh = EdgeMesh.fullFrame(),
+                                        filter = FilterMode.ORIGINAL,
+                                        sharpness = 0f,
+                                        flatbedDewarp = false
+                                    )
+                                )
+                            } else {
+                                // Re-Enhance mode: runs full C++ edge detection + Band-Leveling Skew Fix + default filter
+                                val srcPath = withContext(Dispatchers.IO) {
+                                    ScanStorage.saveBitmapFile(this@MainActivity, "src", bmp, 96)
+                                }
+                                val mesh = withContext(Dispatchers.Default) {
+                                    if (currentSettings.autoDetectEdges) {
+                                        NativeScannerEngine.detectEdges(bmp)
+                                    } else {
+                                        EdgeMesh.fullFrame()
+                                    }
+                                }
+                                val processedBmp = processPageBitmap(
+                                    source = bmp,
+                                    mesh = mesh,
+                                    filter = currentSettings.defaultFilter,
+                                    brightness = 0f,
+                                    contrast = 0f,
+                                    sharpness = 28f,
+                                    flatbedDewarp = currentSettings.flatbedDewarp
+                                )
+                                val outPath = withContext(Dispatchers.IO) {
+                                    ScanStorage.saveBitmapFile(this@MainActivity, "out", processedBmp, 96)
+                                }
+                                processedBmp.recycle()
+                                bmp.recycle()
+                                docPages.add(
+                                    ScanPage(
+                                        sourcePath = srcPath,
+                                        processedPath = outPath,
+                                        mesh = mesh,
+                                        filter = currentSettings.defaultFilter,
+                                        sharpness = 28f,
+                                        flatbedDewarp = currentSettings.flatbedDewarp
+                                    )
+                                )
+                            }
+                        }
+
+                        if (docPages.isNotEmpty()) {
+                            val docTitle = FolderImportUtils.cleanTitleFromFilename(
+                                rawName = item.displayName,
+                                fallback = currentSettings.defaultDocPrefix.ifBlank { "Imported Document" }
+                            )
+                            val savedDoc = SavedDocument(
+                                id = UUID.randomUUID().toString(),
+                                title = docTitle,
+                                pages = docPages,
+                                folder = finalGroup
+                            )
+                            libraryDocs = withContext(Dispatchers.IO) {
+                                ScanStorage.saveDocument(this@MainActivity, savedDoc)
+                            }
+                            newlyImportedKeys.add(item.sourceKey)
+                            importedDocsCount++
+                        }
+                    }
+
+                    if (newlyImportedKeys.isNotEmpty()) {
+                        updateSettings(
+                            appSettings.copy(
+                                importedSourceKeys = appSettings.importedSourceKeys + newlyImportedKeys
+                            )
+                        )
+                    }
+                } finally {
+                    folderImportBusy = false
+                    folderImportProgressText = ""
+                }
+                return importedDocsCount
+            }
+
+            // SAF Folder Picker: lets the user permanently link any device folder with zero extra permissions
+            val linkFolderLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocumentTree()
+            ) { treeUri: Uri? ->
+                if (treeUri == null) return@rememberLauncherForActivityResult
+                runCatching {
+                    contentResolver.takePersistableUriPermission(
+                        treeUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                val uriStr = treeUri.toString()
+                val displayName = FolderImportUtils.resolveTreeDisplayName(this, treeUri)
+                if (appSettings.linkedFolders.none { it.treeUri == uriStr }) {
+                    updateSettings(
+                        appSettings.copy(
+                            linkedFolders = appSettings.linkedFolders + LinkedImportFolder(
+                                treeUri = uriStr,
+                                displayName = displayName
+                            )
+                        )
+                    )
+                    folderHubRefreshNonce++
+                    showToast("Pinned folder \"$displayName\"")
+                } else {
+                    showToast("\"$displayName\" is already pinned")
+                }
+            }
+
+            // System All-Files access settings launcher (optional — used only when opting into Auto-Detect Folders)
+            val allFilesAccessLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.StartActivityForResult()
+            ) {
+                hasAllFilesAccess = FolderImportUtils.hasAllFilesAccess(this)
+                folderHubRefreshNonce++
+                if (hasAllFilesAccess) {
+                    showToast("Auto-Detect scan folders enabled")
+                }
+            }
+
+            // Handle incoming Share-In intents (images/PDFs shared from other scanner apps, Gallery, or WhatsApp)
             val sharedUris = incomingSharedUris.value
             LaunchedEffect(sharedUris) {
                 if (sharedUris.isNotEmpty()) {
                     incomingSharedUris.value = emptyList()
-                    val bitmaps = decodeUrisToBitmaps(sharedUris)
-                    if (bitmaps.isNotEmpty()) {
-                        pages = emptyList()
-                        activePageIndex = 0
-                        ingestBitmaps(bitmaps, "Shared Scan", bitmaps.size == 1)
+                    val resolved = withContext(Dispatchers.IO) {
+                        sharedUris.map { uri -> FolderImportUtils.resolveUriImportFile(this@MainActivity, uri) }
+                    }
+                    if (resolved.isNotEmpty()) {
+                        pendingShareInItems = resolved
                     }
                 }
             }
@@ -614,8 +794,14 @@ class MainActivity : ComponentActivity() {
             ) { uris: List<Uri> ->
                 if (uris.isEmpty()) return@rememberLauncherForActivityResult
                 scope.launch {
+                    val firstTitle = if (uris.size == 1) {
+                        withContext(Dispatchers.IO) {
+                            val meta = FolderImportUtils.resolveUriImportFile(this@MainActivity, uris.first())
+                            FolderImportUtils.cleanTitleFromFilename(meta.displayName, "")
+                        }.takeIf { it.isNotBlank() }
+                    } else null
                     val bitmaps = decodeUrisToBitmaps(uris)
-                    ingestBitmaps(bitmaps, null, bitmaps.size == 1)
+                    ingestBitmaps(bitmaps, firstTitle, bitmaps.size == 1)
                 }
             }
 
@@ -1290,6 +1476,7 @@ class MainActivity : ComponentActivity() {
                                             pages = pages,
                                             documentTitle = documentTitle,
                                             documentFolder = documentFolder,
+                                            customFolders = appSettings.customFolders,
                                             darkTheme = appSettings.darkTheme,
                                             defaultQuality = appSettings.defaultQuality,
                                             defaultWatermark = appSettings.defaultWatermark,
@@ -1432,6 +1619,7 @@ class MainActivity : ComponentActivity() {
 
                             AppTab.LIBRARY -> LibraryScreen(
                                 documents = libraryDocs,
+                                customFolders = appSettings.customFolders,
                                 darkTheme = appSettings.darkTheme,
                                 defaultQuality = appSettings.defaultQuality,
                                 pageSetup = appSettings.pageSetup,
@@ -1501,24 +1689,73 @@ class MainActivity : ComponentActivity() {
                                     libraryDocs = ScanStorage.deleteDocument(this@MainActivity, docId)
                                     showToast("Deleted scan from library")
                                 },
-                                onStartNewScan = {
+                                onMoveDocumentsToFolder = { docIds, targetFolder ->
+                                    // Re-assign one or more existing scans into the chosen preset/custom group
+                                    val idSet = docIds.toSet()
+                                    var updatedDocs = libraryDocs
+                                    var movedCount = 0
+                                    for (doc in libraryDocs) {
+                                        if (doc.id in idSet && doc.folder != targetFolder) {
+                                            updatedDocs = ScanStorage.saveDocument(
+                                                this@MainActivity,
+                                                doc.copy(folder = targetFolder)
+                                            )
+                                            movedCount++
+                                        }
+                                    }
+                                    libraryDocs = updatedDocs
+                                    if (movedCount > 0) {
+                                        val label = if (movedCount == 1) "1 scan" else "$movedCount scans"
+                                        showToast("Moved $label to \"$targetFolder\"")
+                                    }
+                                },
+                                onCreateCustomFolder = { rawName ->
+                                    val cleanName = rawName.trim()
+                                    val existing = DocumentFolders.allFilterGroups(appSettings.customFolders)
+                                    if (cleanName.isNotEmpty() && existing.none { it.equals(cleanName, ignoreCase = true) }) {
+                                        updateSettings(
+                                            appSettings.copy(customFolders = appSettings.customFolders + cleanName)
+                                        )
+                                        showToast("Created group \"$cleanName\"")
+                                    } else if (cleanName.isNotEmpty()) {
+                                        showToast("Group \"$cleanName\" already exists")
+                                    }
+                                },
+                                onDeleteCustomFolder = { folderName ->
+                                    // Safely move any scans inside the deleted custom group back to General
+                                    var updatedDocs = libraryDocs
+                                    for (doc in libraryDocs) {
+                                        if (doc.folder == folderName) {
+                                            updatedDocs = ScanStorage.saveDocument(
+                                                this@MainActivity,
+                                                doc.copy(folder = "General")
+                                            )
+                                        }
+                                    }
+                                    libraryDocs = updatedDocs
+                                    if (documentFolder == folderName) {
+                                        documentFolder = "General"
+                                    }
+                                    updateSettings(
+                                        appSettings.copy(
+                                            customFolders = appSettings.customFolders.filterNot { it == folderName }
+                                        )
+                                    )
+                                    showToast("Removed group \"$folderName\" (scans kept in General)")
+                                },
+                                onStartNewScan = { targetFolder ->
                                     pages = emptyList()
                                     activePageIndex = 0
                                     activeDocId = UUID.randomUUID().toString()
                                     documentTitle = appSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
-                                    documentFolder = "General"
+                                    documentFolder = targetFolder.ifBlank { "General" }
                                     openedFromLibrary = false
                                     activeTab = AppTab.SCANNER
                                     scannerStage = ScannerStage.CAPTURE
                                 },
-                                onImportFiles = {
-                                    pages = emptyList()
-                                    activePageIndex = 0
-                                    activeDocId = UUID.randomUUID().toString()
-                                    documentTitle = appSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
-                                    documentFolder = "General"
-                                    openedFromLibrary = false
-                                    filePickerLauncher.launch(arrayOf("image/*", "application/pdf"))
+                                onImportFiles = { targetFolder ->
+                                    importTargetGroup = targetFolder.ifBlank { "General" }
+                                    showImportEntryDialog = true
                                 }
                             )
 
@@ -1711,6 +1948,147 @@ class MainActivity : ComponentActivity() {
                                 }
                             ) {
                                 Text("Close")
+                            }
+                        }
+                    )
+                }
+                // Import Method Chooser Sheet (Quick Gallery/PDF Picker vs Smart Folder Import Hub)
+                if (showImportEntryDialog) {
+                    ImportEntryDialog(
+                        targetGroup = importTargetGroup,
+                        linkedFolderCount = appSettings.linkedFolders.size,
+                        darkTheme = appSettings.darkTheme,
+                        onDismiss = { showImportEntryDialog = false },
+                        onQuickFilePicker = {
+                            pages = emptyList()
+                            activePageIndex = 0
+                            activeDocId = UUID.randomUUID().toString()
+                            documentTitle = appSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
+                            documentFolder = importTargetGroup.ifBlank { "General" }
+                            openedFromLibrary = false
+                            filePickerLauncher.launch(arrayOf("image/*", "application/pdf"))
+                        },
+                        onOpenFolderHub = {
+                            hasAllFilesAccess = FolderImportUtils.hasAllFilesAccess(this@MainActivity)
+                            folderHubRefreshNonce++
+                            showFolderImportHub = true
+                        }
+                    )
+                }
+
+                // Smart Folder Import Hub (Pinned Folders + Optional Auto-Detected Scan Folders)
+                if (showFolderImportHub) {
+                    FolderImportHubDialog(
+                        initialTargetGroup = importTargetGroup,
+                        customFolders = appSettings.customFolders,
+                        linkedFolders = appSettings.linkedFolders,
+                        hiddenAutoFolders = appSettings.hiddenAutoFolders,
+                        importedSourceKeys = appSettings.importedSourceKeys,
+                        hasAllFilesAccess = hasAllFilesAccess,
+                        refreshNonce = folderHubRefreshNonce,
+                        importingBusy = folderImportBusy,
+                        importProgressText = folderImportProgressText,
+                        darkTheme = appSettings.darkTheme,
+                        onDismiss = { showFolderImportHub = false },
+                        onLinkNewFolder = { linkFolderLauncher.launch(null) },
+                        onUnlinkFolder = { uriStr ->
+                            updateSettings(
+                                appSettings.copy(
+                                    linkedFolders = appSettings.linkedFolders.filterNot { it.treeUri == uriStr }
+                                )
+                            )
+                            showToast("Unlinked folder")
+                        },
+                        onRequestAllFilesAccess = {
+                            runCatching {
+                                allFilesAccessLauncher.launch(
+                                    FolderImportUtils.buildAllFilesAccessIntent(this@MainActivity)
+                                )
+                            }.onFailure {
+                                showToast("Could not open storage settings")
+                            }
+                        },
+                        onHideAutoFolder = { absPath ->
+                            updateSettings(
+                                appSettings.copy(
+                                    hiddenAutoFolders = (appSettings.hiddenAutoFolders + absPath).distinct()
+                                )
+                            )
+                            showToast("Folder hidden from auto-detect")
+                        },
+                        onRestoreHiddenAutoFolders = {
+                            updateSettings(appSettings.copy(hiddenAutoFolders = emptyList()))
+                            folderHubRefreshNonce++
+                            showToast("Restored hidden folders")
+                        },
+                        onImportSelectedFiles = { chosenItems, targetGroup, createGroupIfMissing, directMode ->
+                            scope.launch {
+                                val count = importExternalFilesIntoLibrary(
+                                    items = chosenItems,
+                                    targetGroup = targetGroup,
+                                    createGroupIfMissing = createGroupIfMissing,
+                                    directOriginalMode = directMode
+                                )
+                                if (count > 0) {
+                                    showFolderImportHub = false
+                                    activeTab = AppTab.LIBRARY
+                                    val modeTag = if (directMode) "Original Quality" else "Enhanced"
+                                    showToast("Imported $count doc(s) into \"$targetGroup\" ($modeTag)")
+                                } else {
+                                    showToast("Could not decode selected file(s)")
+                                }
+                            }
+                        }
+                    )
+                }
+
+                // Upgraded Share-In Dialog (preserves filenames, picks Target Group, Direct As-Is or Studio)
+                if (pendingShareInItems.isNotEmpty()) {
+                    ShareInImportDialog(
+                        sharedItems = pendingShareInItems,
+                        customFolders = appSettings.customFolders,
+                        initialGroup = documentFolder,
+                        importingBusy = folderImportBusy,
+                        darkTheme = appSettings.darkTheme,
+                        onDismiss = { pendingShareInItems = emptyList() },
+                        onDirectImport = { targetGroup ->
+                            val itemsToImport = pendingShareInItems
+                            scope.launch {
+                                val count = importExternalFilesIntoLibrary(
+                                    items = itemsToImport,
+                                    targetGroup = targetGroup,
+                                    createGroupIfMissing = false,
+                                    directOriginalMode = true
+                                )
+                                pendingShareInItems = emptyList()
+                                activeTab = AppTab.LIBRARY
+                                if (count > 0) {
+                                    showToast("Imported $count shared doc(s) into \"$targetGroup\"")
+                                } else {
+                                    showToast("Could not import shared file(s)")
+                                }
+                            }
+                        },
+                        onOpenInStudio = { targetGroup ->
+                            val itemsToEdit = pendingShareInItems
+                            pendingShareInItems = emptyList()
+                            scope.launch {
+                                val uris = itemsToEdit.mapNotNull { it.contentUriString?.let(Uri::parse) }
+                                val bitmaps = decodeUrisToBitmaps(uris)
+                                if (bitmaps.isNotEmpty()) {
+                                    pages = emptyList()
+                                    activePageIndex = 0
+                                    val titleHint = FolderImportUtils.cleanTitleFromFilename(
+                                        itemsToEdit.first().displayName,
+                                        "Shared Scan"
+                                    )
+                                    ingestBitmaps(
+                                        bitmaps = bitmaps,
+                                        titleHint = titleHint,
+                                        openCropIfSingle = bitmaps.size == 1,
+                                        folderHint = targetGroup
+                                    )
+                                }
                             }
                         }
                     )

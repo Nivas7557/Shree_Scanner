@@ -139,6 +139,41 @@ data class PageSetupConfig(
     val margin: PageMarginOption = PageMarginOption.NARROW
 )
 
+// Saved user-linked folder via Android Storage Access Framework (persists across restarts with zero extra permissions)
+data class LinkedImportFolder(
+    val treeUri: String,
+    val displayName: String,
+    val addedAt: Long = System.currentTimeMillis()
+)
+
+// Auto-detected public document/scanner folder discovered under DCIM (minus Camera/Screenshots), Documents, Download, Pictures, or root
+data class DetectedScanFolder(
+    val absolutePath: String,
+    val displayName: String,
+    val relativeLocation: String,
+    val pdfCount: Int,
+    val imageCount: Int,
+    val latestModified: Long
+) {
+    val totalCount: Int get() = pdfCount + imageCount
+}
+
+// Single PDF or image file discovered inside a linked SAF folder or auto-detected storage directory
+data class ExternalImportFile(
+    val sourceKey: String,
+    val displayName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val lastModified: Long,
+    val subfolderLabel: String = "",
+    val contentUriString: String? = null,
+    val filePath: String? = null
+) {
+    val isPdf: Boolean
+        get() = mimeType.equals("application/pdf", ignoreCase = true) ||
+            displayName.endsWith(".pdf", ignoreCase = true)
+}
+
 data class AppSettings(
     val darkTheme: Boolean = true,
     val defaultFilter: FilterMode = FilterMode.PRINTER,
@@ -148,7 +183,11 @@ data class AppSettings(
     val magnetSnapEnabled: Boolean = true,
     val defaultDocPrefix: String = "Scanned Document",
     val defaultWatermark: String = "",
-    val pageSetup: PageSetupConfig = PageSetupConfig()
+    val pageSetup: PageSetupConfig = PageSetupConfig(),
+    val customFolders: List<String> = emptyList(),
+    val linkedFolders: List<LinkedImportFolder> = emptyList(),
+    val hiddenAutoFolders: List<String> = emptyList(),
+    val importedSourceKeys: Set<String> = emptySet()
 )
 
 data class ScanPage(
@@ -186,4 +225,10 @@ data class DriveFileItem(
 object DocumentFolders {
     val PRESETS = listOf("All", "General", "Certificates", "IDs", "Bills", "Notes")
     val ASSIGNABLE = listOf("General", "Certificates", "IDs", "Bills", "Notes")
+
+    fun allFilterGroups(customFolders: List<String>): List<String> =
+        (PRESETS + customFolders.map { it.trim() }.filter { it.isNotEmpty() }).distinctBy { it.lowercase() }
+
+    fun allAssignableGroups(customFolders: List<String>): List<String> =
+        (ASSIGNABLE + customFolders.map { it.trim() }.filter { it.isNotEmpty() }).distinctBy { it.lowercase() }
 }

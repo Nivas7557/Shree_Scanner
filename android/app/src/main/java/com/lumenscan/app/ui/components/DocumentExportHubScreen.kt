@@ -115,6 +115,7 @@ fun DocumentExportHubScreen(
     pages: List<ScanPage>,
     documentTitle: String,
     documentFolder: String,
+    customFolders: List<String>,
     darkTheme: Boolean,
     defaultQuality: PdfQuality,
     defaultWatermark: String,
@@ -994,7 +995,7 @@ fun DocumentExportHubScreen(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                DocumentFolders.ASSIGNABLE.forEach { folder ->
+                                DocumentFolders.allAssignableGroups(customFolders).forEach { folder ->
                                     SlimOptionChip(
                                         text = folder,
                                         selected = documentFolder == folder,
