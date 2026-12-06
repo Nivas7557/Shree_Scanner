@@ -618,7 +618,7 @@ fun WhiteoutRedactDialog(
     }
 }
 
-// OCR Text Result Dialog: lets user inspect, copy, or share recognized text from a scanned page
+// OCR Text Result Dialog: lets user inspect, edit, copy, or share recognized text from a scanned page
 @Composable
 fun OcrTextResultDialog(
     loading: Boolean,
@@ -627,38 +627,43 @@ fun OcrTextResultDialog(
     onCopiedFeedback: (String) -> Unit
 ) {
     val context = LocalContext.current
+    var editableText by remember(extractedText) { mutableStateOf(extractedText.orEmpty()) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Recognized Text (OCR)") },
         text = {
             if (loading) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(20.dp),
+                    modifier = Modifier.fillMaxWidth().padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     CircularProgressIndicator(color = LumenSky)
-                    Text("Reading document text…", style = MaterialTheme.typography.bodySmall)
+                    Text("Running high-clarity OCR…", style = MaterialTheme.typography.bodySmall)
                 }
+            } else if (extractedText.isNullOrBlank()) {
+                Text(
+                    text = "No printed text detected on this page (or on-device OCR model is still initializing).",
+                    style = MaterialTheme.typography.bodyMedium
+                )
             } else {
-                val text = extractedText.orEmpty().ifBlank {
-                    "No printed text detected on this page (or on-device OCR model is still initializing)."
-                }
-                Column(
+                androidx.compose.material3.OutlinedTextField(
+                    value = editableText,
+                    onValueChange = { editableText = it },
+                    textStyle = MaterialTheme.typography.bodySmall,
                     modifier = Modifier
-                        .heightIn(max = 360.dp)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    Text(text = text, style = MaterialTheme.typography.bodyMedium)
-                }
+                        .fillMaxWidth()
+                        .heightIn(min = 180.dp, max = 360.dp)
+                )
             }
         },
         confirmButton = {
-            if (!loading && !extractedText.isNullOrBlank()) {
+            if (!loading && editableText.isNotBlank()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("LumenScan OCR", extractedText))
+                        cm?.setPrimaryClip(ClipData.newPlainText("LumenScan OCR", editableText))
                         onCopiedFeedback("Copied recognized text")
                     }) {
                         Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -668,7 +673,7 @@ fun OcrTextResultDialog(
                         onClick = {
                             val share = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, extractedText)
+                                putExtra(Intent.EXTRA_TEXT, editableText)
                             }
                             context.startActivity(Intent.createChooser(share, "Share Extracted Text"))
                         },

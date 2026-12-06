@@ -10,12 +10,18 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+// Result from native paper-border magnet & alignment engine:
+// - snapped: true when a confident paper boundary is nearby (used for magnetic pull)
+// - alignedOnEdge: true when the user's current position sits directly on a detected paper edge
+//   (lights up green in BOTH Magnet ON and manual Magnet OFF modes!)
 data class MagnetSnapResult(
     val x: Float,
     val y: Float,
-    val confidence: Float
+    val confidence: Float,
+    val directAlignmentScore: Float
 ) {
-    val snapped: Boolean get() = confidence > 0.1f
+    val snapped: Boolean get() = confidence > 0.25f
+    val alignedOnEdge: Boolean get() = directAlignmentScore > 0.22f
 }
 
 object NativeScannerEngine {
@@ -23,18 +29,20 @@ object NativeScannerEngine {
         System.loadLibrary("lumenscan_native")
     }
 
-    // Detects document boundary using connected-component paper mask and 4-line intersections
+    // Detects document boundary using multi-channel paper likelihood & 4-side directional border lines
     external fun nativeDetectEdges(bitmap: Bitmap): FloatArray
 
-    // Magnetically snaps a handle coordinate to the strongest nearby paper border gradient
+    // Evaluates nearby paper border gradient for magnetic snapping & manual green-alignment feedback
+    // handleType: 0=TL, 1=TR, 2=BR, 3=BL, 4=Top, 5=Right, 6=Bottom, 7=Left
     external fun nativeSnapPointToEdge(
         bitmap: Bitmap,
         normX: Float,
         normY: Float,
-        radiusNorm: Float
+        radiusNorm: Float,
+        handleType: Int
     ): FloatArray
 
-    // Executes perspective + curved Coons-patch warp, flatbed deskew/dewarp, and clarity filtering
+    // Executes single-pass bicubic perspective + Coons warp, flatbed deskew, and clarity filtering
     external fun nativeWarpAndFilter(
         srcBitmap: Bitmap,
         topPts: FloatArray,
@@ -70,21 +78,22 @@ object NativeScannerEngine {
         )
     }
 
-    // Queries native gradient engine to magnetically snap a dragged handle onto the nearest paper edge
+    // Queries native gradient engine for magnetic edge pull & manual green alignment feedback
     fun snapPointToEdge(
         bitmap: Bitmap,
         normX: Float,
         normY: Float,
-        radiusNorm: Float = 0.045f
+        handleType: Int,
+        radiusNorm: Float = 0.055f
     ): MagnetSnapResult {
         val rgba = ensureArgb8888(bitmap)
-        val raw = nativeSnapPointToEdge(rgba, normX, normY, radiusNorm)
+        val raw = nativeSnapPointToEdge(rgba, normX, normY, radiusNorm, handleType)
         if (rgba !== bitmap) rgba.recycle()
-        if (raw.size < 3) return MagnetSnapResult(normX, normY, 0f)
-        return MagnetSnapResult(raw[0], raw[1], raw[2])
+        if (raw.size < 4) return MagnetSnapResult(normX, normY, 0f, 0f)
+        return MagnetSnapResult(raw[0], raw[1], raw[2], raw[3])
     }
 
-    // Warps source image through the custom edge mesh and applies flatbed deskew + clarity filter
+    // Warps source image in a single bicubic pass and applies flatbed deskew + optical clarity filter
     fun warpAndFilter(
         source: Bitmap,
         mesh: EdgeMesh,
@@ -94,7 +103,47 @@ object NativeScannerEngine {
         sharpness: Float,
         flatbedDewarp: Boolean = true,
         ocrSkewHintDeg: Float = 0f,
-        maxOutputDim: Int = 2000
+        maxOutputDim: Int = 2400
+    ): Bitmap = warpInternal(
+        source = source,
+        mesh = mesh,
+        filterCode = filter.code,
+        brightness = brightness,
+        contrast = contrast,
+        sharpness = sharpness,
+        flatbedDewarp = flatbedDewarp,
+        ocrSkewHintDeg = ocrSkewHintDeg,
+        maxOutputDim = maxOutputDim
+    )
+
+    // Produces an OCR-optimized high-resolution render with natural anti-aliased strokes (filterCode = 6)
+    fun renderForOcr(
+        source: Bitmap,
+        mesh: EdgeMesh,
+        flatbedDewarp: Boolean = true,
+        maxOutputDim: Int = 2400
+    ): Bitmap = warpInternal(
+        source = source,
+        mesh = mesh,
+        filterCode = 6,
+        brightness = 0f,
+        contrast = 0f,
+        sharpness = 18f,
+        flatbedDewarp = flatbedDewarp,
+        ocrSkewHintDeg = 0f,
+        maxOutputDim = maxOutputDim
+    )
+
+    private fun warpInternal(
+        source: Bitmap,
+        mesh: EdgeMesh,
+        filterCode: Int,
+        brightness: Float,
+        contrast: Float,
+        sharpness: Float,
+        flatbedDewarp: Boolean,
+        ocrSkewHintDeg: Float,
+        maxOutputDim: Int
     ): Bitmap {
         val rgba = ensureArgb8888(source)
         val sw = rgba.width.toFloat()
@@ -110,11 +159,11 @@ object NativeScannerEngine {
         val leftH = hypot((bl.x - tl.x) * sw, (bl.y - tl.y) * sh)
         val rightH = hypot((br.x - tr.x) * sw, (br.y - tr.y) * sh)
 
-        var outW = max(240, ((topW + botW) * 0.5f).roundToInt())
-        var outH = max(240, ((leftH + rightH) * 0.5f).roundToInt())
+        var outW = max(320, ((topW + botW) * 0.5f).roundToInt())
+        var outH = max(320, ((leftH + rightH) * 0.5f).roundToInt())
         val scale = min(1.0f, maxOutputDim.toFloat() / max(outW, outH))
-        outW = max(120, (outW * scale).roundToInt())
-        outH = max(120, (outH * scale).roundToInt())
+        outW = max(160, (outW * scale).roundToInt())
+        outH = max(160, (outH * scale).roundToInt())
 
         val outBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
 
@@ -129,7 +178,7 @@ object NativeScannerEngine {
             rightPts = rightCtrl,
             bottomPts = bottomCtrl,
             leftPts = leftCtrl,
-            filterMode = filter.code,
+            filterMode = filterCode,
             brightness = brightness,
             contrast = contrast,
             sharpness = sharpness,

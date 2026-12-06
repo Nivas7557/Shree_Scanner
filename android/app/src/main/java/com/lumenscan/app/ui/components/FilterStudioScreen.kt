@@ -2,6 +2,17 @@ package com.lumenscan.app.ui.components
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -308,24 +319,34 @@ fun FilterStudioScreen(
                 }
             }
 
-            // Floating Semi-Transparent Overlay Panel (floats ABOVE preview without shifting it!)
-            if (activeOverlay != StudioOverlayPanel.NONE) {
+            // Floating Semi-Transparent Overlay Panel with smooth slide+fade (floats ABOVE preview without shifting it!)
+            AnimatedVisibility(
+                visible = activeOverlay != StudioOverlayPanel.NONE,
+                enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 },
+                exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { it / 2 },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
                 Surface(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
                     color = overlayBg,
                     border = BorderStroke(1.dp, overlayBorder)
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        when (activeOverlay) {
+                    AnimatedContent(
+                        targetState = activeOverlay,
+                        transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                        label = "studioOverlaySwitch"
+                    ) { panel ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            when (panel) {
                             StudioOverlayPanel.FILTERS -> {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -362,9 +383,21 @@ fun FilterStudioScreen(
                                 ) {
                                     items(FilterMode.entries) { mode ->
                                         val selected = activePage.filter == mode
+                                        val tileScale by animateFloatAsState(
+                                            targetValue = if (selected) 1.04f else 0.96f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMedium
+                                            ),
+                                            label = "filterTileScale"
+                                        )
                                         val thumb = filterThumbs[mode] ?: previewBitmap
                                         Column(
                                             modifier = Modifier
+                                                .graphicsLayer {
+                                                    scaleX = tileScale
+                                                    scaleY = tileScale
+                                                }
                                                 .width(76.dp)
                                                 .clip(RoundedCornerShape(12.dp))
                                                 .background(if (selected) LumenSky.copy(alpha = 0.22f) else Color.Transparent)
@@ -553,6 +586,7 @@ fun FilterStudioScreen(
 
                             StudioOverlayPanel.NONE -> Unit
                         }
+                    }
                     }
                 }
             }

@@ -15,12 +15,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DocumentScanner
@@ -31,7 +37,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
@@ -214,7 +219,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Core optical pipeline: combines on-device OCR skew angle assist with C++ Printer Pro v2 flatbed processing
+            // Core HD optical pipeline: combines on-device OCR skew angle assist with single-pass Bicubic C++ Printer Pro v3
             suspend fun processPageBitmap(
                 source: Bitmap,
                 mesh: EdgeMesh,
@@ -226,17 +231,12 @@ class MainActivity : ComponentActivity() {
             ): Bitmap = withContext(Dispatchers.Default) {
                 var ocrSkewHint = 0f
                 if (filter == FilterMode.PRINTER && flatbedDewarp) {
-                    // Run a fast low-res warp to let on-device OCR measure printed line slant precisely
-                    val probeBmp = NativeScannerEngine.warpAndFilter(
+                    // Run a fast clean grayscale warp so on-device OCR measures printed line slant accurately
+                    val probeBmp = NativeScannerEngine.renderForOcr(
                         source = source,
                         mesh = mesh,
-                        filter = FilterMode.ORIGINAL,
-                        brightness = 0f,
-                        contrast = 0f,
-                        sharpness = 0f,
                         flatbedDewarp = false,
-                        maxOutputDim = 900,
-                        ocrSkewHintDeg = 0f
+                        maxOutputDim = 1100
                     )
                     ocrSkewHint = OcrUtils.estimateSkewAngleDegrees(probeBmp)
                     probeBmp.recycle()
@@ -249,7 +249,7 @@ class MainActivity : ComponentActivity() {
                     contrast = contrast,
                     sharpness = sharpness,
                     flatbedDewarp = flatbedDewarp,
-                    maxOutputDim = 2000,
+                    maxOutputDim = 2400,
                     ocrSkewHintDeg = ocrSkewHint
                 )
             }
@@ -520,7 +520,7 @@ class MainActivity : ComponentActivity() {
                     val created = mutableListOf<ScanPage>()
                     for (bmp in bitmaps) {
                         val srcPath = withContext(Dispatchers.IO) {
-                            ScanStorage.saveBitmapFile(this@MainActivity, "src", bmp, 94)
+                            ScanStorage.saveBitmapFile(this@MainActivity, "src", bmp, 96)
                         }
                         val mesh = withContext(Dispatchers.Default) {
                             if (currentSettings.autoDetectEdges) {
@@ -539,7 +539,7 @@ class MainActivity : ComponentActivity() {
                             flatbedDewarp = currentSettings.flatbedDewarp
                         )
                         val outPath = withContext(Dispatchers.IO) {
-                            ScanStorage.saveBitmapFile(this@MainActivity, "out", processedBmp, 93)
+                            ScanStorage.saveBitmapFile(this@MainActivity, "out", processedBmp, 96)
                         }
                         processedBmp.recycle()
                         created.add(
@@ -578,7 +578,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Decodes multiple image/PDF URIs with full EXIF auto-rotation
+            // Decodes multiple image/PDF URIs with full EXIF auto-rotation at crisp HD resolution
             suspend fun decodeUrisToBitmaps(uris: List<Uri>): List<Bitmap> = withContext(Dispatchers.IO) {
                 val list = mutableListOf<Bitmap>()
                 for (uri in uris) {
@@ -586,7 +586,7 @@ class MainActivity : ComponentActivity() {
                     if (mime == "application/pdf") {
                         list.addAll(PdfUtils.renderPdfUriToBitmaps(this@MainActivity, uri, 14))
                     } else {
-                        PdfUtils.decodeUriWithExif(this@MainActivity, uri, 2200)?.let { list.add(it) }
+                        PdfUtils.decodeUriWithExif(this@MainActivity, uri, 2600)?.let { list.add(it) }
                     }
                 }
                 list
@@ -779,54 +779,33 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     },
-                    floatingActionButton = {
-                        if (activeTab == AppTab.LIBRARY) {
-                            FloatingActionButton(
-                                onClick = {
-                                    pages = emptyList()
-                                    activePageIndex = 0
-                                    activeDocId = UUID.randomUUID().toString()
-                                    documentTitle = appSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
-                                    documentFolder = "General"
-                                    openedFromLibrary = false
-                                    activeTab = AppTab.SCANNER
-                                    scannerStage = ScannerStage.CAPTURE
-                                },
-                                containerColor = LumenSkyDeep,
-                                contentColor = Color.White
-                            ) {
-                                Icon(Icons.Default.CameraAlt, contentDescription = "Scan Document")
-                            }
-                        }
-                    },
                     bottomBar = {
-                        if (!isFullScreenWork) {
-                            NavigationBar {
-                                NavigationBarItem(
-                                    selected = activeTab == AppTab.LIBRARY,
-                                    onClick = { activeTab = AppTab.LIBRARY },
-                                    icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
-                                    label = { Text("Library") }
-                                )
-                                NavigationBarItem(
-                                    selected = activeTab == AppTab.SCANNER,
-                                    onClick = { activeTab = AppTab.SCANNER },
-                                    icon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
-                                    label = { Text("Scanner") }
-                                )
-                                NavigationBarItem(
-                                    selected = activeTab == AppTab.DRIVE,
-                                    onClick = { activeTab = AppTab.DRIVE },
-                                    icon = { Icon(Icons.Default.Cloud, contentDescription = null) },
-                                    label = { Text("Drive") }
-                                )
-                                NavigationBarItem(
-                                    selected = activeTab == AppTab.SETTINGS,
-                                    onClick = { activeTab = AppTab.SETTINGS },
-                                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                                    label = { Text("Settings") }
-                                )
-                            }
+                        // Persistent bottom navigation bar stays accessible on every screen (Home, Crop, Filter, Export, Drive, Settings)
+                        NavigationBar {
+                            NavigationBarItem(
+                                selected = activeTab == AppTab.LIBRARY,
+                                onClick = { activeTab = AppTab.LIBRARY },
+                                icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+                                label = { Text("Library") }
+                            )
+                            NavigationBarItem(
+                                selected = activeTab == AppTab.SCANNER,
+                                onClick = { activeTab = AppTab.SCANNER },
+                                icon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
+                                label = { Text("Scanner") }
+                            )
+                            NavigationBarItem(
+                                selected = activeTab == AppTab.DRIVE,
+                                onClick = { activeTab = AppTab.DRIVE },
+                                icon = { Icon(Icons.Default.Cloud, contentDescription = null) },
+                                label = { Text("Drive") }
+                            )
+                            NavigationBarItem(
+                                selected = activeTab == AppTab.SETTINGS,
+                                onClick = { activeTab = AppTab.SETTINGS },
+                                icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                                label = { Text("Settings") }
+                            )
                         }
                     }
                 ) { innerPadding ->
@@ -835,10 +814,19 @@ class MainActivity : ComponentActivity() {
                             .fillMaxSize()
                             .padding(innerPadding)
                     ) {
-                        when (activeTab) {
-                            AppTab.SCANNER -> {
-                                when (scannerStage) {
-                                    ScannerStage.CAPTURE -> CameraCaptureScreen(
+                        // Smooth animated transitions between tabs and scanner workflow stages
+                        AnimatedContent(
+                            targetState = activeTab to scannerStage,
+                            transitionSpec = {
+                                (fadeIn(tween(200)) + slideInHorizontally(tween(220)) { it / 14 }) togetherWith
+                                    (fadeOut(tween(150)) + slideOutHorizontally(tween(180)) { -it / 16 })
+                            },
+                            label = "screenStageTransition"
+                        ) { (tabState, stageState) ->
+                            when (tabState) {
+                                AppTab.SCANNER -> {
+                                    when (stageState) {
+                                        ScannerStage.CAPTURE -> CameraCaptureScreen(
                                         darkTheme = appSettings.darkTheme,
                                         onCapturedBitmap = { bmp ->
                                             scope.launch { ingestBitmaps(listOf(bmp), null, true) }
@@ -914,7 +902,7 @@ class MainActivity : ComponentActivity() {
                                         val page = pages.getOrNull(activePageIndex)
                                         val srcBmp = remember(page?.sourcePath, page?.rotation) {
                                             page?.let {
-                                                ScanStorage.decodeSampledBitmap(it.sourcePath, 1800)
+                                                ScanStorage.decodeSampledBitmap(it.sourcePath, 2600)
                                                     ?.let { b -> NativeScannerEngine.rotateBitmap(b, it.rotation) }
                                             }
                                         }
@@ -941,7 +929,7 @@ class MainActivity : ComponentActivity() {
                                                 },
                                                 onRotate = {
                                                     val nextRot = (page.rotation + 90) % 360
-                                                    val nextMesh = ScanStorage.decodeSampledBitmap(page.sourcePath, 1600)
+                                                    val nextMesh = ScanStorage.decodeSampledBitmap(page.sourcePath, 2200)
                                                         ?.let { raw ->
                                                             val rotBmp = NativeScannerEngine.rotateBitmap(raw, nextRot)
                                                             val detected = NativeScannerEngine.detectEdges(rotBmp)
@@ -967,7 +955,7 @@ class MainActivity : ComponentActivity() {
                                                                 flatbedDewarp = page.flatbedDewarp
                                                             )
                                                             val outPath = withContext(Dispatchers.IO) {
-                                                                ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 93)
+                                                                ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
                                                             }
                                                             outBmp.recycle()
                                                             pages = pages.mapIndexed { idx, p ->
@@ -1116,12 +1104,30 @@ class MainActivity : ComponentActivity() {
                                             ocrLoading = true
                                             ocrResultText = null
                                             scope.launch {
-                                                val text = withContext(Dispatchers.IO) {
-                                                    val bmp = BitmapFactory.decodeFile(target.processedPath)
-                                                        ?: return@withContext ""
-                                                    val res = OcrUtils.extractText(bmp).getOrDefault("")
-                                                    bmp.recycle()
-                                                    res
+                                                // Render a dedicated high-res natural-stroke grayscale image from original source
+                                                // so ML Kit reads fine printed & cursive text with maximum accuracy!
+                                                val text = withContext(Dispatchers.Default) {
+                                                    val raw = ScanStorage.decodeSampledBitmap(target.sourcePath, 2600)
+                                                    if (raw != null) {
+                                                        val rotated = NativeScannerEngine.rotateBitmap(raw, target.rotation)
+                                                        val ocrBmp = NativeScannerEngine.renderForOcr(
+                                                            source = rotated,
+                                                            mesh = target.mesh,
+                                                            flatbedDewarp = target.flatbedDewarp,
+                                                            maxOutputDim = 2400
+                                                        )
+                                                        if (rotated !== raw) rotated.recycle()
+                                                        raw.recycle()
+                                                        val res = OcrUtils.extractText(ocrBmp).getOrDefault("")
+                                                        ocrBmp.recycle()
+                                                        res
+                                                    } else {
+                                                        val fallback = BitmapFactory.decodeFile(target.processedPath)
+                                                            ?: return@withContext ""
+                                                        val res = OcrUtils.extractText(fallback).getOrDefault("")
+                                                        fallback.recycle()
+                                                        res
+                                                    }
                                                 }
                                                 ocrResultText = text
                                                 ocrLoading = false
@@ -1151,7 +1157,7 @@ class MainActivity : ComponentActivity() {
                                                 processing = true
                                                 try {
                                                     val raw = withContext(Dispatchers.IO) {
-                                                        ScanStorage.decodeSampledBitmap(target.sourcePath, 1800)
+                                                        ScanStorage.decodeSampledBitmap(target.sourcePath, 2600)
                                                     } ?: return@launch
                                                     val rotated = NativeScannerEngine.rotateBitmap(raw, target.rotation)
                                                     val outBmp = processPageBitmap(
@@ -1164,7 +1170,7 @@ class MainActivity : ComponentActivity() {
                                                         flatbedDewarp = dewarp
                                                     )
                                                     val outPath = withContext(Dispatchers.IO) {
-                                                        ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 93)
+                                                        ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
                                                     }
                                                     outBmp.recycle()
                                                     if (rotated !== raw) rotated.recycle()
@@ -1194,7 +1200,7 @@ class MainActivity : ComponentActivity() {
                                                     val updated = mutableListOf<ScanPage>()
                                                     for (p in pages) {
                                                         val raw = withContext(Dispatchers.IO) {
-                                                            ScanStorage.decodeSampledBitmap(p.sourcePath, 1800)
+                                                            ScanStorage.decodeSampledBitmap(p.sourcePath, 2600)
                                                         }
                                                         if (raw == null) {
                                                             updated.add(p)
@@ -1211,7 +1217,7 @@ class MainActivity : ComponentActivity() {
                                                             flatbedDewarp = dewarp
                                                         )
                                                         val outPath = withContext(Dispatchers.IO) {
-                                                            ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 93)
+                                                            ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
                                                         }
                                                         outBmp.recycle()
                                                         if (rotated !== raw) rotated.recycle()
@@ -1523,6 +1529,7 @@ class MainActivity : ComponentActivity() {
                                 onSettingsChange = { next -> updateSettings(next) },
                                 onClearCacheFeedback = { msg -> showToast(msg) }
                             )
+                            }
                         }
                     }
                 }

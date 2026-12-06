@@ -109,81 +109,16 @@ fun LibraryScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Quick Action Tiles + Search + Folder Chips
-        GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // Top Search & Folder Filter Header (only shown when documents exist)
+        if (documents.isNotEmpty()) {
+            GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Button(
-                        onClick = onStartNewScan,
-                        colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Text(" Scan", color = Color.White, maxLines = 1)
-                    }
-
-                    OutlinedButton(
-                        onClick = onImportFiles,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Text(" Import", maxLines = 1)
-                    }
-
-                    if (documents.size >= 2) {
-                        OutlinedButton(
-                            onClick = {
-                                mergeMode = !mergeMode
-                                selectedIds.clear()
-                            }
-                        ) {
-                            Icon(
-                                Icons.Default.MergeType,
-                                contentDescription = "Merge scans",
-                                tint = if (mergeMode) LumenSky else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-
-                if (mergeMode) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Select 2+ scans to merge (${selectedIds.size} selected)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = LumenSky
-                        )
-                        Button(
-                            enabled = selectedIds.size >= 2,
-                            onClick = {
-                                val chosen = selectedIds.mapNotNull { id -> documents.firstOrNull { it.id == id } }
-                                mergeMode = false
-                                selectedIds.clear()
-                                if (chosen.size >= 2) onMergeDocuments(chosen)
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = LumenEmerald),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text("Merge PDF", color = Color.White, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-
-                if (documents.isNotEmpty()) {
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
@@ -205,10 +140,38 @@ fun LibraryScreen(
                             )
                         }
                     }
+
+                    if (mergeMode) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Select 2+ scans to merge (${selectedIds.size} selected)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LumenSky
+                            )
+                            Button(
+                                enabled = selectedIds.size >= 2,
+                                onClick = {
+                                    val chosen = selectedIds.mapNotNull { id -> documents.firstOrNull { it.id == id } }
+                                    mergeMode = false
+                                    selectedIds.clear()
+                                    if (chosen.size >= 2) onMergeDocuments(chosen)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = LumenEmerald),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text("Merge PDF", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
                 }
             }
         }
 
+        // Center Scanned Documents List
         if (documents.isEmpty()) {
             Column(
                 modifier = Modifier
@@ -227,7 +190,7 @@ fun LibraryScreen(
                         Icon(Icons.Default.FolderOpen, contentDescription = null, tint = LumenSky, modifier = Modifier.size(44.dp))
                         Text("Your Document Library", style = MaterialTheme.typography.titleLarge)
                         Text(
-                            text = "Tap Scan above (or the camera button below) to capture crisp flatbed-quality documents, save JPG/PDF, and sync to Cloud Drive.",
+                            text = "Use Scan or Import below to capture crisp flatbed-quality documents, save JPG/PDF, and sync to Cloud Drive.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -237,7 +200,7 @@ fun LibraryScreen(
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(bottom = 88.dp),
+                contentPadding = PaddingValues(bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(filteredDocs, key = { it.id }) { doc ->
@@ -360,6 +323,51 @@ fun LibraryScreen(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // Ergonomic Bottom Action Dock (Scan / Import / Merge) right above persistent NavigationBar
+        GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onStartNewScan,
+                    colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
+                    modifier = Modifier.weight(1.1f)
+                ) {
+                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text(" Scan", color = Color.White, maxLines = 1)
+                }
+
+                OutlinedButton(
+                    onClick = onImportFiles,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text(" Import", maxLines = 1)
+                }
+
+                if (documents.size >= 2) {
+                    OutlinedButton(
+                        onClick = {
+                            mergeMode = !mergeMode
+                            selectedIds.clear()
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.MergeType,
+                            contentDescription = "Merge scans",
+                            tint = if (mergeMode) LumenEmerald else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }

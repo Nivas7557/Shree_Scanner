@@ -526,10 +526,10 @@ fun CameraCaptureScreen(
                                         if (rotated !== decoded) decoded.recycle()
                                         image.close()
 
-                                        // Cap capture dimension at 2200px for sharp text while preventing OOM
+                                        // Cap capture dimension at 2600px for 300-DPI-class crisp text & accurate OCR
                                         val maxDim = max(rotated.width, rotated.height)
-                                        val finalBmp = if (maxDim > 2200) {
-                                            val s = 2200f / maxDim
+                                        val finalBmp = if (maxDim > 2600) {
+                                            val s = 2600f / maxDim
                                             val scaled = Bitmap.createScaledBitmap(
                                                 rotated,
                                                 (rotated.width * s).roundToInt(),

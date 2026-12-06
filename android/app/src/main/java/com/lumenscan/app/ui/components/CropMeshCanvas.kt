@@ -1,6 +1,13 @@
 package com.lumenscan.app.ui.components
 
 import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
@@ -33,6 +41,7 @@ import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +49,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +71,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -84,7 +95,10 @@ private sealed class ActiveHandle {
     data class EdgeNode(val side: EdgeSide, val id: String) : ActiveHandle()
 }
 
-// Precision Multi-Point Crop Editor with bottom thumb-zone controls and magnetic edge snapping
+// Precision Multi-Point Crop Editor:
+// - Bottom thumb-zone controls
+// - Directional paper-border Magnetic Snap (when ON)
+// - Live Emerald Green edge-alignment highlight & haptic tick in BOTH Magnet ON and Manual (Magnet OFF) modes
 @Composable
 fun CropMeshCanvas(
     sourceBitmap: Bitmap,
@@ -104,14 +118,17 @@ fun CropMeshCanvas(
     var activeHandle by remember { mutableStateOf<ActiveHandle?>(null) }
     var loupeNorm by remember { mutableStateOf<Offset?>(null) }
     var pointerScreenPos by remember { mutableStateOf<Offset?>(null) }
-    var magnetSnappedNow by remember { mutableStateOf(false) }
-    var lastSnapTickTime by remember { mutableStateOf(0L) }
+    var edgeAlignedNow by remember { mutableStateOf(false) }
+    var lastSnapTickTime by remember { mutableLongStateOf(0L) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+
+    // Tracks which corners (0..3) are verified aligned on a true paper edge so they stay glowing green
+    var alignedCorners by remember(sourceBitmap) { mutableStateOf<Set<Int>>(emptySet()) }
 
     val undoStack = remember { mutableStateListOf<EdgeMesh>() }
     val redoStack = remember { mutableStateListOf<EdgeMesh>() }
 
-    // Keep latest state references inside pointerInput without resetting ongoing drag gestures
+    // Keep latest state references inside pointerInput without interrupting active drag gestures
     val currentMesh by rememberUpdatedState(mesh)
     val currentOnMeshChange by rememberUpdatedState(onMeshChange)
     val currentAddMode by rememberUpdatedState(addPointMode)
@@ -120,6 +137,12 @@ fun CropMeshCanvas(
     val imageBitmap = remember(sourceBitmap) { sourceBitmap.asImageBitmap() }
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
+
+    val animatedBorderColor by animateColorAsState(
+        targetValue = if (edgeAlignedNow || alignedCorners.size == 4) LumenEmerald else LumenSky,
+        animationSpec = tween(durationMillis = 180),
+        label = "cropBorderAccent"
+    )
 
     fun pushUndoSnapshot(snapshot: EdgeMesh) {
         undoStack.add(snapshot)
@@ -145,8 +168,8 @@ fun CropMeshCanvas(
 
     fun toNorm(pos: Offset): Offset {
         if (imageRect.width <= 1f || imageRect.height <= 1f) return Offset(0.5f, 0.5f)
-        val nx = ((pos.x - imageRect.left) / imageRect.width).coerceIn(0.01f, 0.99f)
-        val ny = ((pos.y - imageRect.top) / imageRect.height).coerceIn(0.01f, 0.99f)
+        val nx = ((pos.x - imageRect.left) / imageRect.width).coerceIn(0.005f, 0.995f)
+        val ny = ((pos.y - imageRect.top) / imageRect.height).coerceIn(0.005f, 0.995f)
         return Offset(nx, ny)
     }
 
@@ -154,6 +177,52 @@ fun CropMeshCanvas(
         imageRect.left + pt.x * imageRect.width,
         imageRect.top + pt.y * imageRect.height
     )
+
+    fun handleTypeFor(handle: ActiveHandle): Int = when (handle) {
+        is ActiveHandle.Corner -> handle.index
+        is ActiveHandle.EdgeNode -> when (handle.side) {
+            EdgeSide.TOP -> 4
+            EdgeSide.RIGHT -> 5
+            EdgeSide.BOTTOM -> 6
+            EdgeSide.LEFT -> 7
+        }
+    }
+
+    // Re-centers single edge midpoints smoothly when an adjacent primary corner is moved
+    fun updateCornerKeepingMidpointsClean(m: EdgeMesh, cornerIdx: Int, newPos: Offset): EdgeMesh {
+        val nextCorners = m.corners.toMutableList()
+        nextCorners[cornerIdx] = nextCorners[cornerIdx].copy(x = newPos.x, y = newPos.y)
+        var res = m.copy(corners = nextCorners)
+
+        fun recenterIfSingle(side: EdgeSide, a: NormPoint, b: NormPoint) {
+            val pts = res.pointsForSide(side)
+            if (pts.size == 1) {
+                res = res.updateSide(
+                    side,
+                    listOf(pts.first().copy(x = (a.x + b.x) * 0.5f, y = (a.y + b.y) * 0.5f))
+                )
+            }
+        }
+        when (cornerIdx) {
+            0 -> {
+                recenterIfSingle(EdgeSide.TOP, nextCorners[0], nextCorners[1])
+                recenterIfSingle(EdgeSide.LEFT, nextCorners[3], nextCorners[0])
+            }
+            1 -> {
+                recenterIfSingle(EdgeSide.TOP, nextCorners[0], nextCorners[1])
+                recenterIfSingle(EdgeSide.RIGHT, nextCorners[1], nextCorners[2])
+            }
+            2 -> {
+                recenterIfSingle(EdgeSide.RIGHT, nextCorners[1], nextCorners[2])
+                recenterIfSingle(EdgeSide.BOTTOM, nextCorners[2], nextCorners[3])
+            }
+            3 -> {
+                recenterIfSingle(EdgeSide.BOTTOM, nextCorners[2], nextCorners[3])
+                recenterIfSingle(EdgeSide.LEFT, nextCorners[3], nextCorners[0])
+            }
+        }
+        return res
+    }
 
     // Inserts a new curve control point on the nearest edge side sorted along that edge
     fun insertPointOnNearestEdge(norm: Offset) {
@@ -195,10 +264,10 @@ fun CropMeshCanvas(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Large Top Interactive Crop Canvas (takes full remaining height above thumb controls)
+        // Interactive Crop Canvas taking maximum vertical screen height above bottom thumb controls
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -222,7 +291,7 @@ fun CropMeshCanvas(
                             for (side in EdgeSide.entries) {
                                 for (pt in m.pointsForSide(side)) {
                                     val sp = toScreen(pt)
-                                    if (hypot(sp.x - tapOffset.x, sp.y - tapOffset.y) < 42f) {
+                                    if (hypot(sp.x - tapOffset.x, sp.y - tapOffset.y) < 44f) {
                                         found = side to pt.id
                                         break
                                     }
@@ -237,7 +306,7 @@ fun CropMeshCanvas(
                             onDragStart = { start ->
                                 val m = currentMesh
                                 var bestHandle: ActiveHandle? = null
-                                var bestDist = 76f
+                                var bestDist = 80f
                                 m.corners.forEachIndexed { idx, pt ->
                                     val sp = toScreen(pt)
                                     val d = hypot(sp.x - start.x, sp.y - start.y)
@@ -268,20 +337,20 @@ fun CropMeshCanvas(
                                     val norm = toNorm(start)
                                     loupeNorm = norm
                                     pointerScreenPos = start
-                                    magnetSnappedNow = false
+                                    edgeAlignedNow = false
                                 }
                             },
                             onDragEnd = {
                                 activeHandle = null
                                 loupeNorm = null
                                 pointerScreenPos = null
-                                magnetSnappedNow = false
+                                edgeAlignedNow = false
                             },
                             onDragCancel = {
                                 activeHandle = null
                                 loupeNorm = null
                                 pointerScreenPos = null
-                                magnetSnappedNow = false
+                                edgeAlignedNow = false
                             },
                             onDrag = { change, _ ->
                                 val handle = activeHandle ?: return@detectDragGestures
@@ -289,29 +358,47 @@ fun CropMeshCanvas(
                                 val pos = change.position
                                 val rawNorm = toNorm(pos)
 
-                                // Apply native magnetic edge snap when Magnet mode is active
-                                val finalNorm = if (currentMagnetEnabled) {
-                                    val snap = NativeScannerEngine.snapPointToEdge(
-                                        bitmap = sourceBitmap,
-                                        normX = rawNorm.x,
-                                        normY = rawNorm.y,
-                                        radiusNorm = 0.042f
-                                    )
+                                // Query native directional paper-border engine for BOTH Magnet ON and Manual OFF modes!
+                                val snap = NativeScannerEngine.snapPointToEdge(
+                                    bitmap = sourceBitmap,
+                                    normX = rawNorm.x,
+                                    normY = rawNorm.y,
+                                    handleType = handleTypeFor(handle),
+                                    radiusNorm = if (currentMagnetEnabled) 0.052f else 0.028f
+                                )
+
+                                val isLockedOnEdge: Boolean
+                                val finalNorm: Offset
+                                if (currentMagnetEnabled) {
                                     if (snap.snapped) {
-                                        val now = System.currentTimeMillis()
-                                        if (!magnetSnappedNow && now - lastSnapTickTime > 260L) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            lastSnapTickTime = now
-                                        }
-                                        magnetSnappedNow = true
-                                        Offset(snap.x, snap.y)
+                                        isLockedOnEdge = true
+                                        finalNorm = Offset(snap.x, snap.y)
                                     } else {
-                                        magnetSnappedNow = false
-                                        rawNorm
+                                        isLockedOnEdge = false
+                                        finalNorm = rawNorm
                                     }
                                 } else {
-                                    magnetSnappedNow = false
-                                    rawNorm
+                                    // Manual Mode (Magnet OFF): never pull the user's finger,
+                                    // but highlight GREEN whenever manual placement hits a true paper edge!
+                                    finalNorm = rawNorm
+                                    isLockedOnEdge = snap.alignedOnEdge
+                                }
+
+                                if (isLockedOnEdge) {
+                                    val now = System.currentTimeMillis()
+                                    if (!edgeAlignedNow && now - lastSnapTickTime > 220L) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        lastSnapTickTime = now
+                                    }
+                                }
+                                edgeAlignedNow = isLockedOnEdge
+
+                                if (handle is ActiveHandle.Corner) {
+                                    alignedCorners = if (isLockedOnEdge) {
+                                        alignedCorners + handle.index
+                                    } else {
+                                        alignedCorners - handle.index
+                                    }
                                 }
 
                                 loupeNorm = finalNorm
@@ -321,12 +408,9 @@ fun CropMeshCanvas(
                                 val m = currentMesh
                                 when (handle) {
                                     is ActiveHandle.Corner -> {
-                                        val nextCorners = m.corners.toMutableList()
-                                        nextCorners[handle.index] = nextCorners[handle.index].copy(
-                                            x = finalNorm.x,
-                                            y = finalNorm.y
+                                        currentOnMeshChange(
+                                            updateCornerKeepingMidpointsClean(m, handle.index, finalNorm)
                                         )
-                                        currentOnMeshChange(m.copy(corners = nextCorners))
                                     }
                                     is ActiveHandle.EdgeNode -> {
                                         val updated = m.pointsForSide(handle.side).map { p ->
@@ -362,45 +446,92 @@ fun CropMeshCanvas(
                 }
                 polyPath.close()
 
-                val borderTint = if (magnetSnappedNow) LumenEmerald else LumenSky
-                drawPath(path = polyPath, color = borderTint.copy(alpha = 0.14f))
-                drawPath(path = polyPath, color = borderTint, style = Stroke(width = 4f))
+                drawPath(path = polyPath, color = animatedBorderColor.copy(alpha = 0.14f))
+                drawPath(path = polyPath, color = animatedBorderColor, style = Stroke(width = 4.5f))
 
-                // Custom edge nodes
+                // Custom edge curve handles
                 for (side in EdgeSide.entries) {
                     for (pt in mesh.pointsForSide(side)) {
                         val sp = toScreen(pt)
                         val isSelected = selectedNode?.first == side && selectedNode?.second == pt.id
-                        drawCircle(
-                            color = if (isSelected) LumenRose else LumenCyan,
-                            radius = if (isSelected) 16f else 13f,
-                            center = sp
-                        )
+                        val isDraggingThis = activeHandle is ActiveHandle.EdgeNode &&
+                            (activeHandle as ActiveHandle.EdgeNode).id == pt.id
+                        val nodeColor = when {
+                            isDraggingThis && edgeAlignedNow -> LumenEmerald
+                            isSelected -> LumenRose
+                            else -> LumenCyan
+                        }
+                        if (isDraggingThis && edgeAlignedNow) {
+                            drawCircle(color = LumenEmerald.copy(alpha = 0.28f), radius = 26f, center = sp)
+                        }
+                        drawCircle(color = nodeColor, radius = if (isSelected || isDraggingThis) 16f else 13f, center = sp)
                         drawCircle(
                             color = Color.White,
-                            radius = if (isSelected) 16f else 13f,
+                            radius = if (isSelected || isDraggingThis) 16f else 13f,
                             center = sp,
                             style = Stroke(width = 3f)
                         )
                     }
                 }
 
-                // 4 Primary Corners
-                mesh.corners.forEach { pt ->
+                // 4 Primary Corners (glow Emerald Green when snapped or manually aligned onto paper corners!)
+                mesh.corners.forEachIndexed { idx, pt ->
                     val sp = toScreen(pt)
-                    drawCircle(color = if (magnetSnappedNow) LumenEmerald else LumenSkyDeep, radius = 19f, center = sp)
+                    val isDraggingCorner = activeHandle is ActiveHandle.Corner &&
+                        (activeHandle as ActiveHandle.Corner).index == idx
+                    val isGreen = (isDraggingCorner && edgeAlignedNow) || alignedCorners.contains(idx)
+                    val fillColor = if (isGreen) LumenEmerald else LumenSkyDeep
+                    if (isGreen) {
+                        drawCircle(
+                            color = LumenEmerald.copy(alpha = if (isDraggingCorner) 0.34f else 0.18f),
+                            radius = if (isDraggingCorner) 32f else 25f,
+                            center = sp
+                        )
+                    }
+                    drawCircle(color = fillColor, radius = 19f, center = sp)
                     drawCircle(color = Color.White, radius = 19f, center = sp, style = Stroke(width = 4f))
                     drawCircle(color = Color.White, radius = 5f, center = sp)
                 }
             }
 
-            // Floating Zoom Magnifier Loupe (green ring indicates magnetic edge lock)
+            // Live Top Status Pill: confirms green edge alignment in BOTH Magnet ON & Manual OFF modes
+            AnimatedVisibility(
+                visible = edgeAlignedNow || alignedCorners.size == 4,
+                enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.9f),
+                exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.9f),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(LumenEmerald.copy(alpha = 0.92f))
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = if (magnetEnabled) "Edge Snapped" else "Edge Aligned",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White
+                    )
+                }
+            }
+
+            // Floating Precision Magnifier Loupe (green crosshair + ring when aligned on a paper edge)
             val norm = loupeNorm
             val finger = pointerScreenPos
             if (norm != null && finger != null && canvasSize.width > 0 && canvasSize.height > 0) {
-                val loupeSizeDp = 124.dp
+                val loupeSizeDp = 128.dp
                 val loupeSizePx = with(density) { loupeSizeDp.toPx() }
-                val gapPx = with(density) { 64.dp.toPx() }
+                val gapPx = with(density) { 66.dp.toPx() }
                 val padPx = with(density) { 12.dp.toPx() }
 
                 val rawX = (finger.x - loupeSizePx * 0.5f)
@@ -412,19 +543,19 @@ fun CropMeshCanvas(
                     (finger.y + gapPx).coerceAtMost(max(padPx, canvasSize.height - loupeSizePx - padPx))
                 }
 
-                val loupeAccent = if (magnetSnappedNow) LumenEmerald else LumenSky
+                val loupeAccent = if (edgeAlignedNow) LumenEmerald else LumenSky
 
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(rawX.roundToInt(), rawY.roundToInt()) }
                         .size(loupeSizeDp)
-                        .shadow(14.dp, CircleShape)
+                        .shadow(16.dp, CircleShape)
                         .clip(CircleShape)
-                        .border(3.dp, loupeAccent, CircleShape)
+                        .border(3.5.dp, loupeAccent, CircleShape)
                         .background(Color(0xFF070A10))
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        val zoom = 2.7f
+                        val zoom = 2.9f
                         val scaleToLoupe = (size.width / min(sourceBitmap.width, sourceBitmap.height).toFloat()) * zoom
                         val drawW = sourceBitmap.width * scaleToLoupe
                         val drawH = sourceBitmap.height * scaleToLoupe
@@ -444,13 +575,13 @@ fun CropMeshCanvas(
                         val midX = size.width * 0.5f
                         val midY = size.height * 0.5f
                         drawCircle(
-                            color = loupeAccent.copy(alpha = 0.4f),
+                            color = loupeAccent.copy(alpha = 0.45f),
                             radius = 12f,
                             center = Offset(midX, midY),
-                            style = Stroke(width = 2f)
+                            style = Stroke(width = 2.2f)
                         )
-                        drawLine(loupeAccent, Offset(midX - 20f, midY), Offset(midX + 20f, midY), 2.5f)
-                        drawLine(loupeAccent, Offset(midX, midY - 20f), Offset(midX, midY + 20f), 2.5f)
+                        drawLine(loupeAccent, Offset(midX - 22f, midY), Offset(midX + 22f, midY), 2.5f)
+                        drawLine(loupeAccent, Offset(midX, midY - 22f), Offset(midX, midY + 22f), 2.5f)
                     }
                 }
             }
@@ -460,19 +591,24 @@ fun CropMeshCanvas(
         GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Scrollable tool chips row
+                // Clean horizontally scrollable tool strip (zero clipped labels)
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Magnet Edge Snap Toggle
                     FilterChip(
                         selected = magnetEnabled,
                         onClick = { onMagnetToggle(!magnetEnabled) },
-                        label = { Text(if (magnetEnabled) "Magnet On" else "Magnet Off", maxLines = 1) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = LumenEmerald.copy(alpha = 0.22f),
+                            selectedLabelColor = LumenEmerald
+                        ),
+                        label = { Text(if (magnetEnabled) "Magnet On" else "Manual", maxLines = 1) },
                         leadingIcon = {
                             Icon(
                                 Icons.Default.GpsFixed,
@@ -483,11 +619,11 @@ fun CropMeshCanvas(
                         }
                     )
 
-                    // 1-Tap All / Auto Edge Toggle
                     OutlinedButton(
                         onClick = {
                             pushUndoSnapshot(currentMesh)
                             selectedNode = null
+                            alignedCorners = emptySet()
                             if (!isFullFrame) {
                                 isFullFrame = true
                                 currentOnMeshChange(EdgeMesh.fullFrame())
@@ -496,35 +632,34 @@ fun CropMeshCanvas(
                                 onAutoDetect()
                             }
                         },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Icon(
                             if (isFullFrame) Icons.Default.DocumentScanner else Icons.Default.CropFree,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                         Text(if (isFullFrame) " Auto" else " All", maxLines = 1)
                     }
 
-                    // Explicit Auto Detect Re-run
                     OutlinedButton(
                         onClick = {
                             pushUndoSnapshot(currentMesh)
                             selectedNode = null
+                            alignedCorners = emptySet()
                             isFullFrame = false
                             onAutoDetect()
                         },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text(" Auto Edges", maxLines = 1)
+                        Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Text(" Detect", maxLines = 1)
                     }
 
-                    // Add Custom Edge Curve Point
                     FilterChip(
                         selected = addPointMode,
                         onClick = { addPointMode = !addPointMode },
-                        label = { Text(if (addPointMode) "Tap Edge…" else "Add Point", maxLines = 1) },
+                        label = { Text(if (addPointMode) "Tap Edge…" else "Add Pt", maxLines = 1) },
                         leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) }
                     )
 
@@ -541,23 +676,23 @@ fun CropMeshCanvas(
                                 )
                                 selectedNode = null
                             },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                         ) {
-                            Icon(Icons.Default.Delete, contentDescription = null, tint = LumenRose, modifier = Modifier.size(16.dp))
-                            Text(" Remove", color = LumenRose, maxLines = 1)
+                            Icon(Icons.Default.Delete, contentDescription = null, tint = LumenRose, modifier = Modifier.size(15.dp))
+                            Text(" Del", color = LumenRose, maxLines = 1)
                         }
                     }
 
                     OutlinedButton(
                         onClick = onRotate,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        Icon(Icons.Default.RotateRight, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.RotateRight, contentDescription = null, modifier = Modifier.size(15.dp))
                         Text(" Rotate", maxLines = 1)
                     }
                 }
 
-                // Bottom Action Row: Undo / Redo / Points count + Primary Next/Dewarp CTA
+                // Bottom Action Row: Undo / Redo / Points count + Dewarp & Next
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

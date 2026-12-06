@@ -14,12 +14,11 @@ struct Pt {
     float y;
 };
 
-// Line representation in ax + by + c = 0 form (normalized so a*a + b*b = 1)
 struct Line2D {
+    // Represented as a*x + b*y + c = 0 with sqrt(a^2 + b^2) == 1
     float a;
     float b;
     float c;
-    bool valid;
 };
 
 inline float clampf(float v, float lo, float hi) {
@@ -27,212 +26,287 @@ inline float clampf(float v, float lo, float hi) {
 }
 
 inline uint8_t clampByte(float v) {
-    if (v <= 0.0f) return 0;
-    if (v >= 255.0f) return 255;
-    return static_cast<uint8_t>(v + 0.5f);
+    int iv = static_cast<int>(v + 0.5f);
+    return static_cast<uint8_t>(std::max(0, std::min(255, iv)));
 }
 
-// Solves 3x3 projective homography mapping unit square (0..1, 0..1) -> quad [TL, TR, BR, BL]
-void solveUnitSquareHomography(const Pt dst[4], float H[9]) {
-    const Pt& p0 = dst[0];
-    const Pt& p1 = dst[1];
-    const Pt& p2 = dst[2];
-    const Pt& p3 = dst[3];
+// Catmull-Rom cubic interpolation kernel for razor-sharp single-pass perspective warping
+inline float cubicWeight(float t) {
+    float a = std::fabs(t);
+    if (a < 1.0f) {
+        return (1.5f * a - 2.5f) * a * a + 1.0f;
+    } else if (a < 2.0f) {
+        return ((-0.5f * a + 2.5f) * a - 4.0f) * a + 2.0f;
+    }
+    return 0.0f;
+}
 
-    float dx1 = p1.x - p2.x;
-    float dx2 = p3.x - p2.x;
-    float dx3 = p0.x - p1.x + p2.x - p3.x;
+// Samples an RGBA8888 source buffer with 4x4 Catmull-Rom bicubic filtering to prevent text blur
+inline void sampleBicubicRGB(
+    const uint8_t* srcBytes,
+    int sw,
+    int sh,
+    int stride,
+    float sx,
+    float sy,
+    float& outR,
+    float& outG,
+    float& outB
+) {
+    int ix = static_cast<int>(std::floor(sx));
+    int iy = static_cast<int>(std::floor(sy));
+    float fx = sx - ix;
+    float fy = sy - iy;
 
-    float dy1 = p1.y - p2.y;
-    float dy2 = p3.y - p2.y;
-    float dy3 = p0.y - p1.y + p2.y - p3.y;
-
-    float det = dx1 * dy2 - dx2 * dy1;
-    if (std::fabs(det) < 1e-8f) {
-        H[0] = 1.0f; H[1] = 0.0f; H[2] = p0.x;
-        H[3] = 0.0f; H[4] = 1.0f; H[5] = p0.y;
-        H[6] = 0.0f; H[7] = 0.0f; H[8] = 1.0f;
-        return;
+    float wx[4], wy[4];
+    for (int k = 0; k < 4; ++k) {
+        wx[k] = cubicWeight(fx - (k - 1));
+        wy[k] = cubicWeight(fy - (k - 1));
     }
 
-    float g = (dx3 * dy2 - dx2 * dy3) / det;
-    float h = (dx1 * dy3 - dx3 * dy1) / det;
-    H[0] = p1.x - p0.x + g * p1.x;
-    H[1] = p3.x - p0.x + h * p3.x;
-    H[2] = p0.x;
-    H[3] = p1.y - p0.y + g * p1.y;
-    H[4] = p3.y - p0.y + h * p3.y;
-    H[5] = p0.y;
-    H[6] = g;
-    H[7] = h;
-    H[8] = 1.0f;
+    float r = 0.0f, g = 0.0f, b = 0.0f;
+    for (int j = 0; j < 4; ++j) {
+        int py = std::max(0, std::min(sh - 1, iy + j - 1));
+        const uint8_t* row = srcBytes + py * stride;
+        float rowR = 0.0f, rowG = 0.0f, rowB = 0.0f;
+        for (int i = 0; i < 4; ++i) {
+            int px = std::max(0, std::min(sw - 1, ix + i - 1));
+            const uint8_t* p = row + px * 4;
+            float w = wx[i];
+            rowR += p[0] * w;
+            rowG += p[1] * w;
+            rowB += p[2] * w;
+        }
+        float wj = wy[j];
+        r += rowR * wj;
+        g += rowG * wj;
+        b += rowB * wj;
+    }
+
+    outR = clampf(r, 0.0f, 255.0f);
+    outG = clampf(g, 0.0f, 255.0f);
+    outB = clampf(b, 0.0f, 255.0f);
 }
 
-// Evaluates Catmull-Rom spline along an edge control polygon for smooth curved mesh warping
-Pt evaluateCatmullRom(const std::vector<Pt>& pts, float t) {
-    if (pts.empty()) return {0.0f, 0.0f};
-    if (pts.size() == 1) return pts[0];
-    if (pts.size() == 2) {
+// Solves 8x8 linear system using Gaussian elimination with partial pivoting for homography
+bool solve8x8(double A[8][8], double b[8], double x[8]) {
+    for (int col = 0; col < 8; ++col) {
+        int pivot = col;
+        double maxAbs = std::fabs(A[col][col]);
+        for (int row = col + 1; row < 8; ++row) {
+            double v = std::fabs(A[row][col]);
+            if (v > maxAbs) {
+                maxAbs = v;
+                pivot = row;
+            }
+        }
+        if (maxAbs < 1e-10) return false;
+        if (pivot != col) {
+            for (int k = col; k < 8; ++k) std::swap(A[col][k], A[pivot][k]);
+            std::swap(b[col], b[pivot]);
+        }
+        double diag = A[col][col];
+        for (int row = col + 1; row < 8; ++row) {
+            double factor = A[row][col] / diag;
+            for (int k = col; k < 8; ++k) A[row][k] -= factor * A[col][k];
+            b[row] -= factor * b[col];
+        }
+    }
+    for (int row = 7; row >= 0; --row) {
+        double sum = b[row];
+        for (int k = row + 1; k < 8; ++k) sum -= A[row][k] * x[k];
+        x[row] = sum / A[row][row];
+    }
+    return true;
+}
+
+// Computes projective homography mapping unit square [0,1]^2 -> quad [TL, TR, BR, BL]
+bool computeUnitSquareHomography(const Pt dst[4], double H[9]) {
+    const double src[4][2] = {{0.0, 0.0}, {1.0, 0.0}, {1.0, 1.0}, {0.0, 1.0}};
+    double A[8][8] = {};
+    double b[8] = {};
+    for (int i = 0; i < 4; ++i) {
+        double u = src[i][0];
+        double v = src[i][1];
+        double x = dst[i].x;
+        double y = dst[i].y;
+
+        A[2 * i][0] = u;
+        A[2 * i][1] = v;
+        A[2 * i][2] = 1.0;
+        A[2 * i][6] = -u * x;
+        A[2 * i][7] = -v * x;
+        b[2 * i] = x;
+
+        A[2 * i + 1][3] = u;
+        A[2 * i + 1][4] = v;
+        A[2 * i + 1][5] = 1.0;
+        A[2 * i + 1][6] = -u * y;
+        A[2 * i + 1][7] = -v * y;
+        b[2 * i + 1] = y;
+    }
+    double sol[8] = {};
+    if (!solve8x8(A, b, sol)) return false;
+    for (int i = 0; i < 8; ++i) H[i] = sol[i];
+    H[8] = 1.0;
+    return true;
+}
+
+inline Pt applyHomography(const double H[9], float u, float v) {
+    double denom = H[6] * u + H[7] * v + H[8];
+    if (std::fabs(denom) < 1e-9) denom = 1e-9;
+    float x = static_cast<float>((H[0] * u + H[1] * v + H[2]) / denom);
+    float y = static_cast<float>((H[3] * u + H[4] * v + H[5]) / denom);
+    return {x, y};
+}
+
+// Evaluates Catmull-Rom spline along a sequence of boundary control points at t in [0, 1]
+Pt evalBoundaryCurve(const std::vector<Pt>& pts, float t) {
+    int n = static_cast<int>(pts.size());
+    if (n <= 1) return pts.empty() ? Pt{0.0f, 0.0f} : pts[0];
+    if (n == 2) {
         return {
             pts[0].x + (pts[1].x - pts[0].x) * t,
             pts[0].y + (pts[1].y - pts[0].y) * t
         };
     }
 
-    std::vector<float> segLens(pts.size(), 0.0f);
-    float totalLen = 0.0f;
-    for (size_t i = 1; i < pts.size(); ++i) {
-        totalLen += std::hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-        segLens[i] = totalLen;
-    }
-    if (totalLen < 1e-6f) return pts[0];
+    float scaled = clampf(t, 0.0f, 1.0f) * (n - 1);
+    int seg = std::min(n - 2, std::max(0, static_cast<int>(std::floor(scaled))));
+    float u = scaled - seg;
+    float u2 = u * u;
+    float u3 = u2 * u;
 
-    float targetDist = clampf(t, 0.0f, 1.0f) * totalLen;
-    size_t segIdx = 0;
-    for (size_t i = 0; i + 1 < segLens.size(); ++i) {
-        if (targetDist >= segLens[i] && targetDist <= segLens[i + 1]) {
-            segIdx = i;
-            break;
-        }
-    }
+    const Pt& p0 = pts[std::max(0, seg - 1)];
+    const Pt& p1 = pts[seg];
+    const Pt& p2 = pts[seg + 1];
+    const Pt& p3 = pts[std::min(n - 1, seg + 2)];
 
-    float segStart = segLens[segIdx];
-    float segEnd = segLens[segIdx + 1];
-    float localT = (segEnd - segStart > 1e-6f) ? (targetDist - segStart) / (segEnd - segStart) : 0.0f;
-
-    const Pt& p0 = pts[segIdx > 0 ? segIdx - 1 : 0];
-    const Pt& p1 = pts[segIdx];
-    const Pt& p2 = pts[std::min(pts.size() - 1, segIdx + 1)];
-    const Pt& p3 = pts[std::min(pts.size() - 1, segIdx + 2)];
-
-    float t2 = localT * localT;
-    float t3 = t2 * localT;
-
-    float x = 0.5f * (2.0f * p1.x +
-        (-p0.x + p2.x) * localT +
-        (2.0f * p0.x - 5.0f * p1.x + 4.0f * p2.x - p3.x) * t2 +
-        (-p0.x + 3.0f * p1.x - 3.0f * p2.x + p3.x) * t3);
-    float y = 0.5f * (2.0f * p1.y +
-        (-p0.y + p2.y) * localT +
-        (2.0f * p0.y - 5.0f * p1.y + 4.0f * p2.y - p3.y) * t2 +
-        (-p0.y + 3.0f * p1.y - 3.0f * p2.y + p3.y) * t3);
+    float x = 0.5f * (
+        (2.0f * p1.x) +
+        (-p0.x + p2.x) * u +
+        (2.0f * p0.x - 5.0f * p1.x + 4.0f * p2.x - p3.x) * u2 +
+        (-p0.x + 3.0f * p1.x - 3.0f * p2.x + p3.x) * u3
+    );
+    float y = 0.5f * (
+        (2.0f * p1.y) +
+        (-p0.y + p2.y) * u +
+        (2.0f * p0.y - 5.0f * p1.y + 4.0f * p2.y - p3.y) * u2 +
+        (-p0.y + 3.0f * p1.y - 3.0f * p2.y + p3.y) * u3
+    );
     return {x, y};
 }
 
-std::vector<Pt> unpackPoints(JNIEnv* env, jfloatArray arr) {
-    jsize len = env->GetArrayLength(arr);
-    std::vector<jfloat> buf(len);
-    env->GetFloatArrayRegion(arr, 0, len, buf.data());
-    std::vector<Pt> pts;
-    pts.reserve(len / 2);
-    for (jsize i = 0; i + 1 < len; i += 2) {
-        pts.push_back({buf[i], buf[i + 1]});
-    }
-    return pts;
-}
-
-// Fast O(1) box mean lookup using a precomputed 2D summed-area integral image
-inline double queryIntegralMean(
-    const std::vector<double>& integral,
-    int w,
-    int h,
-    int cx,
-    int cy,
-    int radius
-) {
-    int stride = w + 1;
-    int x1 = std::max(0, cx - radius);
-    int y1 = std::max(0, cy - radius);
-    int x2 = std::min(w - 1, cx + radius);
-    int y2 = std::min(h - 1, cy + radius);
-    int count = (x2 - x1 + 1) * (y2 - y1 + 1);
-    double sum = integral[(y2 + 1) * stride + (x2 + 1)]
-        - integral[y1 * stride + (x2 + 1)]
-        - integral[(y2 + 1) * stride + x1]
-        + integral[y1 * stride + x1];
-    return sum / std::max(1, count);
-}
-
-void buildIntegral(const std::vector<float>& gray, int w, int h, std::vector<double>& integral) {
-    integral.assign((w + 1) * (h + 1), 0.0);
-    int istride = w + 1;
-    for (int y = 1; y <= h; ++y) {
-        double rowSum = 0.0;
-        for (int x = 1; x <= w; ++x) {
-            rowSum += gray[(y - 1) * w + (x - 1)];
-            integral[y * istride + x] = integral[(y - 1) * istride + x] + rowSum;
-        }
-    }
-}
-
-// Fits a robust straight line to 2D edge pixels using trimmed orthogonal PCA with outlier rejection
-Line2D fitRobustLine(const std::vector<Pt>& pts) {
-    if (pts.size() < 6) return {0.0f, 0.0f, 0.0f, false};
-
-    std::vector<Pt> working = pts;
-    Line2D line = {0.0f, 0.0f, 0.0f, false};
-
-    for (int iter = 0; iter < 3; ++iter) {
-        if (working.size() < 4) break;
-        double mx = 0.0, my = 0.0;
-        for (const auto& p : working) {
-            mx += p.x;
-            my += p.y;
-        }
-        mx /= working.size();
-        my /= working.size();
-
-        double sxx = 0.0, syy = 0.0, sxy = 0.0;
-        for (const auto& p : working) {
-            double dx = p.x - mx;
-            double dy = p.y - my;
-            sxx += dx * dx;
-            syy += dy * dy;
-            sxy += dx * dy;
-        }
-
-        // Principal axis angle of point cloud; normal vector is perpendicular to principal axis
-        double theta = 0.5 * std::atan2(2.0 * sxy, sxx - syy);
-        float a = static_cast<float>(-std::sin(theta));
-        float b = static_cast<float>(std::cos(theta));
-        float c = static_cast<float>(-(a * mx + b * my));
-        line = {a, b, c, true};
-
-        if (iter < 2) {
-            std::vector<float> dists;
-            dists.reserve(working.size());
-            for (const auto& p : working) {
-                dists.push_back(std::fabs(a * p.x + b * p.y + c));
-            }
-            std::vector<float> sorted = dists;
-            std::sort(sorted.begin(), sorted.end());
-            float cutoff = std::max(2.2f, sorted[static_cast<size_t>(sorted.size() * 0.72f)] * 1.5f);
-
-            std::vector<Pt> filtered;
-            filtered.reserve(working.size());
-            for (size_t i = 0; i < working.size(); ++i) {
-                if (dists[i] <= cutoff) filtered.push_back(working[i]);
-            }
-            if (filtered.size() >= 6) working = std::move(filtered);
-        }
-    }
-    return line;
-}
-
-// Solves intersection of two 2D lines; returns false if nearly parallel
+// Intersects two normalized 2D lines; returns false if nearly parallel
 bool intersectLines(const Line2D& l1, const Line2D& l2, Pt& out) {
-    if (!l1.valid || !l2.valid) return false;
     float det = l1.a * l2.b - l2.a * l1.b;
-    if (std::fabs(det) < 1e-4f) return false;
+    if (std::fabs(det) < 1e-5f) return false;
     out.x = (l1.b * l2.c - l2.b * l1.c) / det;
     out.y = (l2.a * l1.c - l1.a * l2.c) / det;
     return true;
 }
 
-// Computes morphological closing (local max) paper illumination map at 1/4 resolution.
-// Because local maxima sample un-inked paper instead of averaging dark text/seals,
-// printed headings and stamps never create gray halos in Printer Pro mode.
-void estimateMorphologicalPaperBg(
+// Builds a normalized 2D line from slope & intercept:
+// Horizontal: y = y0 + slope * (x - cx)  ->  slope*x - y + (y0 - slope*cx) = 0
+Line2D makeHorizontalLine(float y0, float slope, float cx) {
+    float a = slope;
+    float b = -1.0f;
+    float c = y0 - slope * cx;
+    float norm = std::hypot(a, b);
+    return {a / norm, b / norm, c / norm};
+}
+
+// Vertical: x = x0 + slope * (y - cy)  ->  x - slope*y + (slope*cy - x0) = 0
+Line2D makeVerticalLine(float x0, float slope, float cy) {
+    float a = 1.0f;
+    float b = -slope;
+    float c = slope * cy - x0;
+    float norm = std::hypot(a, b);
+    return {a / norm, b / norm, c / norm};
+}
+
+// Validates that 4 clockwise corners form a sane convex document quadrilateral
+bool validateDocumentQuad(const Pt q[4], int w, int h) {
+    float fw = static_cast<float>(w);
+    float fh = static_cast<float>(h);
+
+    for (int i = 0; i < 4; ++i) {
+        if (!std::isfinite(q[i].x) || !std::isfinite(q[i].y)) return false;
+        if (q[i].x < -0.02f * fw || q[i].x > 1.02f * fw ||
+            q[i].y < -0.02f * fh || q[i].y > 1.02f * fh) {
+            return false;
+        }
+    }
+
+    // Check top < bottom and left < right ordering
+    float topY = 0.5f * (q[0].y + q[1].y);
+    float botY = 0.5f * (q[2].y + q[3].y);
+    float leftX = 0.5f * (q[0].x + q[3].x);
+    float rightX = 0.5f * (q[1].x + q[2].x);
+    if (botY - topY < fh * 0.25f || rightX - leftX < fw * 0.25f) return false;
+
+    // Check clockwise convexity & interior corner angles between 58 and 122 degrees
+    for (int i = 0; i < 4; ++i) {
+        const Pt& prev = q[(i + 3) % 4];
+        const Pt& curr = q[i];
+        const Pt& next = q[(i + 1) % 4];
+        float v1x = prev.x - curr.x, v1y = prev.y - curr.y;
+        float v2x = next.x - curr.x, v2y = next.y - curr.y;
+        float len1 = std::hypot(v1x, v1y);
+        float len2 = std::hypot(v2x, v2y);
+        if (len1 < std::min(fw, fh) * 0.18f || len2 < std::min(fw, fh) * 0.18f) return false;
+
+        // In screen coordinates (Y downward), clockwise interior cross product v2 x v1 > 0
+        float cross = v2x * v1y - v2y * v1x;
+        if (cross <= 0.0f) return false;
+
+        float cosAng = clampf((v1x * v2x + v1y * v2y) / (len1 * len2), -1.0f, 1.0f);
+        float deg = std::acos(cosAng) * 180.0f / 3.14159265f;
+        if (deg < 58.0f || deg > 122.0f) return false;
+    }
+
+    // Shoelace polygon area must cover at least 16% of image
+    double area = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        int j = (i + 1) % 4;
+        area += static_cast<double>(q[i].x) * q[j].y - static_cast<double>(q[j].x) * q[i].y;
+    }
+    area = std::fabs(area) * 0.5;
+    if (area < fw * fh * 0.16) return false;
+
+    return true;
+}
+
+// Fast 2D integral image builder for O(1) local box averages
+void buildIntegral(const std::vector<float>& gray, int w, int h, std::vector<double>& integral) {
+    integral.assign((w + 1) * (h + 1), 0.0);
+    for (int y = 0; y < h; ++y) {
+        double rowSum = 0.0;
+        for (int x = 0; x < w; ++x) {
+            rowSum += gray[y * w + x];
+            integral[(y + 1) * (w + 1) + (x + 1)] = integral[y * (w + 1) + (x + 1)] + rowSum;
+        }
+    }
+}
+
+inline double queryIntegralMean(const std::vector<double>& integral, int w, int h, int x, int y, int r) {
+    int x0 = std::max(0, x - r);
+    int y0 = std::max(0, y - r);
+    int x1 = std::min(w - 1, x + r);
+    int y1 = std::min(h - 1, y + r);
+    int stride = w + 1;
+    double sum = integral[(y1 + 1) * stride + (x1 + 1)]
+        - integral[y0 * stride + (x1 + 1)]
+        - integral[(y1 + 1) * stride + x0]
+        + integral[y0 * stride + x0];
+    int area = (x1 - x0 + 1) * (y1 - y0 + 1);
+    return sum / std::max(1, area);
+}
+
+// Tight Zero-Halo Paper Illumination Estimator (Printer Pro v3):
+// Uses a compact 1/4-res morphological max filter followed by tight smoothing so dense text
+// produces ZERO gray halos while shadowed borders track smoothly without dark rim smudges.
+void estimateLocalPaperBg(
     const std::vector<float>& gray,
     int dw,
     int dh,
@@ -240,77 +314,72 @@ void estimateMorphologicalPaperBg(
     int& lw,
     int& lh
 ) {
-    const int step = 4;
-    lw = std::max(16, (dw + step - 1) / step);
-    lh = std::max(16, (dh + step - 1) / step);
-    std::vector<float> down(lw * lh, 255.0f);
+    const int ds = 4;
+    lw = std::max(16, dw / ds);
+    lh = std::max(16, dh / ds);
 
+    // Downsample taking max of each 4x4 block (immediately suppresses thin black ink strokes)
+    std::vector<float> sub(lw * lh, 255.0f);
     for (int y = 0; y < lh; ++y) {
-        int sy0 = y * step;
-        int sy1 = std::min(dh, sy0 + step);
+        int sy0 = y * ds;
+        int sy1 = std::min(dh, sy0 + ds);
         for (int x = 0; x < lw; ++x) {
-            int sx0 = x * step;
-            int sx1 = std::min(dw, sx0 + step);
-            float maxV = 0.0f;
+            int sx0 = x * ds;
+            int sx1 = std::min(dw, sx0 + ds);
+            float m = 0.0f;
             for (int sy = sy0; sy < sy1; ++sy) {
-                const float* row = &gray[sy * dw];
                 for (int sx = sx0; sx < sx1; ++sx) {
-                    if (row[sx] > maxV) maxV = row[sx];
+                    float v = gray[sy * dw + sx];
+                    if (v > m) m = v;
                 }
             }
-            down[y * lw + x] = maxV;
+            sub[y * lw + x] = m;
         }
     }
 
-    int rad = std::max(5, std::min(lw, lh) / 28);
-    // Separable 1D horizontal dilation (local max)
-    std::vector<float> tmp(lw * lh, 0.0f);
+    // Compact separable morphological dilation (smaller radius tracks shadows right up to page edges)
+    int maxR = std::max(3, std::min(lw, lh) / 48);
+    std::vector<float> dilH(lw * lh, 255.0f);
     for (int y = 0; y < lh; ++y) {
-        const float* row = &down[y * lw];
-        float* out = &tmp[y * lw];
         for (int x = 0; x < lw; ++x) {
-            int x0 = std::max(0, x - rad);
-            int x1 = std::min(lw - 1, x + rad);
+            int x0 = std::max(0, x - maxR);
+            int x1 = std::min(lw - 1, x + maxR);
             float m = 0.0f;
             for (int k = x0; k <= x1; ++k) {
-                if (row[k] > m) m = row[k];
+                float v = sub[y * lw + k];
+                if (v > m) m = v;
             }
-            out[x] = m;
+            dilH[y * lw + x] = m;
         }
     }
-
-    // Separable 1D vertical dilation (local max)
-    std::vector<float> dilated(lw * lh, 0.0f);
+    std::vector<float> dilV(lw * lh, 255.0f);
     for (int y = 0; y < lh; ++y) {
-        int y0 = std::max(0, y - rad);
-        int y1 = std::min(lh - 1, y + rad);
+        int y0 = std::max(0, y - maxR);
+        int y1 = std::min(lh - 1, y + maxR);
         for (int x = 0; x < lw; ++x) {
             float m = 0.0f;
             for (int k = y0; k <= y1; ++k) {
-                float v = tmp[k * lw + x];
+                float v = dilH[k * lw + x];
                 if (v > m) m = v;
             }
-            dilated[y * lw + x] = m;
+            dilV[y * lw + x] = m;
         }
     }
 
-    // Smooth the dilated illumination surface with an integral box filter for seamless shading removal
+    // Smooth illumination field via tight integral box filter (eliminates block seams)
     std::vector<double> integ;
-    buildIntegral(dilated, lw, lh, integ);
-    int smoothRad = std::max(3, rad / 2);
+    buildIntegral(dilV, lw, lh, integ);
+    int smoothR = std::max(3, std::min(lw, lh) / 36);
     bgLow.assign(lw * lh, 255.0f);
     for (int y = 0; y < lh; ++y) {
         for (int x = 0; x < lw; ++x) {
-            bgLow[y * lw + x] = std::max(
-                65.0f,
-                static_cast<float>(queryIntegralMean(integ, lw, lh, x, y, smoothRad))
-            );
+            float v = static_cast<float>(queryIntegralMean(integ, lw, lh, x, y, smoothR));
+            bgLow[y * lw + x] = std::max(72.0f, v);
         }
     }
 }
 
-// Bilinearly samples the downsampled illumination map at full-res coordinates (x, y)
-inline float sampleLowResBg(const std::vector<float>& bgLow, int lw, int lh, int dw, int dh, int x, int y) {
+inline float sampleLowResBg(const std::vector<float>& bgLow, int lw, int lh, int x, int y, int dw, int dh) {
     float fx = (static_cast<float>(x) / std::max(1, dw - 1)) * (lw - 1);
     float fy = (static_cast<float>(y) / std::max(1, dh - 1)) * (lh - 1);
     int x0 = std::min(lw - 2, std::max(0, static_cast<int>(fx)));
@@ -326,338 +395,413 @@ inline float sampleLowResBg(const std::vector<float>& bgLow, int lw, int lh, int
     return top + (bot - top) * ty;
 }
 
-// Fine Auto-Deskew: detects residual page slant (-5.5 to +5.5 deg) using horizontal
-// ink projection variance (or blends external OCR median line angle) and rotates cleanly to 0.0 deg.
-void deskewFlatbed(
-    std::vector<float>& warpedRGB,
-    std::vector<float>& gray,
+// Estimates fine deskew correction angle (in degrees) on a fast 1/4-res preview
+// BEFORE full-resolution warping so perspective + deskew happen in ONE crisp bicubic pass!
+float estimateDeskewAngleFromSource(
+    const uint8_t* srcBytes,
+    int sw,
+    int sh,
+    int stride,
+    const double H[9],
+    const std::vector<Pt>& topCtrl,
+    const std::vector<Pt>& rightCtrl,
+    const std::vector<Pt>& bottomCtrl,
+    const std::vector<Pt>& leftCtrl,
+    bool hasCurves,
     int dw,
     int dh,
     float ocrSkewHintDeg
 ) {
-    if (dw < 200 || dh < 200) return;
+    // If on-device OCR provided a confident small-angle text line tilt, negate it to level lines to 0.0 deg
+    if (std::fabs(ocrSkewHintDeg) >= 0.2f && std::fabs(ocrSkewHintDeg) <= 6.5f) {
+        return -ocrSkewHintDeg;
+    }
+
+    int pw = std::max(120, std::min(360, dw / 5));
+    int ph = std::max(120, static_cast<int>(pw * (static_cast<float>(dh) / std::max(1, dw))));
+    if (ph > 460) {
+        pw = std::max(100, static_cast<int>(pw * (460.0f / ph)));
+        ph = 460;
+    }
+
+    std::vector<float> subGray(pw * ph, 255.0f);
+    Pt tl = topCtrl.front(), tr = topCtrl.back(), bl = bottomCtrl.front(), br = bottomCtrl.back();
+    for (int y = 0; y < ph; ++y) {
+        float v = static_cast<float>(y) / std::max(1, ph - 1);
+        Pt lPt = hasCurves ? evalBoundaryCurve(leftCtrl, v) : Pt{0.0f, 0.0f};
+        Pt rPt = hasCurves ? evalBoundaryCurve(rightCtrl, v) : Pt{0.0f, 0.0f};
+        for (int x = 0; x < pw; ++x) {
+            float u = static_cast<float>(x) / std::max(1, pw - 1);
+            Pt mapped = applyHomography(H, u, v);
+            if (hasCurves) {
+                Pt tPt = evalBoundaryCurve(topCtrl, u);
+                Pt bPt = evalBoundaryCurve(bottomCtrl, u);
+                Pt linTop = {tl.x + (tr.x - tl.x) * u, tl.y + (tr.y - tl.y) * u};
+                Pt linBot = {bl.x + (br.x - bl.x) * u, bl.y + (br.y - bl.y) * u};
+                Pt linLeft = {tl.x + (bl.x - tl.x) * v, tl.y + (bl.y - tl.y) * v};
+                Pt linRight = {tr.x + (br.x - tr.x) * v, tr.y + (br.y - tr.y) * v};
+                mapped.x += (1.0f - v) * (tPt.x - linTop.x) + v * (bPt.x - linBot.x)
+                    + (1.0f - u) * (lPt.x - linLeft.x) + u * (rPt.x - linRight.x);
+                mapped.y += (1.0f - v) * (tPt.y - linTop.y) + v * (bPt.y - linBot.y)
+                    + (1.0f - u) * (lPt.y - linLeft.y) + u * (rPt.y - linRight.y);
+            }
+            int sx = std::max(0, std::min(sw - 1, static_cast<int>(mapped.x * (sw - 1) + 0.5f)));
+            int sy = std::max(0, std::min(sh - 1, static_cast<int>(mapped.y * (sh - 1) + 0.5f)));
+            const uint8_t* p = srcBytes + sy * stride + sx * 4;
+            subGray[y * pw + x] = 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2];
+        }
+    }
+
+    std::vector<double> integ;
+    buildIntegral(subGray, pw, ph, integ);
+    int rad = std::max(3, std::min(pw, ph) / 32);
+    std::vector<Pt> inkPts;
+    inkPts.reserve((pw * ph) / 6);
+    int x0 = static_cast<int>(pw * 0.08f), x1 = static_cast<int>(pw * 0.92f);
+    int y0 = static_cast<int>(ph * 0.06f), y1 = static_cast<int>(ph * 0.94f);
+    float cx = pw * 0.5f, cy = ph * 0.5f;
+
+    for (int y = y0; y < y1; ++y) {
+        for (int x = x0; x < x1; ++x) {
+            float mean = static_cast<float>(queryIntegralMean(integ, pw, ph, x, y, rad));
+            if (mean - subGray[y * pw + x] > 15.0f) {
+                inkPts.push_back({x - cx, y - cy});
+            }
+        }
+    }
+    if (inkPts.size() < 70) return 0.0f;
+
+    auto scoreAngle = [&](float deg) -> double {
+        float radA = deg * 3.14159265f / 180.0f;
+        float s = std::sin(radA);
+        float c = std::cos(radA);
+        std::vector<int> hist(ph, 0);
+        for (const auto& p : inkPts) {
+            int ry = static_cast<int>(p.x * s + p.y * c + cy + 0.5f);
+            if (ry >= 0 && ry < ph) hist[ry]++;
+        }
+        double energy = 0.0;
+        for (int y = 1; y < ph; ++y) {
+            double diff = static_cast<double>(hist[y] - hist[y - 1]);
+            energy += diff * diff;
+        }
+        return energy;
+    };
 
     float bestAngleDeg = 0.0f;
+    double zeroScore = scoreAngle(0.0f);
+    double bestScore = zeroScore;
 
-    if (std::fabs(ocrSkewHintDeg) >= 0.15f && std::fabs(ocrSkewHintDeg) <= 6.5f) {
-        // ML Kit reports clockwise line tilt; negate it to obtain the counter-clockwise correction angle
-        bestAngleDeg = -ocrSkewHintDeg;
-    } else {
-        // Build fast 1/4-resolution binary ink map for projection-profile skew search
-        const int ds = 4;
-        int sw = dw / ds;
-        int sh = dh / ds;
-        if (sw < 48 || sh < 48) return;
-
-        std::vector<float> subGray(sw * sh, 255.0f);
-        for (int y = 0; y < sh; ++y) {
-            for (int x = 0; x < sw; ++x) {
-                subGray[y * sw + x] = gray[(y * ds) * dw + (x * ds)];
-            }
+    for (float a = -4.5f; a <= 4.51f; a += 0.35f) {
+        double sc = scoreAngle(a);
+        if (sc > bestScore) {
+            bestScore = sc;
+            bestAngleDeg = a;
         }
-        std::vector<double> integ;
-        buildIntegral(subGray, sw, sh, integ);
-        int rad = std::max(3, std::min(sw, sh) / 36);
-
-        std::vector<Pt> inkPts;
-        inkPts.reserve((sw * sh) / 6);
-        int x0 = static_cast<int>(sw * 0.08f), x1 = static_cast<int>(sw * 0.92f);
-        int y0 = static_cast<int>(sh * 0.06f), y1 = static_cast<int>(sh * 0.94f);
-        float cx = sw * 0.5f, cy = sh * 0.5f;
-
-        for (int y = y0; y < y1; ++y) {
-            for (int x = x0; x < x1; ++x) {
-                float mean = static_cast<float>(queryIntegralMean(integ, sw, sh, x, y, rad));
-                if (mean - subGray[y * sw + x] > 14.0f) {
-                    inkPts.push_back({x - cx, y - cy});
-                }
-            }
-        }
-        if (inkPts.size() < 60) return;
-
-        auto scoreAngle = [&](float deg) -> double {
-            float radA = deg * 3.14159265f / 180.0f;
-            float s = std::sin(radA);
-            float c = std::cos(radA);
-            std::vector<int> hist(sh, 0);
-            for (const auto& p : inkPts) {
-                int ry = static_cast<int>(p.x * s + p.y * c + cy + 0.5f);
-                if (ry >= 0 && ry < sh) hist[ry]++;
-            }
-            // Sharp horizontal text rows maximize squared row-to-row contrast in projection histogram
-            double energy = 0.0;
-            for (int y = 1; y < sh; ++y) {
-                double diff = static_cast<double>(hist[y] - hist[y - 1]);
-                energy += diff * diff;
-            }
-            return energy;
-        };
-
-        // Coarse search (-5.0 to +5.0 deg, step 0.4 deg)
-        double bestScore = -1.0;
-        for (float a = -5.0f; a <= 5.01f; a += 0.4f) {
-            double sc = scoreAngle(a);
-            if (sc > bestScore) {
-                bestScore = sc;
-                bestAngleDeg = a;
-            }
-        }
-
-        // Fine search around peak (step 0.1 deg)
-        float centerA = bestAngleDeg;
-        for (float a = centerA - 0.5f; a <= centerA + 0.51f; a += 0.1f) {
-            double sc = scoreAngle(a);
-            if (sc > bestScore) {
-                bestScore = sc;
-                bestAngleDeg = a;
-            }
+    }
+    float centerA = bestAngleDeg;
+    for (float a = centerA - 0.45f; a <= centerA + 0.46f; a += 0.1f) {
+        double sc = scoreAngle(a);
+        if (sc > bestScore) {
+            bestScore = sc;
+            bestAngleDeg = a;
         }
     }
 
-    // Skip negligible sub-0.2 degree rotations to avoid unnecessary resampling
-    if (std::fabs(bestAngleDeg) < 0.2f) return;
-
-    float radA = -bestAngleDeg * 3.14159265f / 180.0f;
-    float cosA = std::cos(radA);
-    float sinA = std::sin(radA);
-    float cx = (dw - 1) * 0.5f;
-    float cy = (dh - 1) * 0.5f;
-
-    std::vector<float> rotRGB(dw * dh * 3, 255.0f);
-    for (int y = 0; y < dh; ++y) {
-        float dy = y - cy;
-        for (int x = 0; x < dw; ++x) {
-            float dx = x - cx;
-            float sx = dx * cosA - dy * sinA + cx;
-            float sy = dx * sinA + dy * cosA + cy;
-            int dstIdx = (y * dw + x) * 3;
-            if (sx < 0.0f || sx >= dw - 1 || sy < 0.0f || sy >= dh - 1) {
-                rotRGB[dstIdx] = 255.0f;
-                rotRGB[dstIdx + 1] = 255.0f;
-                rotRGB[dstIdx + 2] = 255.0f;
-                gray[y * dw + x] = 255.0f;
-                continue;
-            }
-            int x0 = static_cast<int>(sx);
-            int y0 = static_cast<int>(sy);
-            float fx = sx - x0;
-            float fy = sy - y0;
-            int i00 = (y0 * dw + x0) * 3;
-            int i10 = i00 + 3;
-            int i01 = ((y0 + 1) * dw + x0) * 3;
-            int i11 = i01 + 3;
-            float w00 = (1.0f - fx) * (1.0f - fy);
-            float w10 = fx * (1.0f - fy);
-            float w01 = (1.0f - fx) * fy;
-            float w11 = fx * fy;
-
-            float r = warpedRGB[i00] * w00 + warpedRGB[i10] * w10 + warpedRGB[i01] * w01 + warpedRGB[i11] * w11;
-            float g = warpedRGB[i00 + 1] * w00 + warpedRGB[i10 + 1] * w10 + warpedRGB[i01 + 1] * w01 + warpedRGB[i11 + 1] * w11;
-            float b = warpedRGB[i00 + 2] * w00 + warpedRGB[i10 + 2] * w10 + warpedRGB[i01 + 2] * w01 + warpedRGB[i11 + 2] * w11;
-            rotRGB[dstIdx] = r;
-            rotRGB[dstIdx + 1] = g;
-            rotRGB[dstIdx + 2] = b;
-            gray[y * dw + x] = 0.299f * r + 0.587f * g + 0.114f * b;
-        }
-    }
-    warpedRGB = std::move(rotRGB);
+    // Only apply rotation if it improves projection sharpness meaningfully (prevents false rotation on photos)
+    if (std::fabs(bestAngleDeg) < 0.25f || bestScore < zeroScore * 1.03) return 0.0f;
+    return bestAngleDeg;
 }
 
-// Flatbed Text-Line Baseline Straightener v2:
-// Tracks vertical baseline drift & curvature across 12x12 bands via normalized cross-correlation,
-// centers around median baseline (flattening both waves and subtle local tilt), and resamples smoothly.
-void straightenTextWaves(std::vector<float>& warpedRGB, std::vector<float>& gray, int dw, int dh) {
-    if (dw < 200 || dh < 200) return;
+// Gentle Wave-Only Text Straightener:
+// Only engages when real curved paper waves (> 2.5px amplitude) exist, using bicubic vertical
+// shifting so crisp straight documents suffer ZERO unnecessary resampling blur.
+void straightenCurvedBookWaves(
+    std::vector<float>& warpedRGB,
+    std::vector<float>& gray,
+    int dw,
+    int dh
+) {
+    if (dw < 240 || dh < 240) return;
 
-    std::vector<double> inkIntegral;
-    buildIntegral(gray, dw, dh, inkIntegral);
-    int localRad = std::max(8, std::min(dw, dh) / 48);
+    const int cols = 8;
+    const int ds = 2;
+    int sw = dw / ds;
+    int sh = dh / ds;
+    if (sw < cols * 8 || sh < 48) return;
 
-    std::vector<float> ink(dw * dh, 0.0f);
-    for (int y = 0; y < dh; ++y) {
-        for (int x = 0; x < dw; ++x) {
-            int idx = y * dw + x;
-            float mean = static_cast<float>(queryIntegralMean(inkIntegral, dw, dh, x, y, localRad));
-            float diff = mean - gray[idx] - 9.0f;
-            ink[idx] = (diff > 0.0f) ? std::min(85.0f, diff) : 0.0f;
+    std::vector<float> subGray(sw * sh);
+    for (int y = 0; y < sh; ++y) {
+        for (int x = 0; x < sw; ++x) {
+            subGray[y * sw + x] = gray[(y * ds) * dw + (x * ds)];
         }
     }
 
-    const int COLS = 12;
-    const int ROWS = 12;
-    const int maxShift = std::max(6, std::min(28, dh / 58));
-    const int xMargin = static_cast<int>(dw * 0.04f);
-    const int yMargin = static_cast<int>(dh * 0.03f);
-    const int usableW = std::max(10, dw - 2 * xMargin);
-    const int usableH = std::max(10, dh - 2 * yMargin);
-    const int colW = usableW / COLS;
-    const int rowH = usableH / ROWS;
-    if (colW < 10 || rowH < 24) return;
+    std::vector<double> subInt;
+    buildIntegral(subGray, sw, sh, subInt);
+    int rad = std::max(4, std::min(sw, sh) / 36);
 
-    std::vector<std::vector<float>> dyGrid(ROWS, std::vector<float>(COLS, 0.0f));
-
-    for (int r = 0; r < ROWS; ++r) {
-        int yStart = yMargin + r * rowH;
-        int yEnd = std::min(dh - 1, yStart + rowH);
-        int hLen = yEnd - yStart;
-        if (hLen <= maxShift * 2 + 6) continue;
-
-        std::vector<std::vector<float>> profiles(COLS, std::vector<float>(hLen, 0.0f));
-        std::vector<float> colEnergy(COLS, 0.0f);
-
-        for (int c = 0; c < COLS; ++c) {
-            int x0 = xMargin + c * colW;
-            int x1 = std::min(dw, x0 + colW);
-            for (int dy = 0; dy < hLen; ++dy) {
-                float sum = 0.0f;
-                const float* rowPtr = &ink[(yStart + dy) * dw];
-                for (int x = x0; x < x1; ++x) sum += rowPtr[x];
-                profiles[c][dy] = sum / std::max(1, x1 - x0);
+    int colW = sw / cols;
+    std::vector<std::vector<float>> profiles(cols, std::vector<float>(sh, 0.0f));
+    for (int c = 0; c < cols; ++c) {
+        int x0 = c * colW + colW / 8;
+        int x1 = std::min(sw - 1, (c + 1) * colW - colW / 8);
+        for (int y = 0; y < sh; ++y) {
+            float inkSum = 0.0f;
+            for (int x = x0; x <= x1; ++x) {
+                float mean = static_cast<float>(queryIntegralMean(subInt, sw, sh, x, y, rad));
+                float diff = mean - subGray[y * sw + x];
+                if (diff > 14.0f) inkSum += std::min(diff, 70.0f);
             }
-            std::vector<float> sm(hLen, 0.0f);
-            float mean = 0.0f;
-            for (int dy = 0; dy < hLen; ++dy) {
-                float pPrev = profiles[c][std::max(0, dy - 1)];
-                float pCurr = profiles[c][dy];
-                float pNext = profiles[c][std::min(hLen - 1, dy + 1)];
-                sm[dy] = 0.25f * pPrev + 0.5f * pCurr + 0.25f * pNext;
-                mean += sm[dy];
-            }
-            mean /= hLen;
-            float energy = 0.0f;
-            for (int dy = 0; dy < hLen; ++dy) {
-                sm[dy] -= mean;
-                energy += sm[dy] * sm[dy];
-            }
-            profiles[c] = std::move(sm);
-            colEnergy[c] = energy;
+            profiles[c][y] = inkSum / std::max(1, x1 - x0 + 1);
         }
-
-        std::vector<float> cumShift(COLS, 0.0f);
-        for (int c = 0; c < COLS - 1; ++c) {
-            if (colEnergy[c] < 6.0f || colEnergy[c + 1] < 6.0f) {
-                cumShift[c + 1] = cumShift[c];
-                continue;
-            }
-            int bestShift = 0;
-            float bestCorr = -1.0f;
-            int minD = -std::min(maxShift / 2 + 2, 9);
-            int maxD = -minD;
-            for (int s = minD; s <= maxD; ++s) {
-                float dot = 0.0f, normA = 0.0f, normB = 0.0f;
-                for (int dy = maxShift; dy < hLen - maxShift; ++dy) {
-                    float a = profiles[c][dy];
-                    float b = profiles[c + 1][dy + s];
-                    dot += a * b;
-                    normA += a * a;
-                    normB += b * b;
-                }
-                float denom = std::sqrt(normA * normB);
-                float corr = (denom > 1e-4f) ? (dot / denom) : 0.0f;
-                if (corr > bestCorr) {
-                    bestCorr = corr;
-                    bestShift = s;
-                }
-            }
-            if (bestCorr > 0.34f) {
-                cumShift[c + 1] = cumShift[c] + static_cast<float>(bestShift);
-            } else {
-                cumShift[c + 1] = cumShift[c];
-            }
+        std::vector<float> sm(sh, 0.0f);
+        for (int y = 1; y < sh - 1; ++y) {
+            sm[y] = 0.25f * profiles[c][y - 1] + 0.5f * profiles[c][y] + 0.25f * profiles[c][y + 1];
         }
-
-        // Center each row band around its median vertical offset so both curved waves and
-        // local line tilt flatten toward a ruler-straight horizontal baseline.
-        std::vector<float> sorted = cumShift;
-        std::sort(sorted.begin(), sorted.end());
-        float medianShift = sorted[COLS / 2];
-
-        for (int c = 0; c < COLS; ++c) {
-            float delta = cumShift[c] - medianShift;
-            dyGrid[r][c] = clampf(delta, -static_cast<float>(maxShift), static_cast<float>(maxShift));
-        }
+        profiles[c] = std::move(sm);
     }
 
-    // Gentle 2D smoothing preserves real line flattening while preventing abrupt shear on stamps
-    std::vector<std::vector<float>> smoothGrid = dyGrid;
-    for (int pass = 0; pass < 2; ++pass) {
-        std::vector<std::vector<float>> next = smoothGrid;
-        for (int r = 0; r < ROWS; ++r) {
-            for (int c = 0; c < COLS; ++c) {
-                float acc = 0.0f;
-                float wsum = 0.0f;
-                for (int dr = -1; dr <= 1; ++dr) {
-                    for (int dc = -1; dc <= 1; ++dc) {
-                        int rr = std::max(0, std::min(ROWS - 1, r + dr));
-                        int cc = std::max(0, std::min(COLS - 1, c + dc));
-                        float wt = (dr == 0 && dc == 0) ? 5.0f : ((dr == 0 || dc == 0) ? 2.0f : 1.0f);
-                        acc += smoothGrid[rr][cc] * wt;
-                        wsum += wt;
+    const int bands = 5;
+    int bandH = sh / bands;
+    int maxLag = std::max(5, std::min(16, sh / 26));
+    std::vector<float> shiftGrid(bands * cols, 0.0f);
+    float maxDetectedAmp = 0.0f;
+
+    for (int b = 0; b < bands; ++b) {
+        int yStart = std::max(maxLag + 2, b * bandH);
+        int yEnd = std::min(sh - maxLag - 2, (b + 1) * bandH);
+        if (yEnd - yStart < 14) continue;
+
+        std::vector<float> rawShift(cols, 0.0f);
+        int midCol = cols / 2;
+        for (int dir = -1; dir <= 1; dir += 2) {
+            int c = midCol;
+            while (true) {
+                int next = c + dir;
+                if (next < 0 || next >= cols) break;
+
+                double refE = 0.0, nxtE = 0.0;
+                for (int y = yStart; y < yEnd; ++y) {
+                    refE += profiles[c][y] * profiles[c][y];
+                    nxtE += profiles[next][y] * profiles[next][y];
+                }
+
+                float bestDelta = 0.0f;
+                if (refE > 120.0 && nxtE > 120.0) {
+                    double bestCorr = -1.0;
+                    for (int lag = -maxLag; lag <= maxLag; ++lag) {
+                        double dot = 0.0;
+                        for (int y = yStart; y < yEnd; ++y) {
+                            dot += profiles[c][y] * profiles[next][y + lag];
+                        }
+                        if (dot > bestCorr) {
+                            bestCorr = dot;
+                            bestDelta = static_cast<float>(lag);
+                        }
                     }
                 }
-                next[r][c] = acc / wsum;
+                rawShift[next] = clampf(rawShift[c] + bestDelta * 0.75f, -maxLag * 1.4f, maxLag * 1.4f);
+                c = next;
+            }
+        }
+
+        std::vector<float> sorted = rawShift;
+        std::sort(sorted.begin(), sorted.end());
+        float med = sorted[cols / 2];
+        for (int c = 0; c < cols; ++c) {
+            float v = (rawShift[c] - med) * ds;
+            shiftGrid[b * cols + c] = v;
+            maxDetectedAmp = std::max(maxDetectedAmp, std::fabs(v));
+        }
+    }
+
+    // Skip resampling altogether when lines are already flat (preserves 100% original bicubic crispness!)
+    if (maxDetectedAmp < 3.0f) return;
+
+    std::vector<float> smoothGrid = shiftGrid;
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<float> next = smoothGrid;
+        for (int b = 0; b < bands; ++b) {
+            for (int c = 0; c < cols; ++c) {
+                float sum = smoothGrid[b * cols + c] * 2.0f;
+                float wSum = 2.0f;
+                if (b > 0) { sum += smoothGrid[(b - 1) * cols + c]; wSum += 1.0f; }
+                if (b + 1 < bands) { sum += smoothGrid[(b + 1) * cols + c]; wSum += 1.0f; }
+                if (c > 0) { sum += smoothGrid[b * cols + (c - 1)]; wSum += 1.0f; }
+                if (c + 1 < cols) { sum += smoothGrid[b * cols + (c + 1)]; wSum += 1.0f; }
+                next[b * cols + c] = sum / wSum;
             }
         }
         smoothGrid = std::move(next);
     }
 
-    // Resample warpedRGB vertically to flatten baselines
     std::vector<float> flatRGB(dw * dh * 3, 255.0f);
     for (int y = 0; y < dh; ++y) {
-        float rf = clampf((static_cast<float>(y - yMargin) / std::max(1, usableH)) * (ROWS - 1), 0.0f, static_cast<float>(ROWS - 1));
-        int r0 = std::min(ROWS - 2, static_cast<int>(rf));
-        float rT = rf - r0;
-
+        float bf = (static_cast<float>(y) / std::max(1, dh - 1)) * (bands - 1);
+        int b0 = std::min(bands - 2, std::max(0, static_cast<int>(bf)));
+        float bt = bf - b0;
         for (int x = 0; x < dw; ++x) {
-            float cf = clampf((static_cast<float>(x - xMargin) / std::max(1, usableW)) * (COLS - 1), 0.0f, static_cast<float>(COLS - 1));
-            int c0 = std::min(COLS - 2, static_cast<int>(cf));
-            float cT = cf - c0;
+            float cf = (static_cast<float>(x) / std::max(1, dw - 1)) * (cols - 1);
+            int c0 = std::min(cols - 2, std::max(0, static_cast<int>(cf)));
+            float ct = cf - c0;
 
-            float dy00 = smoothGrid[r0][c0];
-            float dy10 = smoothGrid[r0][c0 + 1];
-            float dy01 = smoothGrid[r0 + 1][c0];
-            float dy11 = smoothGrid[r0 + 1][c0 + 1];
+            float s00 = smoothGrid[b0 * cols + c0];
+            float s10 = smoothGrid[b0 * cols + (c0 + 1)];
+            float s01 = smoothGrid[(b0 + 1) * cols + c0];
+            float s11 = smoothGrid[(b0 + 1) * cols + (c0 + 1)];
+            float shiftY = (s00 + (s10 - s00) * ct) * (1.0f - bt) +
+                           (s01 + (s11 - s01) * ct) * bt;
 
-            float dyTop = dy00 + (dy10 - dy00) * cT;
-            float dyBot = dy01 + (dy11 - dy01) * cT;
-            float dy = dyTop + (dyBot - dyTop) * rT;
+            float sy = clampf(y + shiftY, 0.0f, static_cast<float>(dh - 1));
+            int iy = static_cast<int>(std::floor(sy));
+            float fy = sy - iy;
 
-            float srcY = clampf(static_cast<float>(y) + dy, 0.0f, static_cast<float>(dh - 1));
-            int yA = std::min(dh - 2, static_cast<int>(srcY));
-            float fY = srcY - yA;
-
-            int idxA = (yA * dw + x) * 3;
-            int idxB = ((yA + 1) * dw + x) * 3;
+            // 1D vertical Catmull-Rom keeps horizontal sharpness 100% untouched
+            float r = 0.0f, g = 0.0f, bVal = 0.0f;
+            for (int k = 0; k < 4; ++k) {
+                int py = std::max(0, std::min(dh - 1, iy + k - 1));
+                float wk = cubicWeight(fy - (k - 1));
+                int srcIdx = (py * dw + x) * 3;
+                r += warpedRGB[srcIdx] * wk;
+                g += warpedRGB[srcIdx + 1] * wk;
+                bVal += warpedRGB[srcIdx + 2] * wk;
+            }
+            r = clampf(r, 0.0f, 255.0f);
+            g = clampf(g, 0.0f, 255.0f);
+            bVal = clampf(bVal, 0.0f, 255.0f);
             int dstIdx = (y * dw + x) * 3;
-
-            float rVal = warpedRGB[idxA] * (1.0f - fY) + warpedRGB[idxB] * fY;
-            float gVal = warpedRGB[idxA + 1] * (1.0f - fY) + warpedRGB[idxB + 1] * fY;
-            float bVal = warpedRGB[idxA + 2] * (1.0f - fY) + warpedRGB[idxB + 2] * fY;
-
-            flatRGB[dstIdx] = rVal;
-            flatRGB[dstIdx + 1] = gVal;
+            flatRGB[dstIdx] = r;
+            flatRGB[dstIdx + 1] = g;
             flatRGB[dstIdx + 2] = bVal;
-            gray[y * dw + x] = 0.299f * rVal + 0.587f * gVal + 0.114f * bVal;
+            gray[y * dw + x] = 0.299f * r + 0.587f * g + 0.114f * bVal;
         }
     }
     warpedRGB = std::move(flatRGB);
 }
 
+// Smart Flatbed Rim Cleaner:
+// Flood-removes dark desk/shadow strips touching the outer 4.5% frame border while stopping
+// immediately at crisp high-gradient printed ink strokes or clean white paper!
+void cleanOuterBorderShadows(
+    std::vector<float>& filteredRGB,
+    const std::vector<float>& origGray,
+    int dw,
+    int dh
+) {
+    int marginX = std::max(10, static_cast<int>(dw * 0.048f));
+    int marginY = std::max(10, static_cast<int>(dh * 0.048f));
+
+    // Step 1: Remove thin outer 3px black crop fringe unconditionally
+    int hardRim = std::max(3, std::min(dw, dh) / 360);
+    for (int y = 0; y < dh; ++y) {
+        for (int x = 0; x < dw; ++x) {
+            if (x < hardRim || x >= dw - hardRim || y < hardRim || y >= dh - hardRim) {
+                int idx = (y * dw + x) * 3;
+                filteredRGB[idx] = 255.0f;
+                filteredRGB[idx + 1] = 255.0f;
+                filteredRGB[idx + 2] = 255.0f;
+            }
+        }
+    }
+
+    // Step 2: Flood-fill connected non-white border smudges inward up to 4.8% margin
+    // Stops immediately on white paper (luma > 236) OR sharp high-chroma / ink transitions
+    std::vector<uint8_t> visited(dw * dh, 0);
+    std::queue<int> q;
+
+    auto isBorderSmudge = [&](int x, int y) -> bool {
+        if (x >= marginX && x < dw - marginX && y >= marginY && y < dh - marginY) return false;
+        int idx = (y * dw + x) * 3;
+        float r = filteredRGB[idx], g = filteredRGB[idx + 1], b = filteredRGB[idx + 2];
+        float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+        // Already clean white paper -> stop flood here
+        if (lum >= 238.0f) return false;
+        // Preserve vivid pen/stamp ink even if very close to border
+        float chroma = std::max(r, std::max(g, b)) - std::min(r, std::min(g, b));
+        if (chroma > 28.0f) return false;
+        // Check local source sharpness: sharp printed letters have high 3x3 gradient (> 42),
+        // whereas gray desk/shadow bars are smooth low-gradient patches
+        if (x > 1 && x < dw - 2 && y > 1 && y < dh - 2) {
+            float gx = std::fabs(origGray[y * dw + (x + 1)] - origGray[y * dw + (x - 1)]);
+            float gy = std::fabs(origGray[(y + 1) * dw + x] - origGray[(y - 1) * dw + x]);
+            if (gx + gy > 46.0f && lum < 90.0f) return false;
+        }
+        return true;
+    };
+
+    // Seed flood-fill from just inside hardRim on all 4 sides
+    auto trySeed = [&](int x, int y) {
+        if (x < 0 || x >= dw || y < 0 || y >= dh) return;
+        int p = y * dw + x;
+        if (!visited[p] && isBorderSmudge(x, y)) {
+            visited[p] = 1;
+            q.push(p);
+        }
+    };
+
+    for (int x = hardRim; x < dw - hardRim; ++x) {
+        trySeed(x, hardRim);
+        trySeed(x, dh - 1 - hardRim);
+    }
+    for (int y = hardRim; y < dh - hardRim; ++y) {
+        trySeed(hardRim, y);
+        trySeed(dw - 1 - hardRim, y);
+    }
+
+    const int dx4[4] = {1, -1, 0, 0};
+    const int dy4[4] = {0, 0, 1, -1};
+    while (!q.empty()) {
+        int cur = q.front();
+        q.pop();
+        int cx = cur % dw;
+        int cy = cur / dw;
+        int cIdx = cur * 3;
+        filteredRGB[cIdx] = 255.0f;
+        filteredRGB[cIdx + 1] = 255.0f;
+        filteredRGB[cIdx + 2] = 255.0f;
+
+        for (int k = 0; k < 4; ++k) {
+            int nx = cx + dx4[k];
+            int ny = cy + dy4[k];
+            if (nx < 0 || nx >= dw || ny < 0 || ny >= dh) continue;
+            int np = ny * dw + nx;
+            if (!visited[np] && isBorderSmudge(nx, ny)) {
+                visited[np] = 1;
+                q.push(np);
+            }
+        }
+    }
+}
+
+std::vector<Pt> unpackPoints(JNIEnv* env, jfloatArray arr) {
+    jsize len = env->GetArrayLength(arr);
+    std::vector<Pt> pts;
+    pts.reserve(len / 2);
+    jfloat* data = env->GetFloatArrayElements(arr, nullptr);
+    for (int i = 0; i + 1 < len; i += 2) {
+        pts.push_back({data[i], data[i + 1]});
+    }
+    env->ReleaseFloatArrayElements(arr, data, JNI_ABORT);
+    return pts;
+}
+
 } // namespace
 
-// Upgraded Document Edge Detector:
-// Uses largest central connected paper component + 4-side robust line fitting + line intersections
-// so background floor highlights or uneven shadows do not pull document corners off the paper.
+// Multi-Channel Oriented 4-Border Document Edge Detector v3:
+// Works accurately even on bright/cream desks where grayscale luminance matches paper!
+// Combines RGB color-distance paper likelihood + multi-channel Sobel gradient + 4-side
+// directional Hough line scoring + strict convex quadrilateral geometry verification.
 extern "C" JNIEXPORT jfloatArray JNICALL
 Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
     JNIEnv* env,
     jobject /* thiz */,
     jobject bitmap
 ) {
-    // Returns 16 floats: TL, TR, BR, BL, TopMid, RightMid, BottomMid, LeftMid
+    // Clean fallback inset rectangle if no clear document border exists
     jfloat outArr[16] = {
-        0.08f, 0.08f, 0.92f, 0.08f, 0.92f, 0.92f, 0.08f, 0.92f,
-        0.50f, 0.08f, 0.92f, 0.50f, 0.50f, 0.92f, 0.08f, 0.50f
+        0.05f, 0.05f, 0.95f, 0.05f, 0.95f, 0.95f, 0.05f, 0.95f,
+        0.50f, 0.05f, 0.95f, 0.50f, 0.50f, 0.95f, 0.05f, 0.50f
     };
 
     AndroidBitmapInfo info;
@@ -670,273 +814,297 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
         return res;
     }
 
-    int sw = static_cast<int>(info.width);
-    int sh = static_cast<int>(info.height);
-    int strideBytes = static_cast<int>(info.stride);
-    const uint8_t* src = static_cast<const uint8_t*>(pixels);
+    const int sw = static_cast<int>(info.width);
+    const int sh = static_cast<int>(info.height);
+    const int stride = static_cast<int>(info.stride);
+    const uint8_t* srcBytes = static_cast<const uint8_t*>(pixels);
 
-    int maxSide = 260;
-    float scale = std::min(1.0f, static_cast<float>(maxSide) / std::max(sw, sh));
-    int w = std::max(40, static_cast<int>(sw * scale));
-    int h = std::max(40, static_cast<int>(sh * scale));
+    // Downscale cleanly to ~280px max side preserving full RGB channels
+    const float scale = std::min(1.0f, 280.0f / std::max(sw, sh));
+    const int w = std::max(64, static_cast<int>(sw * scale));
+    const int h = std::max(64, static_cast<int>(sh * scale));
 
-    std::vector<float> gray(w * h, 0.0f);
-    std::vector<float> rCh(w * h, 0.0f), gCh(w * h, 0.0f), bCh(w * h, 0.0f);
+    std::vector<float> rawR(w * h), rawG(w * h), rawB(w * h);
     for (int y = 0; y < h; ++y) {
-        int sy = std::min(sh - 1, (y * sh) / h);
-        const uint8_t* row = src + sy * strideBytes;
+        int sy = std::min(sh - 1, static_cast<int>((y + 0.5f) * sh / h));
+        const uint8_t* row = srcBytes + sy * stride;
         for (int x = 0; x < w; ++x) {
-            int sx = std::min(sw - 1, (x * sw) / w);
-            int p = sx * 4;
+            int sx = std::min(sw - 1, static_cast<int>((x + 0.5f) * sw / w));
+            const uint8_t* p = row + sx * 4;
             int idx = y * w + x;
-            rCh[idx] = row[p];
-            gCh[idx] = row[p + 1];
-            bCh[idx] = row[p + 2];
-            gray[idx] = 0.299f * row[p] + 0.587f * row[p + 1] + 0.114f * row[p + 2];
+            rawR[idx] = p[0];
+            rawG[idx] = p[1];
+            rawB[idx] = p[2];
         }
     }
     AndroidBitmap_unlockPixels(env, bitmap);
 
-    // 3x3 Gaussian blur to suppress surface grain before segmentation
-    std::vector<float> smoothGray = gray;
-    for (int y = 1; y < h - 1; ++y) {
-        for (int x = 1; x < w - 1; ++x) {
+    // 3x3 Gaussian blur on RGB to suppress printed text strokes while preserving long paper edges
+    auto blurChannel = [&](const std::vector<float>& src) {
+        std::vector<float> dst(w * h);
+        for (int y = 0; y < h; ++y) {
+            int ym = std::max(0, y - 1);
+            int yp = std::min(h - 1, y + 1);
+            for (int x = 0; x < w; ++x) {
+                int xm = std::max(0, x - 1);
+                int xp = std::min(w - 1, x + 1);
+                dst[y * w + x] = (
+                    src[ym * w + xm] + 2.0f * src[ym * w + x] + src[ym * w + xp] +
+                    2.0f * src[y * w + xm] + 4.0f * src[y * w + x] + 2.0f * src[y * w + xp] +
+                    src[yp * w + xm] + 2.0f * src[yp * w + x] + src[yp * w + xp]
+                ) * (1.0f / 16.0f);
+            }
+        }
+        return dst;
+    };
+
+    std::vector<float> rCh = blurChannel(rawR);
+    std::vector<float> gCh = blurChannel(rawG);
+    std::vector<float> bCh = blurChannel(rawB);
+
+    // Estimate true paper RGB prototype from the brighter 50% pixels in the central [24%..76%] region
+    struct RGBSample { float luma, r, g, b; };
+    std::vector<RGBSample> centerSamples;
+    int cx0 = static_cast<int>(w * 0.24f), cx1 = static_cast<int>(w * 0.76f);
+    int cy0 = static_cast<int>(h * 0.24f), cy1 = static_cast<int>(h * 0.76f);
+    centerSamples.reserve((cx1 - cx0) * (cy1 - cy0) / 4);
+    for (int y = cy0; y < cy1; y += 2) {
+        for (int x = cx0; x < cx1; x += 2) {
             int i = y * w + x;
-            smoothGray[i] = (
-                gray[i - w - 1] + 2.0f * gray[i - w] + gray[i - w + 1] +
-                2.0f * gray[i - 1] + 4.0f * gray[i] + 2.0f * gray[i + 1] +
-                gray[i + w - 1] + 2.0f * gray[i + w] + gray[i + w + 1]
-            ) * (1.0f / 16.0f);
+            float l = 0.299f * rCh[i] + 0.587f * gCh[i] + 0.114f * bCh[i];
+            centerSamples.push_back({l, rCh[i], gCh[i], bCh[i]});
         }
     }
+    std::sort(centerSamples.begin(), centerSamples.end(), [](const RGBSample& a, const RGBSample& b) {
+        return a.luma < b.luma;
+    });
 
-    // Estimate background color from outer frame and paper color from central 40% region
-    double bR = 0.0, bG = 0.0, bB = 0.0, bL = 0.0;
-    int bCnt = 0;
-    for (int x = 0; x < w; ++x) {
-        int i1 = x;
-        int i2 = (h - 1) * w + x;
-        bR += rCh[i1] + rCh[i2]; bG += gCh[i1] + gCh[i2]; bB += bCh[i1] + bCh[i2];
-        bL += smoothGray[i1] + smoothGray[i2];
-        bCnt += 2;
+    // Use 60th..88th percentile brightness so neither dark ink nor bright specular glares skew paper color
+    float paperR = 200.0f, paperG = 200.0f, paperB = 200.0f;
+    if (!centerSamples.empty()) {
+        int i0 = static_cast<int>(centerSamples.size() * 0.60f);
+        int i1 = std::max(i0 + 1, static_cast<int>(centerSamples.size() * 0.88f));
+        double sr = 0.0, sg = 0.0, sb = 0.0;
+        for (int i = i0; i < i1; ++i) {
+            sr += centerSamples[i].r;
+            sg += centerSamples[i].g;
+            sb += centerSamples[i].b;
+        }
+        int cnt = i1 - i0;
+        paperR = static_cast<float>(sr / cnt);
+        paperG = static_cast<float>(sg / cnt);
+        paperB = static_cast<float>(sb / cnt);
     }
+
+    // Build RGB paper-similarity map + multi-channel directional Sobel gradients
+    std::vector<float> paperProb(w * h, 0.0f);
+    std::vector<float> edgeX(w * h, 0.0f);
+    std::vector<float> edgeY(w * h, 0.0f);
+
+    // Estimate spread from paper color vs outer desk rim
+    double borderDistSum = 0.0;
+    int borderCnt = 0;
     for (int y = 0; y < h; ++y) {
-        int i1 = y * w;
-        int i2 = y * w + (w - 1);
-        bR += rCh[i1] + rCh[i2]; bG += gCh[i1] + gCh[i2]; bB += bCh[i1] + bCh[i2];
-        bL += smoothGray[i1] + smoothGray[i2];
-        bCnt += 2;
-    }
-    float bgR = static_cast<float>(bR / std::max(1, bCnt));
-    float bgG = static_cast<float>(bG / std::max(1, bCnt));
-    float bgB = static_cast<float>(bB / std::max(1, bCnt));
-    float bgL = static_cast<float>(bL / std::max(1, bCnt));
-
-    // Use 75th percentile brightness in center as paper estimate (robust against dark text)
-    std::vector<float> centerVals;
-    double cR = 0.0, cG = 0.0, cB = 0.0;
-    int cCnt = 0;
-    for (int y = static_cast<int>(h * 0.28f); y < static_cast<int>(h * 0.72f); ++y) {
-        for (int x = static_cast<int>(w * 0.28f); x < static_cast<int>(w * 0.72f); ++x) {
-            int idx = y * w + x;
-            centerVals.push_back(smoothGray[idx]);
-            cR += rCh[idx]; cG += gCh[idx]; cB += bCh[idx];
-            cCnt++;
-        }
-    }
-    std::sort(centerVals.begin(), centerVals.end());
-    float paperL = centerVals.empty() ? 200.0f : centerVals[static_cast<size_t>(centerVals.size() * 0.75f)];
-    float pR = static_cast<float>(cR / std::max(1, cCnt));
-    float pG = static_cast<float>(cG / std::max(1, cCnt));
-    float pB = static_cast<float>(cB / std::max(1, cCnt));
-
-    float colorSep = std::hypot(pR - bgR, std::hypot(pG - bgG, pB - bgB));
-    float lumThresh = bgL + (paperL - bgL) * 0.48f;
-
-    // Build paper foreground mask using luminance + RGB similarity to center paper
-    std::vector<uint8_t> mask(w * h, 0);
-    for (int y = 2; y < h - 2; ++y) {
-        for (int x = 2; x < w - 2; ++x) {
-            int i = y * w + x;
-            if (paperL > bgL + 14.0f) {
-                if (smoothGray[i] > lumThresh) mask[i] = 1;
-            } else if (colorSep > 22.0f) {
-                float dPaper = std::hypot(rCh[i] - pR, std::hypot(gCh[i] - pG, bCh[i] - pB));
-                float dBg = std::hypot(rCh[i] - bgR, std::hypot(gCh[i] - bgG, bCh[i] - bgB));
-                if (dPaper < dBg * 0.92f) mask[i] = 1;
+        for (int x = 0; x < w; ++x) {
+            if (x < 3 || x >= w - 3 || y < 3 || y >= h - 3) {
+                int i = y * w + x;
+                // Weight chrominance differences (R-B, G-B) higher so beige desk separates cleanly from white paper
+                float dr = rCh[i] - paperR;
+                float dg = gCh[i] - paperG;
+                float db = bCh[i] - paperB;
+                float dChroma = std::fabs((rCh[i] - bCh[i]) - (paperR - paperB)) * 1.8f +
+                                std::fabs((gCh[i] - bCh[i]) - (paperG - paperB)) * 1.4f;
+                borderDistSum += std::sqrt(dr * dr + dg * dg + db * db) + dChroma;
+                borderCnt++;
             }
         }
     }
+    float adaptiveSigma = std::max(18.0f, std::min(65.0f, static_cast<float>(borderDistSum / std::max(1, borderCnt)) * 0.65f));
 
-    // Morphological close (3x3 dilate then erode) to bridge dark text lines inside the paper mask
-    std::vector<uint8_t> closed(w * h, 0);
+    for (int i = 0; i < w * h; ++i) {
+        float dr = rCh[i] - paperR;
+        float dg = gCh[i] - paperG;
+        float db = bCh[i] - paperB;
+        float dChroma = std::fabs((rCh[i] - bCh[i]) - (paperR - paperB)) * 1.8f +
+                        std::fabs((gCh[i] - bCh[i]) - (paperG - paperB)) * 1.4f;
+        float dist = std::sqrt(dr * dr + dg * dg + db * db) + dChroma;
+        // High probability near paper color (note: dark printed text inside paper still gets low dist via smoothing,
+        // and we clamp negative desk excursions smoothly)
+        paperProb[i] = std::exp(-(dist * dist) / (2.0f * adaptiveSigma * adaptiveSigma));
+    }
+
     for (int y = 1; y < h - 1; ++y) {
         for (int x = 1; x < w - 1; ++x) {
-            int cnt = 0;
-            for (int dy = -1; dy <= 1; ++dy) {
-                for (int dx = -1; dx <= 1; ++dx) {
-                    cnt += mask[(y + dy) * w + (x + dx)];
-                }
-            }
-            if (cnt >= 4) closed[y * w + x] = 1;
+            auto sobelXY = [&](const std::vector<float>& ch, float& gx, float& gy) {
+                gx = -ch[(y - 1) * w + (x - 1)] + ch[(y - 1) * w + (x + 1)]
+                     - 2.0f * ch[y * w + (x - 1)] + 2.0f * ch[y * w + (x + 1)]
+                     - ch[(y + 1) * w + (x - 1)] + ch[(y + 1) * w + (x + 1)];
+                gy = -ch[(y - 1) * w + (x - 1)] - 2.0f * ch[(y - 1) * w + x] - ch[(y - 1) * w + (x + 1)]
+                     + ch[(y + 1) * w + (x - 1)] + 2.0f * ch[(y + 1) * w + x] + ch[(y + 1) * w + (x + 1)];
+            };
+            float rx, ry, gx, gy, bx, by;
+            sobelXY(rCh, rx, ry);
+            sobelXY(gCh, gx, gy);
+            sobelXY(bCh, bx, by);
+            edgeX[y * w + x] = std::max(std::fabs(rx), std::max(std::fabs(gx), std::fabs(bx))) * 0.25f;
+            edgeY[y * w + x] = std::max(std::fabs(ry), std::max(std::fabs(gy), std::fabs(by))) * 0.25f;
         }
     }
 
-    // Connected component search to isolate the largest central document blob
-    std::vector<int> labels(w * h, 0);
-    int bestLabel = 0;
-    float bestScore = 0.0f;
-    int nextLabel = 1;
-    std::queue<int> q;
+    // Helper: scores a horizontal candidate border y = y0 + slope * (x - cx)
+    // dir = +1 for TOP edge (desk above, paper below), dir = -1 for BOTTOM edge (paper above, desk below)
+    const float cx = w * 0.5f;
+    const float cy = h * 0.5f;
+    const int stepOff = std::max(4, std::min(w, h) / 36);
 
-    for (int y = 2; y < h - 2; ++y) {
-        for (int x = 2; x < w - 2; ++x) {
-            int start = y * w + x;
-            if (closed[start] == 0 || labels[start] != 0) continue;
+    auto scoreHorizontalBorder = [&](float y0, float slope, int dir) -> float {
+        int xStart = static_cast<int>(w * 0.16f);
+        int xEnd = static_cast<int>(w * 0.84f);
+        float sum = 0.0f;
+        int valid = 0;
+        int strongHits = 0;
+        for (int x = xStart; x <= xEnd; x += 2) {
+            int y = static_cast<int>(y0 + slope * (x - cx) + 0.5f);
+            if (y < 2 || y >= h - 2) continue;
 
-            int curLabel = nextLabel++;
-            int count = 0;
-            double sumX = 0.0, sumY = 0.0;
-            labels[start] = curLabel;
-            q.push(start);
+            float g = edgeY[y * w + x];
+            int yIn = std::max(0, std::min(h - 1, y + dir * stepOff));
+            int yOut = std::max(0, std::min(h - 1, y - dir * stepOff));
+            float pIn = paperProb[yIn * w + x];
+            float pOut = paperProb[yOut * w + x];
+            float step = pIn - pOut; // Strongly positive ONLY at true outer paper rim!
 
-            while (!q.empty()) {
-                int idx = q.front();
-                q.pop();
-                int cx = idx % w;
-                int cy = idx / w;
-                count++;
-                sumX += cx;
-                sumY += cy;
+            // Cap individual gradient spikes so a single dark word cannot overpower a long paper rim
+            float gClamped = std::min(g, 28.0f);
+            if (gClamped > 5.0f && step > 0.08f) strongHits++;
+            // Combine paper-transition step with gradient continuity
+            sum += step * 48.0f + gClamped * (step > 0.0f ? 1.35f : 0.25f);
+            valid++;
+        }
+        if (valid < 16) return -1e9f;
+        float coverageBonus = (static_cast<float>(strongHits) / valid) * 24.0f;
+        return (sum / valid) + coverageBonus;
+    };
 
-                const int dirs[4] = {-1, 1, -w, w};
-                for (int d : dirs) {
-                    int ni = idx + d;
-                    if (ni < 0 || ni >= w * h) continue;
-                    int nx = ni % w;
-                    int ny = ni / w;
-                    if (std::abs(nx - cx) + std::abs(ny - cy) != 1) continue;
-                    if (closed[ni] == 1 && labels[ni] == 0) {
-                        labels[ni] = curLabel;
-                        q.push(ni);
-                    }
-                }
-            }
+    // Helper: scores a vertical candidate border x = x0 + slope * (y - cy)
+    // dir = +1 for LEFT edge (desk left, paper right), dir = -1 for RIGHT edge (paper left, desk right)
+    auto scoreVerticalBorder = [&](float x0, float slope, int dir) -> float {
+        int yStart = static_cast<int>(h * 0.16f);
+        int yEnd = static_cast<int>(h * 0.84f);
+        float sum = 0.0f;
+        int valid = 0;
+        int strongHits = 0;
+        for (int y = yStart; y <= yEnd; y += 2) {
+            int x = static_cast<int>(x0 + slope * (y - cy) + 0.5f);
+            if (x < 2 || x >= w - 2) continue;
 
-            if (count > (w * h) / 14) {
-                float mx = static_cast<float>(sumX / count) / w;
-                float my = static_cast<float>(sumY / count) / h;
-                float centerDist = std::hypot(mx - 0.5f, my - 0.5f);
-                // Prefer large blobs centered in the frame over bright floor edges
-                float score = static_cast<float>(count) * (1.25f - centerDist);
-                if (score > bestScore) {
-                    bestScore = score;
-                    bestLabel = curLabel;
+            float g = edgeX[y * w + x];
+            int xIn = std::max(0, std::min(w - 1, x + dir * stepOff));
+            int xOut = std::max(0, std::min(w - 1, x - dir * stepOff));
+            float pIn = paperProb[y * w + xIn];
+            float pOut = paperProb[y * w + xOut];
+            float step = pIn - pOut;
+
+            float gClamped = std::min(g, 28.0f);
+            if (gClamped > 5.0f && step > 0.08f) strongHits++;
+            sum += step * 48.0f + gClamped * (step > 0.0f ? 1.35f : 0.25f);
+            valid++;
+        }
+        if (valid < 16) return -1e9f;
+        float coverageBonus = (static_cast<float>(strongHits) / valid) * 24.0f;
+        return (sum / valid) + coverageBonus;
+    };
+
+    // Coarse-to-fine search for each of the 4 borders independently
+    auto findHorizontal = [&](float minFrac, float maxFrac, int dir, float& outPos, float& outSlope) {
+        float bestScore = -1e9f;
+        outPos = (minFrac + maxFrac) * 0.5f * h;
+        outSlope = 0.0f;
+        float yMin = h * minFrac, yMax = h * maxFrac;
+        for (float y0 = yMin; y0 <= yMax; y0 += 2.0f) {
+            for (float sl = -0.22f; sl <= 0.221f; sl += 0.025f) {
+                float sc = scoreHorizontalBorder(y0, sl, dir);
+                if (sc > bestScore) {
+                    bestScore = sc;
+                    outPos = y0;
+                    outSlope = sl;
                 }
             }
         }
-    }
-
-    if (bestLabel > 0) {
-        // Extract exact boundary pixels of the winning paper blob
-        std::vector<Pt> boundary;
-        boundary.reserve(w * 4 + h * 4);
-        for (int y = 2; y < h - 2; ++y) {
-            for (int x = 2; x < w - 2; ++x) {
-                int idx = y * w + x;
-                if (labels[idx] != bestLabel) continue;
-                if (labels[idx - 1] != bestLabel || labels[idx + 1] != bestLabel ||
-                    labels[idx - w] != bestLabel || labels[idx + w] != bestLabel) {
-                    boundary.push_back({static_cast<float>(x), static_cast<float>(y)});
+        // Fine sub-pixel refinement
+        float baseY = outPos, baseSl = outSlope;
+        for (float y0 = baseY - 2.5f; y0 <= baseY + 2.51f; y0 += 0.5f) {
+            for (float sl = baseSl - 0.03f; sl <= baseSl + 0.031f; sl += 0.006f) {
+                float sc = scoreHorizontalBorder(y0, sl, dir);
+                if (sc > bestScore) {
+                    bestScore = sc;
+                    outPos = y0;
+                    outSlope = sl;
                 }
             }
         }
+    };
 
-        if (boundary.size() >= 24) {
-            // Initial extreme corners on boundary
-            Pt initTL = boundary[0], initTR = boundary[0], initBR = boundary[0], initBL = boundary[0];
-            float minSum = 1e9f, maxSum = -1e9f, minDiff = 1e9f, maxDiff = -1e9f;
-            for (const auto& p : boundary) {
-                float sum = p.x + p.y;
-                float diff = p.y - p.x;
-                if (sum < minSum) { minSum = sum; initTL = p; }
-                if (sum > maxSum) { maxSum = sum; initBR = p; }
-                if (diff < minDiff) { minDiff = diff; initTR = p; }
-                if (diff > maxDiff) { maxDiff = diff; initBL = p; }
-            }
-
-            // Assign boundary points to the 4 sides (ignoring 10% corner zones) for straight-edge fitting
-            std::vector<Pt> topPts, rightPts, bottomPts, leftPts;
-            auto distToSeg = [](const Pt& p, const Pt& a, const Pt& b, float& outT) -> float {
-                float vx = b.x - a.x, vy = b.y - a.y;
-                float lenSq = std::max(1e-4f, vx * vx + vy * vy);
-                float t = clampf(((p.x - a.x) * vx + (p.y - a.y) * vy) / lenSq, 0.0f, 1.0f);
-                outT = t;
-                float px = a.x + t * vx, py = a.y + t * vy;
-                return std::hypot(p.x - px, p.y - py);
-            };
-
-            float bandTol = std::max(8.0f, std::min(w, h) * 0.09f);
-            for (const auto& p : boundary) {
-                float tTop, tRight, tBot, tLeft;
-                float dTop = distToSeg(p, initTL, initTR, tTop);
-                float dRight = distToSeg(p, initTR, initBR, tRight);
-                float dBot = distToSeg(p, initBR, initBL, tBot);
-                float dLeft = distToSeg(p, initBL, initTL, tLeft);
-
-                float bestD = std::min(std::min(dTop, dRight), std::min(dBot, dLeft));
-                if (bestD > bandTol) continue;
-
-                if (bestD == dTop && tTop > 0.12f && tTop < 0.88f) topPts.push_back(p);
-                else if (bestD == dRight && tRight > 0.12f && tRight < 0.88f) rightPts.push_back(p);
-                else if (bestD == dBot && tBot > 0.12f && tBot < 0.88f) bottomPts.push_back(p);
-                else if (bestD == dLeft && tLeft > 0.12f && tLeft < 0.88f) leftPts.push_back(p);
-            }
-
-            Line2D lTop = fitRobustLine(topPts);
-            Line2D lRight = fitRobustLine(rightPts);
-            Line2D lBot = fitRobustLine(bottomPts);
-            Line2D lLeft = fitRobustLine(leftPts);
-
-            Pt cTL = initTL, cTR = initTR, cBR = initBR, cBL = initBL;
-            Pt tmp;
-            if (intersectLines(lTop, lLeft, tmp)) cTL = tmp;
-            if (intersectLines(lTop, lRight, tmp)) cTR = tmp;
-            if (intersectLines(lBot, lRight, tmp)) cBR = tmp;
-            if (intersectLines(lBot, lLeft, tmp)) cBL = tmp;
-
-            Pt corners[4] = {
-                {clampf(cTL.x / w, 0.015f, 0.985f), clampf(cTL.y / h, 0.015f, 0.985f)},
-                {clampf(cTR.x / w, 0.015f, 0.985f), clampf(cTR.y / h, 0.015f, 0.985f)},
-                {clampf(cBR.x / w, 0.015f, 0.985f), clampf(cBR.y / h, 0.015f, 0.985f)},
-                {clampf(cBL.x / w, 0.015f, 0.985f), clampf(cBL.y / h, 0.015f, 0.985f)}
-            };
-
-            float area = 0.5f * std::fabs(
-                corners[0].x * corners[1].y - corners[1].x * corners[0].y +
-                corners[1].x * corners[2].y - corners[2].x * corners[1].y +
-                corners[2].x * corners[3].y - corners[3].x * corners[2].y +
-                corners[3].x * corners[0].y - corners[0].x * corners[3].y
-            );
-
-            // Validate convex ordering and minimum document area before committing corners
-            if (area > 0.09f && corners[0].x < corners[1].x && corners[3].x < corners[2].x &&
-                corners[0].y < corners[3].y && corners[1].y < corners[2].y) {
-                Pt mTop = {0.5f * (corners[0].x + corners[1].x), 0.5f * (corners[0].y + corners[1].y)};
-                Pt mRight = {0.5f * (corners[1].x + corners[2].x), 0.5f * (corners[1].y + corners[2].y)};
-                Pt mBottom = {0.5f * (corners[2].x + corners[3].x), 0.5f * (corners[2].y + corners[3].y)};
-                Pt mLeft = {0.5f * (corners[3].x + corners[0].x), 0.5f * (corners[3].y + corners[0].y)};
-
-                outArr[0] = corners[0].x; outArr[1] = corners[0].y;
-                outArr[2] = corners[1].x; outArr[3] = corners[1].y;
-                outArr[4] = corners[2].x; outArr[5] = corners[2].y;
-                outArr[6] = corners[3].x; outArr[7] = corners[3].y;
-                outArr[8] = mTop.x;       outArr[9] = mTop.y;
-                outArr[10] = mRight.x;    outArr[11] = mRight.y;
-                outArr[12] = mBottom.x;   outArr[13] = mBottom.y;
-                outArr[14] = mLeft.x;     outArr[15] = mLeft.y;
+    auto findVertical = [&](float minFrac, float maxFrac, int dir, float& outPos, float& outSlope) {
+        float bestScore = -1e9f;
+        outPos = (minFrac + maxFrac) * 0.5f * w;
+        outSlope = 0.0f;
+        float xMin = w * minFrac, xMax = w * maxFrac;
+        for (float x0 = xMin; x0 <= xMax; x0 += 2.0f) {
+            for (float sl = -0.22f; sl <= 0.221f; sl += 0.025f) {
+                float sc = scoreVerticalBorder(x0, sl, dir);
+                if (sc > bestScore) {
+                    bestScore = sc;
+                    outPos = x0;
+                    outSlope = sl;
+                }
             }
         }
+        float baseX = outPos, baseSl = outSlope;
+        for (float x0 = baseX - 2.5f; x0 <= baseX + 2.51f; x0 += 0.5f) {
+            for (float sl = baseSl - 0.03f; sl <= baseSl + 0.031f; sl += 0.006f) {
+                float sc = scoreVerticalBorder(x0, sl, dir);
+                if (sc > bestScore) {
+                    bestScore = sc;
+                    outPos = x0;
+                    outSlope = sl;
+                }
+            }
+        }
+    };
+
+    float topY, topSl, botY, botSl, leftX, leftSl, rightX, rightSl;
+    findHorizontal(0.015f, 0.42f, +1, topY, topSl);
+    findHorizontal(0.58f, 0.985f, -1, botY, botSl);
+    findVertical(0.015f, 0.42f, +1, leftX, leftSl);
+    findVertical(0.58f, 0.985f, -1, rightX, rightSl);
+
+    Line2D topL = makeHorizontalLine(topY, topSl, cx);
+    Line2D botL = makeHorizontalLine(botY, botSl, cx);
+    Line2D leftL = makeVerticalLine(leftX, leftSl, cy);
+    Line2D rightL = makeVerticalLine(rightX, rightSl, cy);
+
+    Pt quad[4];
+    bool ok = intersectLines(topL, leftL, quad[0]) &&
+              intersectLines(topL, rightL, quad[1]) &&
+              intersectLines(botL, rightL, quad[2]) &&
+              intersectLines(botL, leftL, quad[3]) &&
+              validateDocumentQuad(quad, w, h);
+
+    if (ok) {
+        for (int i = 0; i < 4; ++i) {
+            outArr[i * 2] = clampf(quad[i].x / static_cast<float>(w), 0.01f, 0.99f);
+            outArr[i * 2 + 1] = clampf(quad[i].y / static_cast<float>(h), 0.01f, 0.99f);
+        }
+        // Clean midpoints placed accurately on each straight side
+        outArr[8] = 0.5f * (outArr[0] + outArr[2]);
+        outArr[9] = 0.5f * (outArr[1] + outArr[3]);
+        outArr[10] = 0.5f * (outArr[2] + outArr[4]);
+        outArr[11] = 0.5f * (outArr[3] + outArr[5]);
+        outArr[12] = 0.5f * (outArr[4] + outArr[6]);
+        outArr[13] = 0.5f * (outArr[5] + outArr[7]);
+        outArr[14] = 0.5f * (outArr[6] + outArr[0]);
+        outArr[15] = 0.5f * (outArr[7] + outArr[1]);
     }
 
     jfloatArray res = env->NewFloatArray(16);
@@ -944,9 +1112,11 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
     return res;
 }
 
-// Magnetic Edge Snapper:
-// Searches a small local patch around a dragged handle (normX, normY) and locks onto the
-// strongest paper boundary gradient within radiusNorm, returning [snappedX, snappedY, confidence].
+// True Paper-Border Magnetic Snap & Manual Alignment Scorer:
+// handleType: 0=TL, 1=TR, 2=BR, 3=BL (corners), 4=Top, 5=Right, 6=Bottom, 7=Left (edges).
+// Averages multi-channel RGB gradients along long boundary segments so single text letters are
+// rejected and ONLY real paper edges/corners lock in!
+// Returns 4 floats: [snappedX, snappedY, edgeConfidence (0..1), directAlignmentScore (0..1)]
 extern "C" JNIEXPORT jfloatArray JNICALL
 Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeSnapPointToEdge(
     JNIEnv* env,
@@ -954,92 +1124,176 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeSnapPointToEdge(
     jobject bitmap,
     jfloat normX,
     jfloat normY,
-    jfloat radiusNorm
+    jfloat radiusNorm,
+    jint handleType
 ) {
-    jfloat outArr[3] = {normX, normY, 0.0f};
+    jfloat outArr[4] = {normX, normY, 0.0f, 0.0f};
 
     AndroidBitmapInfo info;
     void* pixels = nullptr;
     if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
         info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
         AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
-        jfloatArray res = env->NewFloatArray(3);
-        env->SetFloatArrayRegion(res, 0, 3, outArr);
+        jfloatArray res = env->NewFloatArray(4);
+        env->SetFloatArrayRegion(res, 0, 4, outArr);
         return res;
     }
 
-    int sw = static_cast<int>(info.width);
-    int sh = static_cast<int>(info.height);
-    int strideBytes = static_cast<int>(info.stride);
-    const uint8_t* src = static_cast<const uint8_t*>(pixels);
+    const int sw = static_cast<int>(info.width);
+    const int sh = static_cast<int>(info.height);
+    const int stride = static_cast<int>(info.stride);
+    const uint8_t* srcBytes = static_cast<const uint8_t*>(pixels);
 
-    // Search patch in source pixel space using stride-2 subsampling for instant 60fps feedback
-    int cx = clampf(normX * (sw - 1), 4.0f, static_cast<float>(sw - 5));
-    int cy = clampf(normY * (sh - 1), 4.0f, static_cast<float>(sh - 5));
-    int radPx = std::max(8, std::min(64, static_cast<int>(radiusNorm * std::min(sw, sh))));
+    const float scale = std::min(1.0f, 480.0f / std::max(sw, sh));
+    const int w = std::max(80, static_cast<int>(sw * scale));
+    const int h = std::max(80, static_cast<int>(sh * scale));
 
-    int x0 = std::max(2, cx - radPx);
-    int y0 = std::max(2, cy - radPx);
-    int x1 = std::min(sw - 3, cx + radPx);
-    int y1 = std::min(sh - 3, cy + radPx);
+    const int cx = std::max(4, std::min(w - 5, static_cast<int>(normX * w + 0.5f)));
+    const int cy = std::max(4, std::min(h - 5, static_cast<int>(normY * h + 0.5f)));
+    const int searchR = std::max(6, static_cast<int>(radiusNorm * std::min(w, h)));
+    const int barLen = std::max(10, std::min(w, h) / 22);
+    const int pad = barLen + 4;
 
-    auto lumAt = [&](int x, int y) -> float {
-        const uint8_t* p = src + y * strideBytes + x * 4;
-        return 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2];
+    int rx0 = std::max(0, cx - searchR - pad);
+    int ry0 = std::max(0, cy - searchR - pad);
+    int rx1 = std::min(w - 1, cx + searchR + pad);
+    int ry1 = std::min(h - 1, cy + searchR + pad);
+    int rw = rx1 - rx0 + 1;
+    int rh = ry1 - ry0 + 1;
+
+    if (rw < 12 || rh < 12) {
+        AndroidBitmap_unlockPixels(env, bitmap);
+        jfloatArray res = env->NewFloatArray(4);
+        env->SetFloatArrayRegion(res, 0, 4, outArr);
+        return res;
+    }
+
+    std::vector<float> rR(rw * rh), rG(rw * rh), rB(rw * rh);
+    for (int y = 0; y < rh; ++y) {
+        int sy = std::min(sh - 1, static_cast<int>(((ry0 + y) + 0.5f) * sh / h));
+        const uint8_t* row = srcBytes + sy * stride;
+        for (int x = 0; x < rw; ++x) {
+            int sx = std::min(sw - 1, static_cast<int>(((rx0 + x) + 0.5f) * sw / w));
+            const uint8_t* p = row + sx * 4;
+            int i = y * rw + x;
+            rR[i] = p[0];
+            rG[i] = p[1];
+            rB[i] = p[2];
+        }
+    }
+    AndroidBitmap_unlockPixels(env, bitmap);
+
+    // Multi-channel local horizontal & vertical gradient magnitudes
+    auto gradV = [&](int lx, int ly) -> float {
+        if (lx <= 0 || lx >= rw - 1 || ly <= 1 || ly >= rh - 2) return 0.0f;
+        int up = (ly - 1) * rw + lx;
+        int dn = (ly + 1) * rw + lx;
+        float dr = std::fabs(rR[dn] - rR[up]);
+        float dg = std::fabs(rG[dn] - rG[up]);
+        float db = std::fabs(rB[dn] - rB[up]);
+        return std::max(dr, std::max(dg, db));
+    };
+    auto gradH = [&](int lx, int ly) -> float {
+        if (lx <= 1 || lx >= rw - 2 || ly <= 0 || ly >= rh - 1) return 0.0f;
+        int lf = ly * rw + (lx - 1);
+        int rt = ly * rw + (lx + 1);
+        float dr = std::fabs(rR[rt] - rR[lf]);
+        float dg = std::fabs(rG[rt] - rG[lf]);
+        float db = std::fabs(rB[rt] - rB[lf]);
+        return std::max(dr, std::max(dg, db));
     };
 
-    float bestScore = 0.0f;
-    float bestMag = 0.0f;
-    int bestX = cx;
-    int bestY = cy;
-    float invRadSq = 1.0f / std::max(1.0f, static_cast<float>(radPx * radPx));
+    // Evaluates long-segment border coherence around local (lx, ly)
+    auto scoreCandidate = [&](int lx, int ly) -> float {
+        if (handleType == 4 || handleType == 6) {
+            // Horizontal edge (Top/Bottom): average vertical gradient along a horizontal bar
+            float sum = 0.0f;
+            int cnt = 0;
+            for (int dx = -barLen; dx <= barLen; dx += 2) {
+                sum += std::min(gradV(lx + dx, ly), 40.0f);
+                cnt++;
+            }
+            return sum / std::max(1, cnt);
+        } else if (handleType == 5 || handleType == 7) {
+            // Vertical edge (Right/Left): average horizontal gradient along a vertical bar
+            float sum = 0.0f;
+            int cnt = 0;
+            for (int dy = -barLen; dy <= barLen; dy += 2) {
+                sum += std::min(gradH(lx, ly + dy), 40.0f);
+                cnt++;
+            }
+            return sum / std::max(1, cnt);
+        } else {
+            // Corner handle (0=TL, 1=TR, 2=BR, 3=BL): must have BOTH horizontal and vertical edge segments meeting!
+            int dirX = (handleType == 0 || handleType == 3) ? 1 : -1;
+            int dirY = (handleType == 0 || handleType == 1) ? 1 : -1;
+            float sumH = 0.0f, sumV = 0.0f;
+            int cnt = 0;
+            for (int k = 2; k <= barLen; k += 2) {
+                sumH += std::min(gradV(lx + dirX * k, ly), 40.0f);
+                sumV += std::min(gradH(lx, ly + dirY * k), 40.0f);
+                cnt++;
+            }
+            float avgH = sumH / std::max(1, cnt);
+            float avgV = sumV / std::max(1, cnt);
+            // Geometric mean forces BOTH corner arms to be real paper borders!
+            return std::sqrt(std::max(0.0f, avgH * avgV));
+        }
+    };
 
-    for (int y = y0; y <= y1; y += 2) {
-        for (int x = x0; x <= x1; x += 2) {
-            float dx = static_cast<float>(x - cx);
-            float dy = static_cast<float>(y - cy);
-            float distSq = dx * dx + dy * dy;
-            if (distSq > static_cast<float>(radPx * radPx)) continue;
+    int lcx = cx - rx0;
+    int lcy = cy - ry0;
+    float bestWeighted = 0.0f;
+    float bestRaw = 0.0f;
+    int bestLx = lcx;
+    int bestLy = lcy;
 
-            // Sobel gradient across a 2-pixel step to ignore tiny ink/paper noise
-            float gx = -lumAt(x - 2, y - 2) + lumAt(x + 2, y - 2)
-                - 2.0f * lumAt(x - 2, y) + 2.0f * lumAt(x + 2, y)
-                - lumAt(x - 2, y + 2) + lumAt(x + 2, y + 2);
-            float gy = -lumAt(x - 2, y - 2) - 2.0f * lumAt(x, y - 2) - lumAt(x + 2, y - 2)
-                + lumAt(x - 2, y + 2) + 2.0f * lumAt(x, y + 2) + lumAt(x + 2, y + 2);
-            float mag = std::hypot(gx, gy);
-
-            // Soft Gaussian proximity bias so points smoothly attract to the closest real paper border
-            float weight = std::exp(-1.15f * distSq * invRadSq);
-            float score = mag * weight;
-            if (score > bestScore) {
-                bestScore = score;
-                bestMag = mag;
-                bestX = x;
-                bestY = y;
+    for (int dy = -searchR; dy <= searchR; ++dy) {
+        int ly = lcy + dy;
+        if (ly < 2 || ly >= rh - 2) continue;
+        for (int dx = -searchR; dx <= searchR; ++dx) {
+            if (dx * dx + dy * dy > searchR * searchR) continue;
+            int lx = lcx + dx;
+            if (lx < 2 || lx >= rw - 2) continue;
+            float raw = scoreCandidate(lx, ly);
+            float dist = std::hypot(static_cast<float>(dx), static_cast<float>(dy));
+            // Gentle distance falloff prefers the closest strong paper edge to the user's finger
+            float weight = 1.0f - 0.30f * (dist / std::max(1, searchR));
+            float sc = raw * weight;
+            if (sc > bestWeighted) {
+                bestWeighted = sc;
+                bestRaw = raw;
+                bestLx = lx;
+                bestLy = ly;
             }
         }
     }
 
-    AndroidBitmap_unlockPixels(env, bitmap);
+    // Threshold: continuous paper border average RGB gradient >= 7.5
+    float confidence = clampf((bestRaw - 6.5f) / 16.0f, 0.0f, 1.0f);
+    if (confidence > 0.25f) {
+        outArr[0] = clampf(static_cast<float>(rx0 + bestLx) / static_cast<float>(w), 0.005f, 0.995f);
+        outArr[1] = clampf(static_cast<float>(ry0 + bestLy) / static_cast<float>(h), 0.005f, 0.995f);
+        outArr[2] = confidence;
 
-    // Require strong paper-edge gradient so magnet only locks onto real edges, not faint paper grain
-    if (bestMag > 95.0f) {
-        outArr[0] = clampf(static_cast<float>(bestX) / std::max(1, sw - 1), 0.01f, 0.99f);
-        outArr[1] = clampf(static_cast<float>(bestY) / std::max(1, sh - 1), 0.01f, 0.99f);
-        outArr[2] = clampf((bestMag - 95.0f) / 180.0f, 0.15f, 1.0f);
+        // Direct alignment score for Manual Mode (Magnet OFF):
+        // Lights up GREEN when user's manual finger sits right on top of the detected paper edge!
+        float distPx = std::hypot(static_cast<float>(bestLx - lcx), static_cast<float>(bestLy - lcy));
+        float alignTolPx = std::max(4.0f, std::min(w, h) * 0.015f);
+        if (distPx <= alignTolPx) {
+            outArr[3] = clampf((1.0f - distPx / alignTolPx) * confidence * 1.4f, 0.0f, 1.0f);
+        }
     }
 
-    jfloatArray res = env->NewFloatArray(3);
-    env->SetFloatArrayRegion(res, 0, 3, outArr);
+    jfloatArray res = env->NewFloatArray(4);
+    env->SetFloatArrayRegion(res, 0, 4, outArr);
     return res;
 }
 
-// Core Warp + True Flatbed Optical Engine (Printer Pro v2 & Clarity Filters):
-// 1. Projective homography + Coons-patch curved boundary un-warping
-// 2. Auto fine-deskew (projection profile / OCR median angle)
-// 3. Text-line baseline wave straightening
-// 4. Morphological zero-halo paper illumination + chroma-safe laser ink sharpening
+// Single-Pass Bicubic HD Optical Engine (Printer Pro v3 + Clarity Filters + OCR-Clean Mode):
+// filterMode:
+//   0 = ORIGINAL, 1 = MAGIC COLOR, 2 = B&W CRISP, 3 = GRAYSCALE,
+//   4 = INK SAVER (ECO), 5 = PRINTER PRO v3, 6 = OCR CLEAN (natural anti-aliased strokes)
 extern "C" JNIEXPORT void JNICALL
 Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
     JNIEnv* env,
@@ -1087,264 +1341,304 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
         return;
     }
 
-    Pt quad[4] = {topCtrl.front(), topCtrl.back(), rightCtrl.back(), bottomCtrl.front()};
-    float H[9];
-    solveUnitSquareHomography(quad, H);
-
-    auto projectH = [&](float u, float v) -> Pt {
-        float denom = H[6] * u + H[7] * v + H[8];
-        return {(H[0] * u + H[1] * v + H[2]) / denom, (H[3] * u + H[4] * v + H[5]) / denom};
+    Pt corners[4] = {
+        topCtrl.front(),
+        topCtrl.back(),
+        bottomCtrl.back(),
+        bottomCtrl.front()
     };
 
-    const int SAMPLES = 256;
-    std::vector<float> topRX(SAMPLES + 1), topRY(SAMPLES + 1);
-    std::vector<float> botRX(SAMPLES + 1), botRY(SAMPLES + 1);
-    std::vector<float> leftRX(SAMPLES + 1), leftRY(SAMPLES + 1);
-    std::vector<float> rightRX(SAMPLES + 1), rightRY(SAMPLES + 1);
+    double H[9];
+    bool hasH = computeUnitSquareHomography(corners, H);
 
-    for (int i = 0; i <= SAMPLES; ++i) {
-        float t = static_cast<float>(i) / SAMPLES;
-        Pt ct = evaluateCatmullRom(topCtrl, t);
-        Pt ht = projectH(t, 0.0f);
-        topRX[i] = ct.x - ht.x; topRY[i] = ct.y - ht.y;
+    const int sw = static_cast<int>(srcInfo.width);
+    const int sh = static_cast<int>(srcInfo.height);
+    const int sStride = static_cast<int>(srcInfo.stride);
+    const int dw = static_cast<int>(dstInfo.width);
+    const int dh = static_cast<int>(dstInfo.height);
+    const int dStride = static_cast<int>(dstInfo.stride);
 
-        Pt cb = evaluateCatmullRom(bottomCtrl, t);
-        Pt hb = projectH(t, 1.0f);
-        botRX[i] = cb.x - hb.x; botRY[i] = cb.y - hb.y;
+    const uint8_t* srcBytes = static_cast<const uint8_t*>(srcPixels);
+    uint8_t* dstBytes = static_cast<uint8_t*>(dstPixels);
 
-        Pt cl = evaluateCatmullRom(leftCtrl, t);
-        Pt hl = projectH(0.0f, t);
-        leftRX[i] = cl.x - hl.x; leftRY[i] = cl.y - hl.y;
+    const bool hasCurves = (topCtrl.size() > 2 || rightCtrl.size() > 2 ||
+                            bottomCtrl.size() > 2 || leftCtrl.size() > 2);
 
-        Pt cr = evaluateCatmullRom(rightCtrl, t);
-        Pt hr = projectH(1.0f, t);
-        rightRX[i] = cr.x - hr.x; rightRY[i] = cr.y - hr.y;
+    // Pre-estimate fine deskew angle on fast preview so perspective + deskew merge into ONE bicubic pass!
+    float deskewDeg = 0.0f;
+    if (flatbedDewarp == JNI_TRUE && filterMode != 0 && hasH) {
+        deskewDeg = estimateDeskewAngleFromSource(
+            srcBytes, sw, sh, sStride, H,
+            topCtrl, rightCtrl, bottomCtrl, leftCtrl,
+            hasCurves, dw, dh, ocrSkewHintDeg
+        );
     }
 
-    int sw = static_cast<int>(srcInfo.width);
-    int sh = static_cast<int>(srcInfo.height);
-    int srcStride = static_cast<int>(srcInfo.stride);
-    int dw = static_cast<int>(dstInfo.width);
-    int dh = static_cast<int>(dstInfo.height);
-    int dstStride = static_cast<int>(dstInfo.stride);
-
-    const uint8_t* src = static_cast<const uint8_t*>(srcPixels);
-    uint8_t* dst = static_cast<uint8_t*>(dstPixels);
+    const bool applyDeskew = std::fabs(deskewDeg) >= 0.2f;
+    const float radA = -deskewDeg * 3.14159265f / 180.0f;
+    const float cosA = std::cos(radA);
+    const float sinA = std::sin(radA);
+    const float halfW = (dw - 1) * 0.5f;
+    const float halfH = (dh - 1) * 0.5f;
 
     std::vector<float> warpedRGB(dw * dh * 3, 255.0f);
     std::vector<float> gray(dw * dh, 255.0f);
 
+    Pt tl = corners[0], tr = corners[1], br = corners[2], bl = corners[3];
+
+    // Stage 1: Single-Pass Catmull-Rom Bicubic Perspective + Coons Curve + Fine Deskew Warp
     for (int y = 0; y < dh; ++y) {
-        float v = static_cast<float>(y) / std::max(1, dh - 1);
-        float vf = v * SAMPLES;
-        int vi = std::min(SAMPLES - 1, static_cast<int>(vf));
-        float vt = vf - vi;
-
-        float lx = leftRX[vi] + (leftRX[vi + 1] - leftRX[vi]) * vt;
-        float ly = leftRY[vi] + (leftRY[vi + 1] - leftRY[vi]) * vt;
-        float rx = rightRX[vi] + (rightRX[vi + 1] - rightRX[vi]) * vt;
-        float ry = rightRY[vi] + (rightRY[vi + 1] - rightRY[vi]) * vt;
-
         for (int x = 0; x < dw; ++x) {
-            float u = static_cast<float>(x) / std::max(1, dw - 1);
-            float uf = u * SAMPLES;
-            int ui = std::min(SAMPLES - 1, static_cast<int>(uf));
-            float ut = uf - ui;
-
-            float tx = topRX[ui] + (topRX[ui + 1] - topRX[ui]) * ut;
-            float ty = topRY[ui] + (topRY[ui + 1] - topRY[ui]) * ut;
-            float bx = botRX[ui] + (botRX[ui + 1] - botRX[ui]) * ut;
-            float by = botRY[ui] + (botRY[ui + 1] - botRY[ui]) * ut;
-
-            float denom = H[6] * u + H[7] * v + H[8];
-            float baseX = (H[0] * u + H[1] * v + H[2]) / denom;
-            float baseY = (H[3] * u + H[4] * v + H[5]) / denom;
-
-            float normX = baseX + (1.0f - v) * tx + v * bx + (1.0f - u) * lx + u * rx;
-            float normY = baseY + (1.0f - v) * ty + v * by + (1.0f - u) * ly + u * ry;
-
-            float sx = normX * (sw - 1);
-            float sy = normY * (sh - 1);
-
-            int x0 = std::max(0, std::min(sw - 2, static_cast<int>(std::floor(sx))));
-            int y0 = std::max(0, std::min(sh - 2, static_cast<int>(std::floor(sy))));
-            float fx = clampf(sx - x0, 0.0f, 1.0f);
-            float fy = clampf(sy - y0, 0.0f, 1.0f);
-
-            const uint8_t* p00 = src + y0 * srcStride + x0 * 4;
-            const uint8_t* p10 = p00 + 4;
-            const uint8_t* p01 = p00 + srcStride;
-            const uint8_t* p11 = p01 + 4;
-
-            float w00 = (1.0f - fx) * (1.0f - fy);
-            float w10 = fx * (1.0f - fy);
-            float w01 = (1.0f - fx) * fy;
-            float w11 = fx * fy;
-
-            float r = p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11;
-            float g = p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11;
-            float b = p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11;
+            float ux, vy;
+            if (applyDeskew) {
+                float dx = x - halfW;
+                float dy = y - halfH;
+                float rx = dx * cosA - dy * sinA + halfW;
+                float ry = dx * sinA + dy * cosA + halfH;
+                ux = rx / std::max(1, dw - 1);
+                vy = ry / std::max(1, dh - 1);
+            } else {
+                ux = static_cast<float>(x) / std::max(1, dw - 1);
+                vy = static_cast<float>(y) / std::max(1, dh - 1);
+            }
 
             int idx = y * dw + x;
+            // Clean snow-white fill outside rotated corner slivers (zero black edge triangles)
+            if (ux < 0.0f || ux > 1.0f || vy < 0.0f || vy > 1.0f) {
+                warpedRGB[idx * 3] = 255.0f;
+                warpedRGB[idx * 3 + 1] = 255.0f;
+                warpedRGB[idx * 3 + 2] = 255.0f;
+                gray[idx] = 255.0f;
+                continue;
+            }
+
+            Pt mapped;
+            if (hasH) {
+                mapped = applyHomography(H, ux, vy);
+                if (hasCurves) {
+                    Pt tPt = evalBoundaryCurve(topCtrl, ux);
+                    Pt bPt = evalBoundaryCurve(bottomCtrl, ux);
+                    Pt lPt = evalBoundaryCurve(leftCtrl, vy);
+                    Pt rPt = evalBoundaryCurve(rightCtrl, vy);
+
+                    Pt linTop = {tl.x + (tr.x - tl.x) * ux, tl.y + (tr.y - tl.y) * ux};
+                    Pt linBot = {bl.x + (br.x - bl.x) * ux, bl.y + (br.y - bl.y) * ux};
+                    Pt linLeft = {tl.x + (bl.x - tl.x) * vy, tl.y + (bl.y - tl.y) * vy};
+                    Pt linRight = {tr.x + (br.x - tr.x) * vy, tr.y + (br.y - tr.y) * vy};
+
+                    mapped.x += (1.0f - vy) * (tPt.x - linTop.x) + vy * (bPt.x - linBot.x)
+                        + (1.0f - ux) * (lPt.x - linLeft.x) + ux * (rPt.x - linRight.x);
+                    mapped.y += (1.0f - vy) * (tPt.y - linTop.y) + vy * (bPt.y - linBot.y)
+                        + (1.0f - ux) * (lPt.y - linLeft.y) + ux * (rPt.y - linRight.y);
+                }
+            } else {
+                mapped = {
+                    (1.0f - ux) * (1.0f - vy) * tl.x + ux * (1.0f - vy) * tr.x +
+                        ux * vy * br.x + (1.0f - ux) * vy * bl.x,
+                    (1.0f - ux) * (1.0f - vy) * tl.y + ux * (1.0f - vy) * tr.y +
+                        ux * vy * br.y + (1.0f - ux) * vy * bl.y
+                };
+            }
+
+            float sx = clampf(mapped.x * (sw - 1), 0.0f, static_cast<float>(sw - 1));
+            float sy = clampf(mapped.y * (sh - 1), 0.0f, static_cast<float>(sh - 1));
+
+            float r, g, b;
+            sampleBicubicRGB(srcBytes, sw, sh, sStride, sx, sy, r, g, b);
+
             warpedRGB[idx * 3] = r;
             warpedRGB[idx * 3 + 1] = g;
             warpedRGB[idx * 3 + 2] = b;
             gray[idx] = 0.299f * r + 0.587f * g + 0.114f * b;
         }
     }
-
     AndroidBitmap_unlockPixels(env, srcBitmap);
 
-    // Stage 2 & 3: Flatbed auto-deskew (0.1 deg level) + text-line baseline flattening
+    // Stage 2: Gentle wave-only straightening (engages ONLY when real curved book waves exist)
     if (flatbedDewarp == JNI_TRUE && filterMode != 0) {
-        deskewFlatbed(warpedRGB, gray, dw, dh, ocrSkewHintDeg);
-        straightenTextWaves(warpedRGB, gray, dw, dh);
+        straightenCurvedBookWaves(warpedRGB, gray, dw, dh);
     }
 
-    // Stage 4: Precompute illumination fields (morphological zero-halo BG + integral mean)
+    // Stage 3: Precompute tight edge-preserving illumination background
     std::vector<double> integral;
-    std::vector<float> morphBg;
-    int morphW = 0, morphH = 0;
+    std::vector<float> localBg;
+    int bgW = 0, bgH = 0;
 
     if (filterMode != 0) {
         buildIntegral(gray, dw, dh, integral);
-        if (filterMode == 5 || filterMode == 1 || filterMode == 3) {
-            estimateMorphologicalPaperBg(gray, dw, dh, morphBg, morphW, morphH);
-        }
+        estimateLocalPaperBg(gray, dw, dh, localBg, bgW, bgH);
     }
 
-    int bwRadius = std::max(12, static_cast<int>(std::min(dw, dh) * 0.032f));
+    int bwRadius = std::max(14, static_cast<int>(std::min(dw, dh) * 0.028f));
     float contrastFactor = (100.0f + contrast) / 100.0f;
-    float brightOffset = brightness * 1.4f;
+    float brightOffset = brightness * 1.35f;
 
     std::vector<float> filteredRGB(dw * dh * 3, 255.0f);
-    int edgeCleanPx = std::max(2, std::min(dw, dh) / 260);
 
+    // Stage 4: Optical Filter Rendering
     for (int y = 0; y < dh; ++y) {
         for (int x = 0; x < dw; ++x) {
             int idx = y * dw + x;
             float r = warpedRGB[idx * 3];
             float g = warpedRGB[idx * 3 + 1];
             float b = warpedRGB[idx * 3 + 2];
+            float luma = gray[idx];
 
-            if (filterMode == 5) { // Printer Pro v2 (True Flatbed Scanner Look)
-                // Clean outer 3-4px dark border fringe from table edges to pure scanner white
-                bool onOuterBorder = (x < edgeCleanPx || x >= dw - edgeCleanPx ||
-                                      y < edgeCleanPx || y >= dh - edgeCleanPx);
-                float paperBg = sampleLowResBg(morphBg, morphW, morphH, dw, dh, x, y);
-                float gain = 256.0f / std::max(60.0f, paperBg);
-                r = clampf(r * gain, 0.0f, 265.0f);
-                g = clampf(g * gain, 0.0f, 265.0f);
-                b = clampf(b * gain, 0.0f, 265.0f);
+            float outR = r, outG = g, outB = b;
 
-                float lum = 0.299f * r + 0.587f * g + 0.114f * b;
-                float maxCh = std::max(r, std::max(g, b));
-                float minCh = std::min(r, std::min(g, b));
-                float chroma = maxCh - minCh;
+            if (filterMode == 5) {
+                // PRINTER PRO v3: True Flatbed Scanner — snow-white zero-halo paper,
+                // crisp anti-aliased laser black ink, vivid color seals & pen signatures
+                float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
+                float ratio = luma / std::max(60.0f, bg);
 
-                if (onOuterBorder && lum < 235.0f && chroma < 28.0f) {
-                    r = g = b = 255.0f;
-                } else if (lum > 220.0f && chroma < 22.0f) {
-                    // Pure flatbed white paper with zero grain or gray halo
-                    r = g = b = 255.0f;
-                } else if (chroma >= 20.0f) {
-                    // Preserve blue/green ink signatures & colored official seals vibrantly
-                    float satBoost = 1.42f;
-                    r = lum + (r - lum) * satBoost;
-                    g = lum + (g - lum) * satBoost;
-                    b = lum + (b - lum) * satBoost;
-                    if (lum < 215.0f) {
-                        float t = clampf(lum / 215.0f, 0.0f, 1.0f);
-                        float curved = std::pow(t, 1.25f) * 215.0f;
-                        float ratio = curved / std::max(1.0f, lum);
-                        r *= ratio; g *= ratio; b *= ratio;
-                    }
+                float maxC = std::max(r, std::max(g, b));
+                float minC = std::min(r, std::min(g, b));
+                float chroma = maxC - minC;
+
+                if (ratio >= 0.875f && chroma < 18.0f) {
+                    // Pure snow-white paper background (zero grain, zero shadow tint)
+                    outR = 255.0f;
+                    outG = 255.0f;
+                    outB = 255.0f;
+                } else if (chroma > 16.0f && ratio < 0.94f) {
+                    // Colored pen signatures & official stamps (blue/green/purple/red):
+                    // Normalize against local paper illumination and enrich ink saturation cleanly
+                    float gain = 255.0f / std::max(68.0f, bg);
+                    float nr = clampf(r * gain, 0.0f, 255.0f);
+                    float ng = clampf(g * gain, 0.0f, 255.0f);
+                    float nb = clampf(b * gain, 0.0f, 255.0f);
+                    float meanC = (nr + ng + nb) / 3.0f;
+                    // Gently pull dark ink strokes crisper while keeping vivid color hue
+                    outR = clampf(meanC + (nr - meanC) * 1.38f - 10.0f, 0.0f, 255.0f);
+                    outG = clampf(meanC + (ng - meanC) * 1.38f - 10.0f, 0.0f, 255.0f);
+                    outB = clampf(meanC + (nb - meanC) * 1.38f - 10.0f, 0.0f, 255.0f);
                 } else {
-                    // Laser-crisp dark printed ink curve for razor-sharp serif/handwriting edges
-                    if (lum < 205.0f) {
-                        float t = clampf((lum - 18.0f) / 187.0f, 0.0f, 1.0f);
-                        float crisp = std::pow(t, 1.58f) * 205.0f;
-                        r = g = b = crisp;
-                    } else {
-                        float whiten = clampf((lum - 205.0f) / 15.0f, 0.0f, 1.0f);
-                        float v = lum + (255.0f - lum) * whiten;
-                        r = g = b = v;
-                    }
+                    // Anti-aliased laser black ink curve:
+                    // Smooth transition between 0.50 (deep jet black) and 0.875 (pure paper white)
+                    float t = clampf((ratio - 0.50f) / 0.375f, 0.0f, 1.0f);
+                    float smooth = t * t * (3.0f - 2.0f * t);
+                    float ink = 10.0f + smooth * 245.0f;
+                    outR = ink;
+                    outG = ink;
+                    outB = ink;
                 }
-            } else if (filterMode == 1) { // Magic Color
-                float paperBg = sampleLowResBg(morphBg, morphW, morphH, dw, dh, x, y);
-                float gain = 248.0f / std::max(68.0f, paperBg);
-                r *= gain; g *= gain; b *= gain;
-                float lum = 0.299f * r + 0.587f * g + 0.114f * b;
-                float satBoost = (lum > 225.0f) ? 0.9f : 1.34f;
-                r = lum + (r - lum) * satBoost;
-                g = lum + (g - lum) * satBoost;
-                b = lum + (b - lum) * satBoost;
-                if (lum > 218.0f) {
-                    float whiten = std::min(1.0f, (lum - 218.0f) / 32.0f);
-                    r += (255.0f - r) * whiten * 0.88f;
-                    g += (255.0f - g) * whiten * 0.88f;
-                    b += (255.0f - b) * whiten * 0.88f;
+            } else if (filterMode == 6) {
+                // OCR CLEAN MODE: Gentle illumination-flattened natural grayscale strokes
+                // Preserves delicate cursive loops & lowercase serifs for maximum ML Kit OCR accuracy
+                float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
+                float norm = clampf((luma / std::max(60.0f, bg)) * 255.0f, 0.0f, 255.0f);
+                // Mild gamma stretch without crushing anti-aliased edge pixels
+                float v = clampf((norm - 128.0f) * 1.18f + 138.0f, 0.0f, 255.0f);
+                outR = v;
+                outG = v;
+                outB = v;
+            } else if (filterMode == 1) {
+                // MAGIC COLOR: Clean shadow removal with vibrant natural color & crisp dark text
+                float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
+                float gain = 250.0f / std::max(68.0f, bg);
+                float nr = clampf(r * gain, 0.0f, 255.0f);
+                float ng = clampf(g * gain, 0.0f, 255.0f);
+                float nb = clampf(b * gain, 0.0f, 255.0f);
+
+                float nl = 0.299f * nr + 0.587f * ng + 0.114f * nb;
+                if (nl > 224.0f) {
+                    float t = clampf((nl - 224.0f) / 28.0f, 0.0f, 1.0f);
+                    nr += (255.0f - nr) * t;
+                    ng += (255.0f - ng) * t;
+                    nb += (255.0f - nb) * t;
+                }
+                float meanC = (nr + ng + nb) / 3.0f;
+                outR = clampf(((meanC + (nr - meanC) * 1.24f) - 128.0f) * 1.16f + 130.0f, 0.0f, 255.0f);
+                outG = clampf(((meanC + (ng - meanC) * 1.24f) - 128.0f) * 1.16f + 130.0f, 0.0f, 255.0f);
+                outB = clampf(((meanC + (nb - meanC) * 1.24f) - 128.0f) * 1.16f + 130.0f, 0.0f, 255.0f);
+            } else if (filterMode == 2) {
+                // B&W CRISP: Adaptive local threshold for pure high-contrast monochrome
+                float localMean = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, bwRadius));
+                float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
+                float ref = std::min(bg, localMean * 1.05f);
+                float diff = ref - luma;
+                float t = clampf((diff - 10.0f) / 14.0f, 0.0f, 1.0f);
+                float v = 255.0f * (1.0f - t);
+                outR = v;
+                outG = v;
+                outB = v;
+            } else if (filterMode == 3) {
+                // GRAYSCALE: Flat illumination-normalized monochrome
+                float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
+                float norm = clampf((luma / std::max(60.0f, bg)) * 255.0f, 0.0f, 255.0f);
+                float v = clampf((norm - 128.0f) * 1.28f + 134.0f, 0.0f, 255.0f);
+                outR = v;
+                outG = v;
+                outB = v;
+            } else if (filterMode == 4) {
+                // INK SAVER (ECO): Pure white background + soft charcoal print-friendly text
+                float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
+                float ratio = luma / std::max(60.0f, bg);
+                float v;
+                if (ratio >= 0.85f) {
+                    v = 255.0f;
                 } else {
-                    r = (r - 128.0f) * 1.18f + 122.0f;
-                    g = (g - 128.0f) * 1.18f + 122.0f;
-                    b = (b - 128.0f) * 1.18f + 122.0f;
+                    float t = clampf((ratio - 0.52f) / 0.33f, 0.0f, 1.0f);
+                    v = 52.0f + t * 203.0f;
                 }
-            } else if (filterMode == 2) { // B&W Crisp (Adaptive)
-                float localMean = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, bwRadius));
-                float ratio = gray[idx] / std::max(1.0f, localMean);
-                float val = 255.0f;
-                if (ratio < 0.86f) val = 10.0f;
-                else if (ratio < 0.94f) val = ((ratio - 0.86f) / 0.08f) * 245.0f + 10.0f;
-                r = g = b = val;
-            } else if (filterMode == 3) { // Grayscale Clean
-                float paperBg = sampleLowResBg(morphBg, morphW, morphH, dw, dh, x, y);
-                float norm = (gray[idx] / std::max(68.0f, paperBg)) * 248.0f;
-                norm = (norm - 135.0f) * 1.25f + 145.0f;
-                r = g = b = norm;
-            } else if (filterMode == 4) { // Ink Saver
-                float localMean = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, bwRadius));
-                float ratio = gray[idx] / std::max(1.0f, localMean);
-                float val = (ratio < 0.89f) ? 74.0f : 254.0f;
-                r = g = b = val;
+                outR = v;
+                outG = v;
+                outB = v;
             }
 
-            if (contrast != 0.0f || brightness != 0.0f) {
-                r = (r - 128.0f) * contrastFactor + 128.0f + brightOffset;
-                g = (g - 128.0f) * contrastFactor + 128.0f + brightOffset;
-                b = (b - 128.0f) * contrastFactor + 128.0f + brightOffset;
+            // Apply user brightness & contrast sliders cleanly (skip in OCR_CLEAN mode)
+            if (filterMode != 6) {
+                outR = clampf((outR - 128.0f) * contrastFactor + 128.0f + brightOffset, 0.0f, 255.0f);
+                outG = clampf((outG - 128.0f) * contrastFactor + 128.0f + brightOffset, 0.0f, 255.0f);
+                outB = clampf((outB - 128.0f) * contrastFactor + 128.0f + brightOffset, 0.0f, 255.0f);
             }
 
-            filteredRGB[idx * 3] = r;
-            filteredRGB[idx * 3 + 1] = g;
-            filteredRGB[idx * 3 + 2] = b;
+            filteredRGB[idx * 3] = outR;
+            filteredRGB[idx * 3 + 1] = outG;
+            filteredRGB[idx * 3 + 2] = outB;
         }
     }
 
-    // Final unsharp mask pass for crisp glyph edges
-    float sharpAmt = (sharpness > 4.0f) ? (sharpness / 100.0f) * 0.78f : 0.0f;
+    // Stage 5: Eliminate dark desk/shadow smudges along the outer page rim in flatbed modes
+    if (filterMode == 5 || filterMode == 2 || filterMode == 4) {
+        cleanOuterBorderShadows(filteredRGB, gray, dw, dh);
+    }
+
+    // Stage 6: Halo-Free Edge-Aware Unsharp Mask + RGBA output write
+    float sharpAmt = clampf(sharpness / 100.0f, 0.0f, 1.0f) * 0.72f;
+    if (filterMode == 6) sharpAmt = 0.16f; // Gentle clarity only for OCR
+
     for (int y = 0; y < dh; ++y) {
-        uint8_t* outRow = dst + y * dstStride;
+        uint8_t* dstRow = dstBytes + y * dStride;
+        int ym = std::max(0, y - 1);
+        int yp = std::min(dh - 1, y + 1);
         for (int x = 0; x < dw; ++x) {
-            int idx = y * dw + x;
-            float r = filteredRGB[idx * 3];
-            float g = filteredRGB[idx * 3 + 1];
-            float b = filteredRGB[idx * 3 + 2];
+            int xm = std::max(0, x - 1);
+            int xp = std::min(dw - 1, x + 1);
+            int idx = (y * dw + x) * 3;
+            uint8_t* outP = dstRow + x * 4;
 
-            if (sharpAmt > 0.0f && x > 0 && x < dw - 1 && y > 0 && y < dh - 1) {
-                int l = idx - 1, ri = idx + 1, u = idx - dw, d = idx + dw;
-                float avgR = 0.25f * (filteredRGB[l * 3] + filteredRGB[ri * 3] + filteredRGB[u * 3] + filteredRGB[d * 3]);
-                float avgG = 0.25f * (filteredRGB[l * 3 + 1] + filteredRGB[ri * 3 + 1] + filteredRGB[u * 3 + 1] + filteredRGB[d * 3 + 1]);
-                float avgB = 0.25f * (filteredRGB[l * 3 + 2] + filteredRGB[ri * 3 + 2] + filteredRGB[u * 3 + 2] + filteredRGB[d * 3 + 2]);
-                r += (r - avgR) * sharpAmt;
-                g += (g - avgG) * sharpAmt;
-                b += (b - avgB) * sharpAmt;
+            if (sharpAmt > 0.02f) {
+                int iU = (ym * dw + x) * 3;
+                int iD = (yp * dw + x) * 3;
+                int iL = (y * dw + xm) * 3;
+                int iR = (y * dw + xp) * 3;
+                for (int c = 0; c < 3; ++c) {
+                    float center = filteredRGB[idx + c];
+                    float blur = (filteredRGB[iU + c] + filteredRGB[iD + c] +
+                                  filteredRGB[iL + c] + filteredRGB[iR + c] + 4.0f * center) * 0.125f;
+                    float detail = center - blur;
+                    // Clamp detail to prevent bright white ringing halos around black text
+                    detail = clampf(detail, -38.0f, 32.0f);
+                    outP[c] = clampByte(center + detail * sharpAmt * 1.85f);
+                }
+            } else {
+                outP[0] = clampByte(filteredRGB[idx]);
+                outP[1] = clampByte(filteredRGB[idx + 1]);
+                outP[2] = clampByte(filteredRGB[idx + 2]);
             }
-
-            outRow[x * 4] = clampByte(r);
-            outRow[x * 4 + 1] = clampByte(g);
-            outRow[x * 4 + 2] = clampByte(b);
-            outRow[x * 4 + 3] = 255;
+            outP[3] = 255;
         }
     }
 
