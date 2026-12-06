@@ -452,28 +452,42 @@ float estimateDeskewAngleFromSource(
     std::vector<double> integ;
     buildIntegral(subGray, pw, ph, integ);
     int rad = std::max(3, std::min(pw, ph) / 32);
-    std::vector<Pt> inkPts;
-    inkPts.reserve((pw * ph) / 6);
+    std::vector<Pt> inkPtsTop;
+    std::vector<Pt> inkPtsBot;
+    inkPtsTop.reserve((pw * ph) / 10);
+    inkPtsBot.reserve((pw * ph) / 10);
     int x0 = static_cast<int>(pw * 0.08f), x1 = static_cast<int>(pw * 0.92f);
     int y0 = static_cast<int>(ph * 0.06f), y1 = static_cast<int>(ph * 0.94f);
     float cx = pw * 0.5f, cy = ph * 0.5f;
 
+    // Collect crisp ink pixels prioritizing horizontal printed text strokes (suppresses stamps/vertical lines)
     for (int y = y0; y < y1; ++y) {
         for (int x = x0; x < x1; ++x) {
             float mean = static_cast<float>(queryIntegralMean(integ, pw, ph, x, y, rad));
-            if (mean - subGray[y * pw + x] > 15.0f) {
-                inkPts.push_back({x - cx, y - cy});
+            float diff = mean - subGray[y * pw + x];
+            if (diff > 16.0f) {
+                // Skip tall solid vertical bar strokes; favor horizontal printed character rows
+                float leftD = (x > 1) ? (mean - subGray[y * pw + (x - 1)]) : 0.0f;
+                float rightD = (x + 1 < pw) ? (mean - subGray[y * pw + (x + 1)]) : 0.0f;
+                if (leftD > 8.0f || rightD > 8.0f) {
+                    if (y < ph / 2) {
+                        inkPtsTop.push_back({x - cx, y - cy});
+                    } else {
+                        inkPtsBot.push_back({x - cx, y - cy});
+                    }
+                }
             }
         }
     }
-    if (inkPts.size() < 70) return 0.0f;
+    if (inkPtsTop.size() + inkPtsBot.size() < 90) return 0.0f;
 
-    auto scoreAngle = [&](float deg) -> double {
+    auto scoreHalf = [&](const std::vector<Pt>& pts, float deg) -> double {
+        if (pts.size() < 25) return 0.0;
         float radA = deg * 3.14159265f / 180.0f;
         float s = std::sin(radA);
         float c = std::cos(radA);
         std::vector<int> hist(ph, 0);
-        for (const auto& p : inkPts) {
+        for (const auto& p : pts) {
             int ry = static_cast<int>(p.x * s + p.y * c + cy + 0.5f);
             if (ry >= 0 && ry < ph) hist[ry]++;
         }
@@ -485,12 +499,18 @@ float estimateDeskewAngleFromSource(
         return energy;
     };
 
+    auto scoreAngle = [&](float deg) -> double {
+        return scoreHalf(inkPtsTop, deg) + scoreHalf(inkPtsBot, deg);
+    };
+
     float bestAngleDeg = 0.0f;
-    double zeroScore = scoreAngle(0.0f);
+    double zeroTop = scoreHalf(inkPtsTop, 0.0f);
+    double zeroBot = scoreHalf(inkPtsBot, 0.0f);
+    double zeroScore = zeroTop + zeroBot;
     double bestScore = zeroScore;
 
-    // Coarse search restricted to subtle residual tilt [-2.8..+2.8 deg] so accurate corner crops stay true
-    for (float a = -2.8f; a <= 2.81f; a += 0.25f) {
+    // Coarse search for subtle residual printed-line tilt [-2.6..+2.6 deg]
+    for (float a = -2.6f; a <= 2.61f; a += 0.20f) {
         double sc = scoreAngle(a);
         if (sc > bestScore) {
             bestScore = sc;
@@ -498,8 +518,8 @@ float estimateDeskewAngleFromSource(
         }
     }
 
-    // Explicitly evaluate both +ocrSkewHintDeg and -ocrSkewHintDeg through scoreAngle so sign can never flip wrong
-    if (std::fabs(ocrSkewHintDeg) >= 0.35f && std::fabs(ocrSkewHintDeg) <= 3.0f) {
+    // Explicitly validate both +ocrSkewHintDeg and -ocrSkewHintDeg through scoreAngle so sign never flips wrong
+    if (std::fabs(ocrSkewHintDeg) >= 0.30f && std::fabs(ocrSkewHintDeg) <= 2.8f) {
         float cands[2] = { ocrSkewHintDeg, -ocrSkewHintDeg };
         for (float cand : cands) {
             double sc = scoreAngle(cand);
@@ -510,10 +530,10 @@ float estimateDeskewAngleFromSource(
         }
     }
 
-    // Fine sub-degree refinement around the winning candidate
+    // Fine 0.06 deg refinement around winning candidate for laser-flat printed baselines
     float centerA = bestAngleDeg;
-    for (float a = centerA - 0.32f; a <= centerA + 0.33f; a += 0.08f) {
-        if (std::fabs(a) > 3.0f) continue;
+    for (float a = centerA - 0.26f; a <= centerA + 0.27f; a += 0.06f) {
+        if (std::fabs(a) > 2.8f) continue;
         double sc = scoreAngle(a);
         if (sc > bestScore) {
             bestScore = sc;
@@ -521,9 +541,18 @@ float estimateDeskewAngleFromSource(
         }
     }
 
-    // Strict 12% projection sharpness gain required over 0.0 deg:
-    // Guarantees cleanly cropped pages remain dead-straight (0.0 deg) with zero unwanted tilt or corner wedges!
-    if (std::fabs(bestAngleDeg) < 0.45f || bestScore < zeroScore * 1.12) return 0.0f;
+    // Dual-half consistency check: ensures whole-page printed rows agree (stamps/handwriting alone cannot tilt page)
+    bool bothHalvesValid = (inkPtsTop.size() >= 45 && inkPtsBot.size() >= 45);
+    if (bothHalvesValid) {
+        double bestTop = scoreHalf(inkPtsTop, bestAngleDeg);
+        double bestBot = scoreHalf(inkPtsBot, bestAngleDeg);
+        if (bestTop < zeroTop * 0.99 || bestBot < zeroBot * 0.99) {
+            return 0.0f;
+        }
+    }
+
+    // Require clear 7.5% projection sharpness gain over 0.0 deg before rotating
+    if (std::fabs(bestAngleDeg) < 0.35f || bestScore < zeroScore * 1.075) return 0.0f;
     return bestAngleDeg;
 }
 
@@ -801,6 +830,123 @@ void cleanOuterBorderShadows(
                 visited[np] = 1;
                 q.push(np);
             }
+        }
+    }
+}
+
+// Auto Micro-Despeckle (Dust & Stray Toner Dot Cleaner):
+// Erases isolated 1-3px dark specks surrounded by a completely white 9x9 perimeter ring.
+// Preserves 100% of punctuation (periods, i-dots) since real text always has ink within 4px,
+// while leaving paper margins studio-clean and reducing JPEG/PDF file size!
+void despeckleIsolatedDust(std::vector<float>& rgb, int dw, int dh) {
+    if (dw < 24 || dh < 24) return;
+    std::vector<uint8_t> isDark(dw * dh, 0);
+    for (int i = 0; i < dw * dh; ++i) {
+        float r = rgb[i * 3], g = rgb[i * 3 + 1], b = rgb[i * 3 + 2];
+        float lum = 0.299f * r + 0.587f * g + 0.114f * b;
+        float chroma = std::max(r, std::max(g, b)) - std::min(r, std::min(g, b));
+        if (lum < 236.0f && chroma < 24.0f) {
+            isDark[i] = 1;
+        }
+    }
+
+    const int ringR = 4;
+    for (int y = ringR; y < dh - ringR; ++y) {
+        for (int x = ringR; x < dw - ringR; ++x) {
+            if (!isDark[y * dw + x]) continue;
+
+            // Check that the full 9x9 outer perimeter ring is completely pure white
+            bool perimeterClean = true;
+            for (int dx = -ringR; dx <= ringR && perimeterClean; ++dx) {
+                if (isDark[(y - ringR) * dw + (x + dx)] || isDark[(y + ringR) * dw + (x + dx)]) {
+                    perimeterClean = false;
+                }
+            }
+            for (int dy = -ringR + 1; dy <= ringR - 1 && perimeterClean; ++dy) {
+                if (isDark[(y + dy) * dw + (x - ringR)] || isDark[(y + dy) * dw + (x + ringR)]) {
+                    perimeterClean = false;
+                }
+            }
+            if (!perimeterClean) continue;
+
+            // Count dark pixels inside inner 7x7 core; erase only tiny isolated specks (<= 10 px)
+            int darkCount = 0;
+            for (int dy = -ringR + 1; dy <= ringR - 1; ++dy) {
+                for (int dx = -ringR + 1; dx <= ringR - 1; ++dx) {
+                    if (isDark[(y + dy) * dw + (x + dx)]) darkCount++;
+                }
+            }
+            if (darkCount <= 10) {
+                for (int dy = -ringR + 1; dy <= ringR - 1; ++dy) {
+                    for (int dx = -ringR + 1; dx <= ringR - 1; ++dx) {
+                        int p = (y + dy) * dw + (x + dx);
+                        if (isDark[p]) {
+                            isDark[p] = 0;
+                            rgb[p * 3] = 255.0f;
+                            rgb[p * 3 + 1] = 255.0f;
+                            rgb[p * 3 + 2] = 255.0f;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Laser Stroke Polish (Edge-Directed Ink Re-Rasterization):
+// Smooths camera-sensor pixel roughness ALONG each black letter stroke axis without blurring
+// across stroke boundaries, giving printed characters a crisp regenerated 600 DPI laser look
+// while leaving colored signatures and official stamps 100% untouched.
+void polishLaserInkStrokes(std::vector<float>& rgb, int dw, int dh) {
+    if (dw < 16 || dh < 16) return;
+    std::vector<float> src = rgb;
+
+    auto lumAt = [&](int x, int y) -> float {
+        int i = (y * dw + x) * 3;
+        return 0.299f * src[i] + 0.587f * src[i + 1] + 0.114f * src[i + 2];
+    };
+
+    for (int y = 1; y < dh - 1; ++y) {
+        for (int x = 1; x < dw - 1; ++x) {
+            int i = (y * dw + x) * 3;
+            float r = src[i], g = src[i + 1], b = src[i + 2];
+            float chroma = std::max(r, std::max(g, b)) - std::min(r, std::min(g, b));
+            // Keep colored pen signatures & official stamps untouched
+            if (chroma >= 18.0f) continue;
+
+            float c = 0.299f * r + 0.587f * g + 0.114f * b;
+            // Pure snow-white background stays untouched
+            if (c >= 250.0f) continue;
+
+            // Measure local directional difference along all 4 axes to locate the stroke tangent
+            float l = lumAt(x - 1, y), rr = lumAt(x + 1, y);
+            float u = lumAt(x, y - 1), d = lumAt(x, y + 1);
+            float ul = lumAt(x - 1, y - 1), dr = lumAt(x + 1, y + 1);
+            float ur = lumAt(x + 1, y - 1), dl = lumAt(x - 1, y + 1);
+
+            float dH = std::fabs(l - rr);
+            float dV = std::fabs(u - d);
+            float dD1 = std::fabs(ul - dr);
+            float dD2 = std::fabs(ur - dl);
+
+            // Pick the direction with minimum luminance variation (i.e. ALONG the letter edge!)
+            float axisAvg = (l + rr) * 0.5f;
+            float minDiff = dH;
+            if (dV < minDiff) { minDiff = dV; axisAvg = (u + d) * 0.5f; }
+            if (dD1 < minDiff) { minDiff = dD1; axisAvg = (ul + dr) * 0.5f; }
+            if (dD2 < minDiff) { axisAvg = (ur + dl) * 0.5f; }
+
+            // Smooth jagged edge noise strictly along the stroke tangent, then crisp up via S-curve
+            float smoothed = c * 0.68f + axisAvg * 0.32f;
+            float norm = clampf(smoothed / 255.0f, 0.0f, 1.0f);
+            // Gentle laser-ink S-curve deepens stroke cores while preserving clean anti-aliasing
+            float sCurve = norm * norm * (3.0f - 2.0f * norm);
+            float polished = clampf((norm * 0.55f + sCurve * 0.45f) * 255.0f, 4.0f, 255.0f);
+            if (polished > 246.0f) polished = 255.0f;
+
+            rgb[i] = polished;
+            rgb[i + 1] = polished;
+            rgb[i + 2] = polished;
         }
     }
 }
@@ -1340,6 +1486,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
     jfloat sharpness,
     jboolean flatbedDewarp,
     jfloat ocrSkewHintDeg,
+    jfloat manualSkewDeg,
     jobject outBitmap
 ) {
     AndroidBitmapInfo srcInfo, dstInfo;
@@ -1396,8 +1543,11 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                             bottomCtrl.size() > 2 || leftCtrl.size() > 2);
 
     // Pre-estimate fine deskew angle on fast preview so perspective + deskew merge into ONE bicubic pass!
+    // If user explicitly set a manual fine-straighten angle, apply it directly; otherwise use Printed-Line Lock.
     float deskewDeg = 0.0f;
-    if (flatbedDewarp == JNI_TRUE && filterMode != 0 && hasH) {
+    if (std::fabs(manualSkewDeg) >= 0.05f) {
+        deskewDeg = clampf(manualSkewDeg, -4.0f, 4.0f);
+    } else if (flatbedDewarp == JNI_TRUE && filterMode != 0 && hasH) {
         deskewDeg = estimateDeskewAngleFromSource(
             srcBytes, sw, sh, sStride, H,
             topCtrl, rightCtrl, bottomCtrl, leftCtrl,
@@ -1405,7 +1555,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
         );
     }
 
-    const bool applyDeskew = std::fabs(deskewDeg) >= 0.2f;
+    const bool applyDeskew = std::fabs(deskewDeg) >= 0.05f;
     const float radA = -deskewDeg * 3.14159265f / 180.0f;
     const float cosA = std::cos(radA);
     const float sinA = std::sin(radA);
@@ -1631,9 +1781,15 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
         }
     }
 
-    // Stage 5: Eliminate dark desk/shadow smudges along the outer page rim in flatbed modes
+    // Stage 5: Eliminate dark desk/shadow smudges along the outer page rim & isolated margin dust specks
     if (filterMode == 5 || filterMode == 2 || filterMode == 4) {
         cleanOuterBorderShadows(filteredRGB, gray, dw, dh);
+        despeckleIsolatedDust(filteredRGB, dw, dh);
+    }
+
+    // Stage 5b: Edge-directed Laser Stroke Polish for regenerated 600 DPI typography clarity in Printer Pro
+    if (filterMode == 5) {
+        polishLaserInkStrokes(filteredRGB, dw, dh);
     }
 
     // Stage 6: Halo-Free Edge-Aware Unsharp Mask + RGBA output write

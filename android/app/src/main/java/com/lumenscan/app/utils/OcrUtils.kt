@@ -113,6 +113,47 @@ object OcrUtils {
         return sb.toString().trim()
     }
 
+    // Recognizes individual words with their bounding boxes for embedding an invisible searchable text layer in PDFs
+    data class OcrWordBox(
+        val text: String,
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int
+    )
+
+    suspend fun extractWordBoxes(bitmap: Bitmap): List<OcrWordBox> = withContext(Dispatchers.Default) {
+        runCatching {
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            val image = InputImage.fromBitmap(bitmap, 0)
+            try {
+                suspendCancellableCoroutine<List<OcrWordBox>> { cont ->
+                    recognizer.process(image)
+                        .addOnSuccessListener { result ->
+                            val out = mutableListOf<OcrWordBox>()
+                            for (block in result.textBlocks) {
+                                for (line in block.lines) {
+                                    for (el in line.elements) {
+                                        val box = el.boundingBox ?: continue
+                                        val word = el.text.trim()
+                                        if (word.isNotEmpty()) {
+                                            out.add(OcrWordBox(word, box.left, box.top, box.right, box.bottom))
+                                        }
+                                    }
+                                }
+                            }
+                            if (cont.isActive) cont.resume(out)
+                        }
+                        .addOnFailureListener {
+                            if (cont.isActive) cont.resume(emptyList())
+                        }
+                }
+            } finally {
+                recognizer.close()
+            }
+        }.getOrDefault(emptyList())
+    }
+
     // Estimates the median horizontal clockwise skew angle (in degrees) of printed text lines.
     // Returns 0f if no confident small-angle slant is detected.
     suspend fun estimateSkewAngleDegrees(bitmap: Bitmap): Float = withContext(Dispatchers.Default) {

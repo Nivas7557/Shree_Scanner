@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
@@ -24,6 +26,7 @@ import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
+import com.lumenscan.app.model.ExportOptions
 import com.lumenscan.app.model.PageOrientationOption
 import com.lumenscan.app.model.PageSetupConfig
 import com.lumenscan.app.model.PageSizeOption
@@ -38,11 +41,29 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-// PDF generation, target-size compression, watermark rendering, EXIF decoding, Gallery/Downloads saving, and Printing
+// Real-time export size & clarity telemetry returned to Export Hub UI as user slides 50..100% or enters custom KB
+data class ExportSizeEstimate(
+    val pdfBytes: Long,
+    val jpgBytes: Long,
+    val clarityLabel: String,
+    val appliedQuality: Int,
+    val longEdgePx: Int
+)
+
+// Internal result from Letters-First Max-Clarity Bitmap Optimizer
+private data class OptimizedJpeg(
+    val bytes: ByteArray,
+    val width: Int,
+    val height: Int,
+    val appliedQuality: Int
+)
+
+// PDF & JPG Max-Clarity Compression Engine, Live Size Estimator, Searchable PDF OCR Layer,
+// Watermark Rendering, EXIF Decoding, Gallery/Downloads Saving, and Android Printing
 object PdfUtils {
 
     // Decodes an image URI with full EXIF orientation correction so gallery/shared photos never import sideways
-    fun decodeUriWithExif(context: Context, uri: Uri, maxDim: Int = 2200): Bitmap? {
+    fun decodeUriWithExif(context: Context, uri: Uri, maxDim: Int = 2600): Bitmap? {
         val orientation = runCatching {
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 ExifInterface(stream).getAttributeInt(
@@ -110,7 +131,256 @@ object PdfUtils {
         canvas.restore()
     }
 
-    // Exports scanned pages to a PDF file, optionally applying a watermark and target file size limit
+    // Helper: Scales a bitmap smoothly with subtle crispness retention so downscaled text stays sharp & legible
+    private fun scaleBitmapCrisp(source: Bitmap, scale: Float, watermarkText: String): Bitmap {
+        val targetW = max(180, (source.width * scale).roundToInt())
+        val targetH = max(180, (source.height * scale).roundToInt())
+        val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.WHITE)
+
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        // Subtle 1.07x micro-contrast boost when downscaling keeps small printed fonts jet-black & crisp
+        if (scale < 0.96f) {
+            val c = 1.07f
+            val t = (-0.5f * c + 0.5f) * 255f
+            paint.colorFilter = ColorMatrixColorFilter(
+                ColorMatrix(
+                    floatArrayOf(
+                        c, 0f, 0f, 0f, t,
+                        0f, c, 0f, 0f, t,
+                        0f, 0f, c, 0f, t,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+        }
+        canvas.drawBitmap(source, null, RectF(0f, 0f, targetW.toFloat(), targetH.toFloat()), paint)
+        if (watermarkText.isNotBlank()) {
+            drawDiagonalWatermark(canvas, targetW.toFloat(), targetH.toFloat(), watermarkText)
+        }
+        return out
+    }
+
+    private fun compressToJpegBytes(bmp: Bitmap, quality: Int): ByteArray =
+        ByteArrayOutputStream().use { baos ->
+            bmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(28, 100), baos)
+            baos.toByteArray()
+        }
+
+    // Max-Clarity Letters-First Compression Optimizer:
+    // - In Manual Quality mode (50..100%): preserves high text clarity with smooth resolution/quality scaling.
+    // - In Target Size mode (100KB / 200KB / Custom KB): keeps JPEG quality in the crisp text sweet-spot (>=66%)
+    //   FIRST by intelligently stepping resolution, then binary-searches quality to utilize ~95-99% of the byte budget!
+    private fun optimizeBitmapMaxClarity(
+        raw: Bitmap,
+        qualityPercent: Int,
+        targetMaxBytes: Long,
+        watermarkText: String
+    ): OptimizedJpeg {
+        val clampedQ = qualityPercent.coerceIn(50, 100)
+
+        if (targetMaxBytes <= 0L) {
+            val scale = if (clampedQ >= 86) 1.0f else 0.72f + ((clampedQ - 50f) / 36f) * 0.28f
+            val prepared = if (scale < 0.995f || watermarkText.isNotBlank()) {
+                scaleBitmapCrisp(raw, scale, watermarkText)
+            } else {
+                raw
+            }
+            val bytes = compressToJpegBytes(prepared, clampedQ)
+            val w = prepared.width
+            val h = prepared.height
+            if (prepared !== raw) prepared.recycle()
+            return OptimizedJpeg(bytes, w, h, clampedQ)
+        }
+
+        // Phase 1: Letters-First Crisp Ladder — stay >= 66% JPEG quality to avoid blurry text ringing artifacts
+        val crispScales = floatArrayOf(1.0f, 0.88f, 0.76f, 0.66f, 0.56f, 0.48f, 0.40f, 0.33f, 0.27f)
+        for (sc in crispScales) {
+            val prepared = if (sc < 0.995f || watermarkText.isNotBlank()) {
+                scaleBitmapCrisp(raw, sc, watermarkText)
+            } else {
+                raw
+            }
+            val w = prepared.width
+            val h = prepared.height
+
+            // Check top crisp quality first
+            val highQ = 94
+            val highBytes = compressToJpegBytes(prepared, highQ)
+            if (highBytes.size <= targetMaxBytes) {
+                if (prepared !== raw) prepared.recycle()
+                return OptimizedJpeg(highBytes, w, h, highQ)
+            }
+
+            // Check floor of crisp text sweet-spot (66%)
+            val floorQ = 66
+            val floorBytes = compressToJpegBytes(prepared, floorQ)
+            if (floorBytes.size <= targetMaxBytes) {
+                // Binary search [66..93] to grab MAXIMUM possible clarity right under targetMaxBytes!
+                var lo = floorQ
+                var hi = highQ - 1
+                var bestBytes = floorBytes
+                var bestQ = floorQ
+                while (lo <= hi) {
+                    val mid = (lo + hi) / 2
+                    val trial = compressToJpegBytes(prepared, mid)
+                    if (trial.size <= targetMaxBytes) {
+                        bestBytes = trial
+                        bestQ = mid
+                        lo = mid + 1
+                    } else {
+                        hi = mid - 1
+                    }
+                }
+                if (prepared !== raw) prepared.recycle()
+                return OptimizedJpeg(bestBytes, w, h, bestQ)
+            }
+
+            if (prepared !== raw) prepared.recycle()
+        }
+
+        // Phase 2: Ultra-tight limit fallback (e.g., dense photo forced into < 40 KB)
+        val fallbackScales = floatArrayOf(0.28f, 0.22f, 0.18f)
+        var smallest = OptimizedJpeg(ByteArray(0), raw.width, raw.height, 40)
+        for (sc in fallbackScales) {
+            val prepared = scaleBitmapCrisp(raw, sc, watermarkText)
+            val w = prepared.width
+            val h = prepared.height
+            var lo = 30
+            var hi = 64
+            var bestBytes: ByteArray? = null
+            var bestQ = lo
+            while (lo <= hi) {
+                val mid = (lo + hi) / 2
+                val trial = compressToJpegBytes(prepared, mid)
+                if (trial.size <= targetMaxBytes) {
+                    bestBytes = trial
+                    bestQ = mid
+                    lo = mid + 1
+                } else {
+                    hi = mid - 1
+                }
+            }
+            if (bestBytes != null) {
+                prepared.recycle()
+                return OptimizedJpeg(bestBytes, w, h, bestQ)
+            }
+            val minTrial = compressToJpegBytes(prepared, 30)
+            smallest = OptimizedJpeg(minTrial, w, h, 30)
+            prepared.recycle()
+        }
+        return smallest
+    }
+
+    private fun clarityLabelFor(appliedQuality: Int, longEdgePx: Int): String = when {
+        appliedQuality >= 88 && longEdgePx >= 1800 -> "Ultra Crisp"
+        appliedQuality >= 74 && longEdgePx >= 1300 -> "Sharp"
+        appliedQuality >= 62 && longEdgePx >= 950 -> "Clear"
+        else -> "Compact"
+    }
+
+    // Real-time fast estimator for the Export Hub UI:
+    // Computes actual achieved PDF & JPG byte sizes as the user drags the 50..100% slider or picks a Custom KB target!
+    fun estimateExportSizes(
+        pages: List<ScanPage>,
+        options: ExportOptions
+    ): ExportSizeEstimate {
+        if (pages.isEmpty()) return ExportSizeEstimate(0L, 0L, "Sharp", options.qualityPercent, 0)
+
+        val pageCount = pages.size
+        // Reserve ~3.5 KB PDF container overhead + 1.2 KB per page so multi-page PDF fits cleanly inside limit
+        val pdfBudgetPerPage = if (options.targetMaxBytes > 0L) {
+            val overhead = 3500L + pageCount * 1200L
+            max(12_000L, ((options.targetMaxBytes - overhead).coerceAtLeast(12_000L) / pageCount))
+        } else {
+            0L
+        }
+        val jpgBudgetPerPage = if (options.targetMaxBytes > 0L) {
+            max(12_000L, (options.targetMaxBytes * 97L) / 100L)
+        } else {
+            0L
+        }
+
+        var totalPdfJpegBytes = 0L
+        var totalJpgBytes = 0L
+        var appliedQ = options.qualityPercent
+        var longEdge = 0
+
+        pages.forEachIndexed { idx, page ->
+            val raw = BitmapFactory.decodeFile(page.processedPath) ?: return@forEachIndexed
+            val optPdf = optimizeBitmapMaxClarity(raw, options.qualityPercent, pdfBudgetPerPage, options.watermarkText)
+            totalPdfJpegBytes += optPdf.bytes.size
+            if (idx == 0) {
+                appliedQ = optPdf.appliedQuality
+                longEdge = max(optPdf.width, optPdf.height)
+            }
+            if (pdfBudgetPerPage == jpgBudgetPerPage) {
+                totalJpgBytes += optPdf.bytes.size
+            } else {
+                val optJpg = optimizeBitmapMaxClarity(raw, options.qualityPercent, jpgBudgetPerPage, options.watermarkText)
+                totalJpgBytes += optJpg.bytes.size
+            }
+            raw.recycle()
+        }
+
+        val estPdfBytes = totalPdfJpegBytes + 3200L + pageCount * 1100L
+        return ExportSizeEstimate(
+            pdfBytes = estPdfBytes,
+            jpgBytes = totalJpgBytes,
+            clarityLabel = clarityLabelFor(appliedQ, longEdge),
+            appliedQuality = appliedQ,
+            longEdgePx = longEdge
+        )
+    }
+
+    // Exports scanned pages to a Max-Clarity PDF using unified ExportOptions (50..100% quality, Custom KB target,
+    // watermark, and optional invisible Searchable PDF OCR text layer!)
+    suspend fun exportPagesToPdfWithOptions(
+        context: Context,
+        pages: List<ScanPage>,
+        title: String,
+        options: ExportOptions,
+        pageSetup: PageSetupConfig = PageSetupConfig()
+    ): File {
+        val pageCount = max(1, pages.size)
+        val initialBudgetPerPage = if (options.targetMaxBytes > 0L) {
+            val overhead = 4200L + pageCount * 1400L
+            max(12_000L, ((options.targetMaxBytes - overhead).coerceAtLeast(12_000L) / pageCount))
+        } else {
+            0L
+        }
+
+        var file = buildPdfWithOptimizer(
+            context = context,
+            pages = pages,
+            title = title,
+            qualityPercent = options.qualityPercent,
+            budgetPerPage = initialBudgetPerPage,
+            pageSetup = pageSetup,
+            watermarkText = options.watermarkText,
+            searchablePdf = options.searchablePdf
+        )
+
+        // Exact verification pass: if PDF container wrapper pushed slightly over targetMaxBytes, tighten 12% and rebuild
+        if (options.targetMaxBytes > 0L && file.length() > options.targetMaxBytes && initialBudgetPerPage > 14_000L) {
+            val ratio = (options.targetMaxBytes.toFloat() / max(1L, file.length()).toFloat()) * 0.90f
+            val tightenedBudget = max(10_000L, (initialBudgetPerPage * ratio).toLong())
+            file = buildPdfWithOptimizer(
+                context = context,
+                pages = pages,
+                title = title,
+                qualityPercent = options.qualityPercent,
+                budgetPerPage = tightenedBudget,
+                pageSetup = pageSetup,
+                watermarkText = options.watermarkText,
+                searchablePdf = options.searchablePdf
+            )
+        }
+        return file
+    }
+
+    // Backwards-compatible synchronous PDF export wrapper used by Library quick-share & BuiltInPdfViewerDialog
     fun exportPagesToPdfFile(
         context: Context,
         pages: List<ScanPage>,
@@ -120,66 +390,68 @@ object PdfUtils {
         targetSize: TargetPdfSize = TargetPdfSize.NONE,
         watermarkText: String = ""
     ): File {
-        if (targetSize == TargetPdfSize.NONE) {
-            return buildPdfWithParams(
-                context = context,
-                pages = pages,
-                title = title,
-                jpegQuality = quality.jpegQuality,
-                scaleFactor = quality.scaleFactor,
-                pageSetup = pageSetup,
-                watermarkText = watermarkText
-            )
+        val pageCount = max(1, pages.size)
+        val budgetPerPage = if (targetSize != TargetPdfSize.NONE) {
+            val overhead = 4200L + pageCount * 1400L
+            max(12_000L, ((targetSize.maxBytes - overhead).coerceAtLeast(12_000L) / pageCount))
+        } else {
+            0L
         }
-
-        // Iteratively step down JPEG quality & resolution until PDF fits cleanly under targetSize.maxBytes
-        val presets = listOf(
-            88 to 0.95f,
-            78 to 0.85f,
-            66 to 0.75f,
-            56 to 0.65f,
-            46 to 0.56f,
-            38 to 0.48f,
-            30 to 0.40f,
-            24 to 0.34f
-        )
-
-        var lastFile = buildPdfWithParams(
+        return buildPdfSync(
             context = context,
             pages = pages,
             title = title,
-            jpegQuality = quality.jpegQuality,
-            scaleFactor = quality.scaleFactor,
+            qualityPercent = quality.jpegQuality,
+            budgetPerPage = budgetPerPage,
             pageSetup = pageSetup,
-            watermarkText = watermarkText
+            watermarkText = watermarkText,
+            ocrBoxesPerPage = emptyList()
         )
-        if (lastFile.length() <= targetSize.maxBytes) return lastFile
-
-        for ((q, scale) in presets) {
-            lastFile = buildPdfWithParams(
-                context = context,
-                pages = pages,
-                title = title,
-                jpegQuality = q,
-                scaleFactor = scale,
-                pageSetup = pageSetup,
-                watermarkText = watermarkText
-            )
-            if (lastFile.length() <= targetSize.maxBytes) {
-                return lastFile
-            }
-        }
-        return lastFile
     }
 
-    private fun buildPdfWithParams(
+    private suspend fun buildPdfWithOptimizer(
         context: Context,
         pages: List<ScanPage>,
         title: String,
-        jpegQuality: Int,
-        scaleFactor: Float,
+        qualityPercent: Int,
+        budgetPerPage: Long,
         pageSetup: PageSetupConfig,
-        watermarkText: String
+        watermarkText: String,
+        searchablePdf: Boolean
+    ): File {
+        val ocrPerPage = if (searchablePdf) {
+            pages.map { page ->
+                val bmp = BitmapFactory.decodeFile(page.processedPath)
+                if (bmp != null) {
+                    val boxes = OcrUtils.extractWordBoxes(bmp)
+                    bmp.recycle()
+                    boxes
+                } else emptyList()
+            }
+        } else {
+            emptyList()
+        }
+        return buildPdfSync(
+            context = context,
+            pages = pages,
+            title = title,
+            qualityPercent = qualityPercent,
+            budgetPerPage = budgetPerPage,
+            pageSetup = pageSetup,
+            watermarkText = watermarkText,
+            ocrBoxesPerPage = ocrPerPage
+        )
+    }
+
+    private fun buildPdfSync(
+        context: Context,
+        pages: List<ScanPage>,
+        title: String,
+        qualityPercent: Int,
+        budgetPerPage: Long,
+        pageSetup: PageSetupConfig,
+        watermarkText: String,
+        ocrBoxesPerPage: List<List<OcrUtils.OcrWordBox>>
     ): File {
         val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val safeName = sanitizeFilename(title, "LumenScan-Document")
@@ -189,22 +461,12 @@ object PdfUtils {
         try {
             pages.forEachIndexed { index, page ->
                 val raw = BitmapFactory.decodeFile(page.processedPath) ?: return@forEachIndexed
-                val scaledW = max(120, (raw.width * scaleFactor).roundToInt())
-                val scaledH = max(120, (raw.height * scaleFactor).roundToInt())
-
-                val compressedBytes = ByteArrayOutputStream().use { baos ->
-                    val scaled = if (scaledW != raw.width || scaledH != raw.height) {
-                        Bitmap.createScaledBitmap(raw, scaledW, scaledH, true)
-                    } else {
-                        raw
-                    }
-                    scaled.compress(Bitmap.CompressFormat.JPEG, jpegQuality, baos)
-                    if (scaled !== raw) scaled.recycle()
-                    baos.toByteArray()
-                }
+                val rawW = raw.width.toFloat()
+                val rawH = raw.height.toFloat()
+                val optimized = optimizeBitmapMaxClarity(raw, qualityPercent, budgetPerPage, "")
                 raw.recycle()
 
-                val decoded = BitmapFactory.decodeByteArray(compressedBytes, 0, compressedBytes.size)
+                val decoded = BitmapFactory.decodeByteArray(optimized.bytes, 0, optimized.bytes.size)
                 val imgLandscape = decoded.width > decoded.height
                 val isLandscape = when (pageSetup.orientation) {
                     PageOrientationOption.AUTO -> imgLandscape
@@ -240,6 +502,24 @@ object PdfUtils {
                 val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, index + 1).create()
                 val pdfPage = pdf.startPage(pageInfo)
                 pdfPage.canvas.drawColor(Color.WHITE)
+
+                // Draw invisible searchable OCR text layer aligned directly beneath the crisp scan bitmap
+                val words = ocrBoxesPerPage.getOrNull(index).orEmpty()
+                if (words.isNotEmpty() && rawW > 0f && rawH > 0f) {
+                    val ocrPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(1, 0, 0, 0)
+                    }
+                    val sx = destRect.width() / rawW
+                    val sy = destRect.height() / rawH
+                    for (w in words) {
+                        val hPts = max(6f, (w.bottom - w.top) * sy * 0.85f)
+                        ocrPaint.textSize = hPts
+                        val xPts = destRect.left + w.left * sx
+                        val yPts = destRect.top + w.bottom * sy
+                        pdfPage.canvas.drawText(w.text, xPts, yPts, ocrPaint)
+                    }
+                }
+
                 pdfPage.canvas.drawBitmap(
                     decoded,
                     null,
@@ -262,60 +542,45 @@ object PdfUtils {
         return outFile
     }
 
-    // Renders each requested ScanPage into high-resolution shareable JPEG files (with optional watermark)
-    fun exportPagesToJpegFiles(
+    // Exports each ScanPage to crisp Max-Clarity shareable JPG files respecting 50..100% quality & Custom KB target!
+    fun exportPagesToJpegWithOptions(
         context: Context,
         pages: List<ScanPage>,
         title: String,
-        quality: PdfQuality,
-        watermarkText: String = ""
+        options: ExportOptions
     ): List<File> {
         val outDir = File(context.cacheDir, "exports/jpg").apply { mkdirs() }
         val safeName = sanitizeFilename(title, "LumenScan")
         val files = mutableListOf<File>()
+        val targetBytes = if (options.targetMaxBytes > 0L) (options.targetMaxBytes * 97L) / 100L else 0L
 
         pages.forEachIndexed { idx, page ->
             val raw = BitmapFactory.decodeFile(page.processedPath) ?: return@forEachIndexed
-            val outBmp = if (watermarkText.isNotBlank()) {
-                val copy = raw.copy(Bitmap.Config.ARGB_8888, true)
-                raw.recycle()
-                drawDiagonalWatermark(Canvas(copy), copy.width.toFloat(), copy.height.toFloat(), watermarkText)
-                copy
-            } else {
-                raw
-            }
+            val optimized = optimizeBitmapMaxClarity(raw, options.qualityPercent, targetBytes, options.watermarkText)
+            raw.recycle()
             val suffix = if (pages.size > 1) "_p${idx + 1}" else ""
             val target = File(outDir, "${safeName}${suffix}.jpg")
-            FileOutputStream(target).use { fos ->
-                outBmp.compress(Bitmap.CompressFormat.JPEG, quality.jpegQuality, fos)
-            }
-            outBmp.recycle()
+            FileOutputStream(target).use { fos -> fos.write(optimized.bytes) }
             files.add(target)
         }
         return files
     }
 
-    // Saves scanned pages directly into the phone Gallery (Pictures/LumenScan) via MediaStore
-    fun savePagesToGallery(
+    // Saves Max-Clarity JPG pages directly into phone Gallery (Pictures/LumenScan) respecting 50..100% quality & Custom KB!
+    fun savePagesToGalleryWithOptions(
         context: Context,
         pages: List<ScanPage>,
         title: String,
-        quality: PdfQuality,
-        watermarkText: String = ""
+        options: ExportOptions
     ): Int {
         val safeName = sanitizeFilename(title, "LumenScan")
         var savedCount = 0
+        val targetBytes = if (options.targetMaxBytes > 0L) (options.targetMaxBytes * 97L) / 100L else 0L
 
         pages.forEachIndexed { idx, page ->
             val raw = BitmapFactory.decodeFile(page.processedPath) ?: return@forEachIndexed
-            val outBmp = if (watermarkText.isNotBlank()) {
-                val copy = raw.copy(Bitmap.Config.ARGB_8888, true)
-                raw.recycle()
-                drawDiagonalWatermark(Canvas(copy), copy.width.toFloat(), copy.height.toFloat(), watermarkText)
-                copy
-            } else {
-                raw
-            }
+            val optimized = optimizeBitmapMaxClarity(raw, options.qualityPercent, targetBytes, options.watermarkText)
+            raw.recycle()
 
             val suffix = if (pages.size > 1) "_P${idx + 1}" else ""
             val displayName = "${safeName}${suffix}_${System.currentTimeMillis() % 10000}.jpg"
@@ -331,7 +596,7 @@ object PdfUtils {
                     val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                         ?: return@runCatching false
                     context.contentResolver.openOutputStream(uri)?.use { out ->
-                        outBmp.compress(Bitmap.CompressFormat.JPEG, quality.jpegQuality, out)
+                        out.write(optimized.bytes)
                     }
                     values.clear()
                     values.put(MediaStore.Images.Media.IS_PENDING, 0)
@@ -344,18 +609,42 @@ object PdfUtils {
                         "LumenScan"
                     ).apply { mkdirs() }
                     val file = File(dir, displayName)
-                    FileOutputStream(file).use { out ->
-                        outBmp.compress(Bitmap.CompressFormat.JPEG, quality.jpegQuality, out)
-                    }
+                    FileOutputStream(file).use { out -> out.write(optimized.bytes) }
                     true
                 }
             }.getOrDefault(false)
 
-            outBmp.recycle()
             if (written) savedCount++
         }
         return savedCount
     }
+
+    // Backwards-compatible JPG helpers
+    fun exportPagesToJpegFiles(
+        context: Context,
+        pages: List<ScanPage>,
+        title: String,
+        quality: PdfQuality,
+        watermarkText: String = ""
+    ): List<File> = exportPagesToJpegWithOptions(
+        context = context,
+        pages = pages,
+        title = title,
+        options = ExportOptions(qualityPercent = quality.jpegQuality, watermarkText = watermarkText)
+    )
+
+    fun savePagesToGallery(
+        context: Context,
+        pages: List<ScanPage>,
+        title: String,
+        quality: PdfQuality,
+        watermarkText: String = ""
+    ): Int = savePagesToGalleryWithOptions(
+        context = context,
+        pages = pages,
+        title = title,
+        options = ExportOptions(qualityPercent = quality.jpegQuality, watermarkText = watermarkText)
+    )
 
     // Saves a generated PDF file directly into device Downloads/LumenScan folder via MediaStore
     fun savePdfToDownloads(context: Context, sourcePdf: File, displayName: String): Boolean {

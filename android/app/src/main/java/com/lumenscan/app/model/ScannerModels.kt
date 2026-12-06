@@ -97,10 +97,22 @@ enum class PdfQuality(val label: String, val jpegQuality: Int, val scaleFactor: 
 // Target file size presets for portal uploads (e.g. exam, scholarship, and KYC forms)
 enum class TargetPdfSize(val label: String, val maxBytes: Long) {
     NONE("No Limit", 0L),
-    KB_200("< 200 KB", 195L * 1024L),
-    KB_500("< 500 KB", 490L * 1024L),
-    MB_1("< 1 MB", 990L * 1024L)
+    KB_100("< 100 KB", 98L * 1024L),
+    KB_200("< 200 KB", 196L * 1024L),
+    KB_500("< 500 KB", 492L * 1024L),
+    MB_1("< 1 MB", 995L * 1024L)
 }
+
+// Unified Export Options shared across PDF & JPG Save/Share/Drive/Print:
+// Supports 50..100% continuous quality slider, preset or custom target KB limit,
+// optional privacy watermark, and invisible searchable OCR text layer inside PDFs.
+data class ExportOptions(
+    val qualityPercent: Int = 90,
+    val targetMaxBytes: Long = 0L,
+    val targetLabel: String = "No Limit",
+    val watermarkText: String = "",
+    val searchablePdf: Boolean = false
+)
 
 enum class PageSizeOption(val label: String, val shortPts: Int, val longPts: Int) {
     AUTO("Auto Fit", 0, 0),
@@ -149,7 +161,8 @@ data class ScanPage(
     val brightness: Float = 0f,
     val contrast: Float = 0f,
     val sharpness: Float = 28f,
-    val flatbedDewarp: Boolean = true
+    val flatbedDewarp: Boolean = true,
+    val fineStraightenDeg: Float = 0f
 )
 
 data class SavedDocument(

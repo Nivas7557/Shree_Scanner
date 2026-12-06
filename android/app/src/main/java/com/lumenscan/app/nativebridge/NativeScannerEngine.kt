@@ -55,6 +55,7 @@ object NativeScannerEngine {
         sharpness: Float,
         flatbedDewarp: Boolean,
         ocrSkewHintDeg: Float,
+        manualSkewDeg: Float,
         outBitmap: Bitmap
     )
 
@@ -103,6 +104,7 @@ object NativeScannerEngine {
         sharpness: Float,
         flatbedDewarp: Boolean = true,
         ocrSkewHintDeg: Float = 0f,
+        manualSkewDeg: Float = 0f,
         maxOutputDim: Int = 2400
     ): Bitmap = warpInternal(
         source = source,
@@ -113,6 +115,7 @@ object NativeScannerEngine {
         sharpness = sharpness,
         flatbedDewarp = flatbedDewarp,
         ocrSkewHintDeg = ocrSkewHintDeg,
+        manualSkewDeg = manualSkewDeg,
         maxOutputDim = maxOutputDim
     )
 
@@ -121,6 +124,7 @@ object NativeScannerEngine {
         source: Bitmap,
         mesh: EdgeMesh,
         flatbedDewarp: Boolean = true,
+        manualSkewDeg: Float = 0f,
         maxOutputDim: Int = 2400
     ): Bitmap = warpInternal(
         source = source,
@@ -131,6 +135,7 @@ object NativeScannerEngine {
         sharpness = 18f,
         flatbedDewarp = flatbedDewarp,
         ocrSkewHintDeg = 0f,
+        manualSkewDeg = manualSkewDeg,
         maxOutputDim = maxOutputDim
     )
 
@@ -143,6 +148,7 @@ object NativeScannerEngine {
         sharpness: Float,
         flatbedDewarp: Boolean,
         ocrSkewHintDeg: Float,
+        manualSkewDeg: Float,
         maxOutputDim: Int
     ): Bitmap {
         val rgba = ensureArgb8888(source)
@@ -184,6 +190,7 @@ object NativeScannerEngine {
             sharpness = sharpness,
             flatbedDewarp = flatbedDewarp,
             ocrSkewHintDeg = ocrSkewHintDeg,
+            manualSkewDeg = manualSkewDeg,
             outBitmap = outBitmap
         )
         if (rgba !== source) rgba.recycle()

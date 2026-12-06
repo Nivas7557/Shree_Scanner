@@ -1,6 +1,12 @@
 package com.lumenscan.app.ui.components
 
 import android.graphics.Bitmap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,22 +17,27 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
@@ -34,21 +45,21 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
-import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.WaterDrop
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,33 +67,49 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.lumenscan.app.model.DocumentFolders
+import com.lumenscan.app.model.ExportOptions
 import com.lumenscan.app.model.PageMarginOption
 import com.lumenscan.app.model.PageSetupConfig
 import com.lumenscan.app.model.PageSizeOption
 import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.model.ScanPage
 import com.lumenscan.app.model.TargetPdfSize
-import com.lumenscan.app.ui.theme.GlossPanel
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
+import com.lumenscan.app.utils.ExportSizeEstimate
 import com.lumenscan.app.utils.PdfUtils
 import com.lumenscan.app.utils.ScanStorage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
-// Post-Filter LumenScan Document Export Hub:
-// Provides Save to Gallery (JPG), Save PDF to Downloads, Share JPG, Share PDF,
-// Target KB/MB Compressor, Privacy Watermark, Direct Print, and Cloud/System Drive Save.
+private enum class ExportSheetMode {
+    NONE,
+    OPTIONS,
+    SHARE,
+    DRIVE,
+    FOLDER
+}
+
+// Redesigned Zero-Scroll Document Export Hub:
+// - Compact 1-line title/folder header + live PDF/JPG size summary strip
+// - Clean 2-column visual page grid (tap any page to re-edit, plus inline Add Page tile)
+// - Fixed bottom bar with 5 balanced medium action tiles (Save JPG, Save PDF, Share, Drive, Size/PDF)
+// - On-demand translucent overlay sheet featuring 50..100% live Quality Slider, real-time KB readout,
+//   Preset + Custom KB/MB target size optimizer, Searchable PDF toggle, Page Setup, and Privacy Watermark
 @Composable
 fun DocumentExportHubScreen(
     pages: List<ScanPage>,
@@ -99,387 +126,891 @@ fun DocumentExportHubScreen(
     onPageSetupChange: (PageSetupConfig) -> Unit,
     onEditPageInStudio: (Int) -> Unit,
     onAddMorePages: () -> Unit,
-    onSaveToGalleryJpg: (PdfQuality, String) -> Unit,
-    onSavePdfToDownloads: (PdfQuality, TargetPdfSize, String) -> Unit,
-    onShareJpg: (PdfQuality, String) -> Unit,
-    onSharePdf: (PdfQuality, TargetPdfSize, String) -> Unit,
-    onSaveViaSystemPicker: (PdfQuality, TargetPdfSize, String) -> Unit,
-    onUploadDirectDrive: (PdfQuality, TargetPdfSize, String) -> Unit,
-    onPrintPdf: (PdfQuality, TargetPdfSize, String) -> Unit,
-    onSaveToLibrary: () -> Unit
+    onSaveToGalleryJpg: (ExportOptions) -> Unit,
+    onSavePdfToDownloads: (ExportOptions) -> Unit,
+    onShareJpg: (ExportOptions) -> Unit,
+    onSharePdf: (ExportOptions) -> Unit,
+    onSaveViaSystemPicker: (ExportOptions) -> Unit,
+    onUploadDirectDrive: (ExportOptions) -> Unit,
+    onPrintPdf: (ExportOptions) -> Unit
 ) {
-    val context = LocalContext.current
-    var quality by remember(defaultQuality) { mutableStateOf(defaultQuality) }
-    var targetSize by remember { mutableStateOf(TargetPdfSize.NONE) }
+    // Unified export state (50..100% slider, preset or custom KB target, watermark, searchable OCR PDF)
+    var qualitySlider by remember(defaultQuality) {
+        mutableFloatStateOf(defaultQuality.jpegQuality.coerceIn(50, 100).toFloat())
+    }
+    var targetMaxBytes by remember { mutableStateOf(0L) }
+    var targetLabel by remember { mutableStateOf("No Limit") }
+    var isCustomTargetOpen by remember { mutableStateOf(false) }
+    var customSizeText by remember { mutableStateOf("150") }
+    var customUnitIsMb by remember { mutableStateOf(false) }
     var watermarkText by remember(defaultWatermark) { mutableStateOf(defaultWatermark) }
-    var livePdfSizeBytes by remember { mutableLongStateOf(0L) }
+    var searchablePdf by remember { mutableStateOf(false) }
 
-    // Estimate exact compiled PDF file size whenever quality, target limit, or page setup changes
-    LaunchedEffect(pages, quality, targetSize, pageSetup, watermarkText) {
-        if (pages.isEmpty()) return@LaunchedEffect
-        livePdfSizeBytes = withContext(Dispatchers.IO) {
-            runCatching {
-                val f = PdfUtils.exportPagesToPdfFile(
-                    context = context,
-                    pages = pages,
-                    title = documentTitle,
-                    quality = quality,
-                    pageSetup = pageSetup,
-                    targetSize = targetSize,
-                    watermarkText = watermarkText
-                )
-                f.length()
-            }.getOrDefault(0L)
-        }
+    var activeSheet by remember { mutableStateOf(ExportSheetMode.NONE) }
+    var estimating by remember { mutableStateOf(false) }
+    var sizeEstimate by remember { mutableStateOf<ExportSizeEstimate?>(null) }
+
+    val currentOptions = remember(qualitySlider, targetMaxBytes, targetLabel, watermarkText, searchablePdf) {
+        ExportOptions(
+            qualityPercent = qualitySlider.roundToInt().coerceIn(50, 100),
+            targetMaxBytes = targetMaxBytes,
+            targetLabel = targetLabel,
+            watermarkText = watermarkText,
+            searchablePdf = searchablePdf
+        )
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        // 1. Document Summary + Page Filmstrip + Folder Tag
-        item {
-            GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+    // Live debounced real-time file size calculation whenever slider, target KB, or watermark changes
+    LaunchedEffect(pages, currentOptions) {
+        if (pages.isEmpty()) {
+            sizeEstimate = null
+            return@LaunchedEffect
+        }
+        estimating = true
+        delay(120L)
+        val est = withContext(Dispatchers.Default) {
+            runCatching { PdfUtils.estimateExportSizes(pages, currentOptions) }.getOrNull()
+        }
+        sizeEstimate = est
+        estimating = false
+    }
+
+    val cardBg = if (darkTheme) Color(0xFF101724) else Color(0xFFFFFFFF)
+    val sheetBg = if (darkTheme) Color(0xF20D1320) else Color(0xFAFFFFFF)
+    val subtleFill = if (darkTheme) Color(0xFF162032) else Color(0xFFF1F5F9)
+    val borderCol = if (darkTheme) Color(0xFF223047) else Color(0xFFE2E8F0)
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // 1. Compact 1-Line Document Title + Folder Pill
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = cardBg,
+                border = BorderStroke(1.dp, borderCol),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = null,
+                        tint = LumenSky,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    BasicTextField(
+                        value = documentTitle,
+                        onValueChange = onTitleChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.titleSmall.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        ),
+                        cursorBrush = SolidColor(LumenSky),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(LumenSky.copy(alpha = 0.14f))
+                            .border(0.75.dp, LumenSky.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                            .clickable {
+                                activeSheet = if (activeSheet == ExportSheetMode.FOLDER) ExportSheetMode.NONE else ExportSheetMode.FOLDER
+                            }
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = "Document Ready · ${pages.size} ${if (pages.size == 1) "Page" else "Pages"}",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                            text = "$documentFolder ▾",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = LumenSky,
+                            maxLines = 1
                         )
-                        if (livePdfSizeBytes > 0L) {
+                    }
+                }
+            }
+
+            // 2. Live Export Size & Quality Summary Pill (tap to open 50..100% Quality Slider & Custom KB sheet)
+            Surface(
+                shape = RoundedCornerShape(11.dp),
+                color = subtleFill,
+                border = BorderStroke(1.dp, borderCol),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(11.dp))
+                    .clickable {
+                        activeSheet = if (activeSheet == ExportSheetMode.OPTIONS) ExportSheetMode.NONE else ExportSheetMode.OPTIONS
+                    }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "${pageSetup.pageSize.label} · ${
+                                if (targetMaxBytes > 0L) targetLabel else "Q ${currentOptions.qualityPercent}%"
+                            }",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        sizeEstimate?.let { est ->
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(6.dp))
                                     .background(LumenEmerald.copy(alpha = 0.16f))
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = "PDF: ${PdfUtils.formatBytes(livePdfSizeBytes)}",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = est.clarityLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                     color = LumenEmerald
                                 )
                             }
                         }
                     }
 
-                    OutlinedTextField(
-                        value = documentTitle,
-                        onValueChange = onTitleChange,
-                        label = { Text("Document Name") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    // Folder category chips
                     Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Text("Folder:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        DocumentFolders.ASSIGNABLE.forEach { folder ->
-                            FilterChip(
-                                selected = documentFolder == folder,
-                                onClick = { onFolderChange(folder) },
-                                label = { Text(folder, maxLines = 1) }
+                        if (estimating) {
+                            CircularProgressIndicator(
+                                color = LumenSky,
+                                strokeWidth = 1.8.dp,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                        val est = sizeEstimate
+                        Text(
+                            text = if (est != null && est.pdfBytes > 0L) {
+                                "PDF ${PdfUtils.formatBytes(est.pdfBytes)} · JPG ${PdfUtils.formatBytes(est.jpgBytes)} ▾"
+                            } else {
+                                "Size & Quality ▾"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = LumenSky,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // 3. Clean 2-Column Visual Page Grid (takes 70%+ of screen, zero cluttered button walls!)
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                itemsIndexed(pages, key = { idx, p -> "${p.id}_$idx" }) { index, page ->
+                    val thumb: Bitmap? = remember(page.processedPath) {
+                        ScanStorage.decodeSampledBitmap(page.processedPath, 540)
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onEditPageInStudio(index) }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(0.74f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White)
+                                .border(1.dp, borderCol, RoundedCornerShape(12.dp))
+                        ) {
+                            if (thumb != null) {
+                                Image(
+                                    bitmap = thumb.asImageBitmap(),
+                                    contentDescription = "Page ${index + 1}",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            // Subtle page badge & tap-to-edit icon
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(6.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xC8080D16))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = String.format("%02d", index + 1),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(6.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xB8080D16))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "Edit",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = LumenSky
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Inline "+ Add Pages" card right beside scanned pages
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(0.74f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(subtleFill)
+                            .border(1.2.dp, LumenSky.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                            .clickable(onClick = onAddMorePages),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(LumenSky.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Add,
+                                    contentDescription = "Add pages",
+                                    tint = LumenSky,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Text(
+                                text = "Add Pages",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = LumenSky
                             )
                         }
                     }
+                }
+            }
 
-                    // Horizontal page previews (tap any page to re-edit in Filter Studio)
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        itemsIndexed(pages) { index, page ->
-                            val thumb: Bitmap? = remember(page.processedPath) {
-                                ScanStorage.decodeSampledBitmap(page.processedPath, 360)
-                            }
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.clickable { onEditPageInStudio(index) }
+            // 4. Fixed 5-Tile Action Strip (1 Single Balanced Row — Zero Vertical Scrolling!)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = cardBg,
+                border = BorderStroke(1.dp, borderCol),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CompactExportTile(
+                        icon = Icons.Default.PhotoLibrary,
+                        label = "Save JPG",
+                        accent = LumenEmerald,
+                        active = false,
+                        onClick = {
+                            activeSheet = ExportSheetMode.NONE
+                            onSaveToGalleryJpg(currentOptions)
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    CompactExportTile(
+                        icon = Icons.Default.Download,
+                        label = "Save PDF",
+                        accent = LumenSky,
+                        active = false,
+                        onClick = {
+                            activeSheet = ExportSheetMode.NONE
+                            onSavePdfToDownloads(currentOptions)
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    CompactExportTile(
+                        icon = Icons.Default.Share,
+                        label = "Share",
+                        accent = LumenSky,
+                        active = activeSheet == ExportSheetMode.SHARE,
+                        onClick = {
+                            activeSheet = if (activeSheet == ExportSheetMode.SHARE) ExportSheetMode.NONE else ExportSheetMode.SHARE
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    CompactExportTile(
+                        icon = Icons.Default.CloudUpload,
+                        label = "Drive",
+                        accent = LumenSky,
+                        active = activeSheet == ExportSheetMode.DRIVE,
+                        onClick = {
+                            activeSheet = if (activeSheet == ExportSheetMode.DRIVE) ExportSheetMode.NONE else ExportSheetMode.DRIVE
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    CompactExportTile(
+                        icon = Icons.Default.Tune,
+                        label = "Size/PDF",
+                        accent = LumenEmerald,
+                        active = activeSheet == ExportSheetMode.OPTIONS,
+                        onClick = {
+                            activeSheet = if (activeSheet == ExportSheetMode.OPTIONS) ExportSheetMode.NONE else ExportSheetMode.OPTIONS
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // Scrim behind open bottom overlay sheet so tapping outside dismisses cleanly
+        if (activeSheet != ExportSheetMode.NONE) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x66000000))
+                    .clickable { activeSheet = ExportSheetMode.NONE }
+            )
+        }
+
+        // 5. Floating On-Demand Bottom Sheet (Quality 50..100% Slider + Custom KB / Share / Drive / Folder)
+        androidx.compose.animation.AnimatedVisibility(
+            visible = activeSheet != ExportSheetMode.NONE,
+            enter = fadeIn(tween(160)) + slideInVertically(tween(200)) { it / 2 },
+            exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = sheetBg,
+                border = BorderStroke(1.dp, borderCol),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                when (activeSheet) {
+                    ExportSheetMode.OPTIONS -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 460.dp)
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            // Sheet Header
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(
+                                Text(
+                                    text = "Quality, File Size & PDF Setup",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Close",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier
-                                        .width(82.dp)
-                                        .aspectRatio(0.74f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Color.White)
-                                        .border(1.5.dp, LumenSky.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                        .size(20.dp)
+                                        .clickable { activeSheet = ExportSheetMode.NONE }
+                                )
+                            }
+
+                            // Continuous 50..100% Quality Slider + Real-Time Exact PDF & JPG Size Badge
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(subtleFill)
+                                    .border(0.75.dp, borderCol, RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    if (thumb != null) {
-                                        Image(
-                                            bitmap = thumb.asImageBitmap(),
-                                            contentDescription = "Page ${index + 1}",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = if (targetMaxBytes > 0L) "Auto Quality (${sizeEstimate?.appliedQuality ?: currentOptions.qualityPercent}%)"
+                                            else "Quality: ${currentOptions.qualityPercent}%",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                        sizeEstimate?.let { est ->
+                                            Text(
+                                                text = "· ${est.clarityLabel}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = LumenEmerald
+                                            )
+                                        }
+                                    }
+
+                                    val est = sizeEstimate
+                                    Text(
+                                        text = when {
+                                            estimating -> "Calculating…"
+                                            est != null -> "PDF ${PdfUtils.formatBytes(est.pdfBytes)} | JPG ${PdfUtils.formatBytes(est.jpgBytes)}"
+                                            else -> ""
+                                        },
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = LumenSky
+                                    )
+                                }
+
+                                Slider(
+                                    value = qualitySlider,
+                                    onValueChange = { v ->
+                                        qualitySlider = v
+                                        // Dragging slider manually switches cleanly from fixed KB target to manual quality
+                                        if (targetMaxBytes > 0L) {
+                                            targetMaxBytes = 0L
+                                            targetLabel = "No Limit"
+                                            isCustomTargetOpen = false
+                                        }
+                                    },
+                                    valueRange = 50f..100f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = LumenSky,
+                                        activeTrackColor = LumenSkyDeep
+                                    ),
+                                    modifier = Modifier.height(30.dp)
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("50% Compact", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("75% Sharp", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("100% Max HD", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+
+                            // Target File Size Presets + Custom KB/MB Input (Max-Clarity Letters-First Engine)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Target File Size Limit (PDF & JPG Max-Clarity Fit)",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    TargetPdfSize.entries.forEach { preset ->
+                                        val sel = !isCustomTargetOpen && targetMaxBytes == preset.maxBytes && targetLabel == preset.label
+                                        SlimOptionChip(
+                                            text = preset.label,
+                                            selected = sel,
+                                            darkTheme = darkTheme,
+                                            borderCol = borderCol,
+                                            subtleFill = subtleFill
+                                        ) {
+                                            isCustomTargetOpen = false
+                                            targetMaxBytes = preset.maxBytes
+                                            targetLabel = preset.label
+                                        }
+                                    }
+                                    val customSel = isCustomTargetOpen || (targetMaxBytes > 0L && TargetPdfSize.entries.none { it.label == targetLabel })
+                                    SlimOptionChip(
+                                        text = if (customSel && !isCustomTargetOpen) targetLabel else "Custom…",
+                                        selected = customSel,
+                                        darkTheme = darkTheme,
+                                        borderCol = borderCol,
+                                        subtleFill = subtleFill
+                                    ) {
+                                        isCustomTargetOpen = !isCustomTargetOpen
+                                    }
+                                }
+
+                                // Inline Custom Size KB/MB input box
+                                if (isCustomTargetOpen) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(subtleFill)
+                                            .border(0.75.dp, LumenSky.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text("Max:", style = MaterialTheme.typography.labelMedium)
+                                        BasicTextField(
+                                            value = customSizeText,
+                                            onValueChange = { raw ->
+                                                val clean = raw.filter { it.isDigit() || it == '.' }.take(6)
+                                                customSizeText = clean
+                                            },
+                                            singleLine = true,
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            cursorBrush = SolidColor(LumenSky),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(cardBg)
+                                                .border(0.75.dp, borderCol, RoundedCornerShape(8.dp))
+                                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                        )
+                                        // KB / MB toggle pill
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(LumenSky.copy(alpha = 0.16f))
+                                                .clickable { customUnitIsMb = !customUnitIsMb }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = if (customUnitIsMb) "MB" else "KB",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = LumenSky
+                                            )
+                                        }
+                                        // Apply Custom Limit
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(LumenEmerald)
+                                                .clickable {
+                                                    val parsed = customSizeText.toDoubleOrNull()
+                                                    if (parsed != null && parsed > 0.0) {
+                                                        val bytes = if (customUnitIsMb) {
+                                                            (parsed * 1024.0 * 1024.0).toLong().coerceAtLeast(30_000L)
+                                                        } else {
+                                                            (parsed * 1024.0).toLong().coerceAtLeast(30_000L)
+                                                        }
+                                                        val unitStr = if (customUnitIsMb) "MB" else "KB"
+                                                        targetMaxBytes = bytes
+                                                        targetLabel = "≤ ${customSizeText.trim()} $unitStr"
+                                                        isCustomTargetOpen = false
+                                                    }
+                                                }
+                                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = "Apply",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Page Size & Margin Row
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Page:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                PageSizeOption.entries.forEach { sz ->
+                                    SlimOptionChip(
+                                        text = sz.label,
+                                        selected = pageSetup.pageSize == sz,
+                                        darkTheme = darkTheme,
+                                        borderCol = borderCol,
+                                        subtleFill = subtleFill
+                                    ) {
+                                        onPageSetupChange(pageSetup.copy(pageSize = sz))
+                                    }
+                                }
+                                PageMarginOption.entries.forEach { mg ->
+                                    SlimOptionChip(
+                                        text = "Margin ${mg.label}",
+                                        selected = pageSetup.margin == mg,
+                                        darkTheme = darkTheme,
+                                        borderCol = borderCol,
+                                        subtleFill = subtleFill
+                                    ) {
+                                        onPageSetupChange(pageSetup.copy(margin = mg))
+                                    }
+                                }
+                            }
+
+                            // Searchable PDF (Invisible OCR Layer) Toggle
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(subtleFill)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Searchable PDF (OCR Text Layer)", style = MaterialTheme.typography.labelMedium)
+                                    Text(
+                                        text = "Embeds selectable text inside exported PDF",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = searchablePdf,
+                                    onCheckedChange = { searchablePdf = it },
+                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LumenSkyDeep)
+                                )
+                            }
+
+                            // Compact Privacy Watermark Field + Presets
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(subtleFill)
+                                        .border(0.75.dp, borderCol, RoundedCornerShape(9.dp))
+                                        .padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                        if (watermarkText.isEmpty()) {
+                                            Text(
+                                                text = "Optional watermark (e.g. FOR VERIFICATION ONLY)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = watermarkText,
+                                            onValueChange = { watermarkText = it },
+                                            singleLine = true,
+                                            textStyle = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                                            cursorBrush = SolidColor(LumenSky),
+                                            modifier = Modifier.fillMaxWidth()
                                         )
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .padding(4.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(Color(0xCC070A10))
-                                            .padding(horizontal = 5.dp, vertical = 2.dp)
-                                    ) {
-                                        Text("P${index + 1}", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                    if (watermarkText.isNotEmpty()) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Clear",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(15.dp).clickable { watermarkText = "" }
+                                        )
                                     }
                                 }
-                                Text("Tap to Edit", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-
-                        item {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.clickable(onClick = onAddMorePages)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(82.dp)
-                                        .aspectRatio(0.74f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .border(1.5.dp, LumenSky.copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
-                                    contentAlignment = Alignment.Center
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    Icon(Icons.Default.Add, contentDescription = "Add page", tint = LumenSky, modifier = Modifier.size(28.dp))
+                                    listOf("None", "FOR VERIFICATION ONLY", "KYC PURPOSE ONLY", "CONFIDENTIAL").forEach { preset ->
+                                        val v = if (preset == "None") "" else preset
+                                        SlimOptionChip(
+                                            text = preset,
+                                            selected = watermarkText == v,
+                                            darkTheme = darkTheme,
+                                            borderCol = borderCol,
+                                            subtleFill = subtleFill
+                                        ) { watermarkText = v }
+                                    }
                                 }
-                                Text("Add Page", style = MaterialTheme.typography.labelSmall, color = LumenSky)
                             }
                         }
                     }
-                }
-            }
-        }
 
-        // 2. Primary Save & Share Action Tiles (Gallery JPG, PDF, Share JPG, Share PDF)
-        item {
-            GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "Save & Share",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        ExportActionTile(
-                            icon = Icons.Default.PhotoLibrary,
-                            title = "Save Gallery",
-                            subtitle = "High-res JPG",
-                            accent = LumenEmerald,
-                            onClick = { onSaveToGalleryJpg(quality, watermarkText) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        ExportActionTile(
-                            icon = Icons.Default.Download,
-                            title = "Save PDF",
-                            subtitle = "To Downloads",
-                            accent = LumenSky,
-                            onClick = { onSavePdfToDownloads(quality, targetSize, watermarkText) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        ExportActionTile(
-                            icon = Icons.Default.Image,
-                            title = "Share JPG",
-                            subtitle = if (pages.size > 1) "All ${pages.size} images" else "Single image",
-                            accent = LumenSky,
-                            onClick = { onShareJpg(quality, watermarkText) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        ExportActionTile(
-                            icon = Icons.Default.PictureAsPdf,
-                            title = "Share PDF",
-                            subtitle = if (livePdfSizeBytes > 0) PdfUtils.formatBytes(livePdfSizeBytes) else quality.label,
-                            accent = LumenSky,
-                            onClick = { onSharePdf(quality, targetSize, watermarkText) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { onSaveViaSystemPicker(quality, targetSize, watermarkText) },
-                            modifier = Modifier.weight(1f)
+                    ExportSheetMode.SHARE -> {
+                        val est = sizeEstimate
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text(" Save to Drive/Files", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Share or Print", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Close",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp).clickable { activeSheet = ExportSheetMode.NONE }
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SheetActionCard(
+                                    icon = Icons.Default.PictureAsPdf,
+                                    title = "Share PDF",
+                                    subtitle = est?.let { PdfUtils.formatBytes(it.pdfBytes) } ?: "Ready",
+                                    accent = LumenSky,
+                                    onClick = {
+                                        activeSheet = ExportSheetMode.NONE
+                                        onSharePdf(currentOptions)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                SheetActionCard(
+                                    icon = Icons.Default.Image,
+                                    title = "Share JPG",
+                                    subtitle = est?.let { PdfUtils.formatBytes(it.jpgBytes) } ?: "${pages.size} img",
+                                    accent = LumenEmerald,
+                                    onClick = {
+                                        activeSheet = ExportSheetMode.NONE
+                                        onShareJpg(currentOptions)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                SheetActionCard(
+                                    icon = Icons.Default.Print,
+                                    title = "Print",
+                                    subtitle = pageSetup.pageSize.label,
+                                    accent = LumenSky,
+                                    onClick = {
+                                        activeSheet = ExportSheetMode.NONE
+                                        onPrintPdf(currentOptions)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
-                        OutlinedButton(
-                            onClick = { onPrintPdf(quality, targetSize, watermarkText) },
-                            modifier = Modifier.weight(0.75f)
+                    }
+
+                    ExportSheetMode.DRIVE -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Text(" Print", maxLines = 1)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Save to Cloud Drive", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Close",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp).clickable { activeSheet = ExportSheetMode.NONE }
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SheetActionCard(
+                                    icon = Icons.Default.FolderOpen,
+                                    title = "Drive / Files",
+                                    subtitle = "Instant · No setup",
+                                    accent = LumenEmerald,
+                                    onClick = {
+                                        activeSheet = ExportSheetMode.NONE
+                                        onSaveViaSystemPicker(currentOptions)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                SheetActionCard(
+                                    icon = Icons.Default.CloudUpload,
+                                    title = if (driveUploading) "Uploading…" else "Direct Drive",
+                                    subtitle = if (isDriveConnected) "Connected" else "Sign in & upload",
+                                    accent = LumenSky,
+                                    onClick = {
+                                        if (!driveUploading) {
+                                            activeSheet = ExportSheetMode.NONE
+                                            onUploadDirectDrive(currentOptions)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                     }
 
-                    Button(
-                        enabled = !driveUploading,
-                        onClick = { onUploadDirectDrive(quality, targetSize, watermarkText) },
-                        colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Text(
-                            text = when {
-                                driveUploading -> " Uploading PDF…"
-                                isDriveConnected -> " Direct Upload to Cloud Drive"
-                                else -> " Connect Cloud Drive & Upload"
-                            },
-                            color = Color.White
-                        )
-                    }
-                }
-            }
-        }
-
-        // 3. Target File Size Compressor, Page Setup & Privacy Watermark
-        item {
-            GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Default.Compress, contentDescription = null, tint = LumenSky, modifier = Modifier.size(18.dp))
-                        Text(
-                            text = "PDF Size & Quality",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        TargetPdfSize.entries.forEach { limit ->
-                            FilterChip(
-                                selected = targetSize == limit,
-                                onClick = { targetSize = limit },
-                                label = { Text(limit.label, maxLines = 1) }
-                            )
+                    ExportSheetMode.FOLDER -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Select Folder Category", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Close",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp).clickable { activeSheet = ExportSheetMode.NONE }
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                DocumentFolders.ASSIGNABLE.forEach { folder ->
+                                    SlimOptionChip(
+                                        text = folder,
+                                        selected = documentFolder == folder,
+                                        darkTheme = darkTheme,
+                                        borderCol = borderCol,
+                                        subtleFill = subtleFill
+                                    ) {
+                                        onFolderChange(folder)
+                                        activeSheet = ExportSheetMode.NONE
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        PdfQuality.entries.forEach { q ->
-                            FilterChip(
-                                selected = quality == q,
-                                onClick = { quality = q },
-                                label = { Text(q.label, maxLines = 1) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Page:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        PageSizeOption.entries.forEach { sz ->
-                            FilterChip(
-                                selected = pageSetup.pageSize == sz,
-                                onClick = { onPageSetupChange(pageSetup.copy(pageSize = sz)) },
-                                label = { Text(sz.label, maxLines = 1) }
-                            )
-                        }
-                        PageMarginOption.entries.forEach { mg ->
-                            FilterChip(
-                                selected = pageSetup.margin == mg,
-                                onClick = { onPageSetupChange(pageSetup.copy(margin = mg)) },
-                                label = { Text("Margin: ${mg.label}", maxLines = 1) }
-                            )
-                        }
-                    }
-
-                    // Optional Privacy Watermark
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(Icons.Default.WaterDrop, contentDescription = null, tint = LumenSky, modifier = Modifier.size(16.dp))
-                        Text("Privacy Watermark (Optional)", style = MaterialTheme.typography.labelMedium)
-                    }
-
-                    OutlinedTextField(
-                        value = watermarkText,
-                        onValueChange = { watermarkText = it },
-                        placeholder = { Text("e.g. FOR VERIFICATION ONLY") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        listOf("None", "FOR VERIFICATION ONLY", "KYC PURPOSE ONLY", "CONFIDENTIAL").forEach { preset ->
-                            val value = if (preset == "None") "" else preset
-                            FilterChip(
-                                selected = watermarkText == value,
-                                onClick = { watermarkText = value },
-                                label = { Text(preset, maxLines = 1) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Finish & Save to Local Library
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { onEditPageInStudio(0) },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text(" Edit Filters")
-                }
-                Button(
-                    onClick = onSaveToLibrary,
-                    colors = ButtonDefaults.buttonColors(containerColor = LumenEmerald),
-                    modifier = Modifier.weight(1.2f)
-                ) {
-                    Icon(Icons.Default.Save, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                    Text(" Save to Library", color = Color.White)
+                    ExportSheetMode.NONE -> Unit
                 }
             }
         }
@@ -487,7 +1018,47 @@ fun DocumentExportHubScreen(
 }
 
 @Composable
-private fun ExportActionTile(
+private fun CompactExportTile(
+    icon: ImageVector,
+    label: String,
+    accent: Color,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .height(56.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(if (active) accent.copy(alpha = 0.22f) else accent.copy(alpha = 0.09f))
+            .border(
+                width = if (active) 1.2.dp else 0.75.dp,
+                color = if (active) accent else accent.copy(alpha = 0.28f),
+                shape = RoundedCornerShape(11.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 3.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(icon, contentDescription = label, tint = accent, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                fontSize = 10.5.sp
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SheetActionCard(
     icon: ImageVector,
     title: String,
     subtitle: String,
@@ -497,26 +1068,60 @@ private fun ExportActionTile(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(accent.copy(alpha = 0.12f))
-            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 12.dp, horizontal = 10.dp),
+            .padding(horizontal = 8.dp, vertical = 11.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(24.dp))
+        Icon(icon, contentDescription = title, tint = accent, modifier = Modifier.size(22.dp))
         Text(
             text = title,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-            textAlign = TextAlign.Center,
-            maxLines = 1
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
         Text(
             text = subtitle,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SlimOptionChip(
+    text: String,
+    selected: Boolean,
+    darkTheme: Boolean,
+    borderCol: Color,
+    subtleFill: Color,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (selected) LumenSky.copy(alpha = if (darkTheme) 0.24f else 0.16f) else subtleFill)
+            .border(
+                width = 1.dp,
+                color = if (selected) LumenSky else borderCol,
+                shape = RoundedCornerShape(9.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                fontSize = 11.5.sp
+            ),
+            color = if (selected) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1
         )
     }

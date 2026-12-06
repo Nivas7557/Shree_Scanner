@@ -182,6 +182,7 @@ object ScanStorage {
                     put("contrast", p.contrast.toDouble())
                     put("sharpness", p.sharpness.toDouble())
                     put("flatbedDewarp", p.flatbedDewarp)
+                    put("fineStraightenDeg", p.fineStraightenDeg.toDouble())
                     put("mesh", JSONObject().apply {
                         put("corners", serializePoints(p.mesh.corners))
                         put("top", serializePoints(p.mesh.topPoints))
@@ -210,6 +211,7 @@ object ScanStorage {
                 contrast = p.optDouble("contrast", 0.0).toFloat(),
                 sharpness = p.optDouble("sharpness", 28.0).toFloat(),
                 flatbedDewarp = p.optBoolean("flatbedDewarp", true),
+                fineStraightenDeg = p.optDouble("fineStraightenDeg", 0.0).toFloat(),
                 mesh = EdgeMesh(
                     corners = parsePoints(m.getJSONArray("corners")),
                     topPoints = parsePoints(m.getJSONArray("top")),

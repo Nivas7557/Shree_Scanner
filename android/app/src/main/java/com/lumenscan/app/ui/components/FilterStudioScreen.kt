@@ -131,8 +131,8 @@ fun FilterStudioScreen(
     onExtractOcrText: () -> Unit,
     onOpenSignatureTool: () -> Unit,
     onOpenRedactTool: () -> Unit,
-    onApplyFilter: (FilterMode, Float, Float, Float, Boolean) -> Unit,
-    onApplyFilterToAll: (FilterMode, Float, Float, Float, Boolean) -> Unit,
+    onApplyFilter: (FilterMode, Float, Float, Float, Boolean, Float) -> Unit,
+    onApplyFilterToAll: (FilterMode, Float, Float, Float, Boolean, Float) -> Unit,
     onFinishToExportHub: () -> Unit
 ) {
     val activePage = pages.getOrNull(activeIndex) ?: return
@@ -186,6 +186,7 @@ fun FilterStudioScreen(
     var contrast by remember(activePage.id, activePage.contrast) { mutableFloatStateOf(activePage.contrast) }
     var sharpness by remember(activePage.id, activePage.sharpness) { mutableFloatStateOf(activePage.sharpness) }
     var flatbedDewarp by remember(activePage.id, activePage.flatbedDewarp) { mutableStateOf(activePage.flatbedDewarp) }
+    var fineStraighten by remember(activePage.id, activePage.fineStraightenDeg) { mutableFloatStateOf(activePage.fineStraightenDeg) }
 
     val overlayBg = if (darkTheme) Color(0xC8090D16) else Color(0xDCF8FAFC)
     val dockBg = if (darkTheme) Color(0xF00D1320) else Color(0xF5FFFFFF)
@@ -364,7 +365,7 @@ fun FilterStudioScreen(
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .background(LumenSky.copy(alpha = 0.18f))
                                                 .clickable {
-                                                    onApplyFilterToAll(activePage.filter, brightness, contrast, sharpness, flatbedDewarp)
+                                                    onApplyFilterToAll(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten)
                                                 }
                                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -407,7 +408,7 @@ fun FilterStudioScreen(
                                                     shape = RoundedCornerShape(12.dp)
                                                 )
                                                 .clickable {
-                                                    onApplyFilter(mode, brightness, contrast, sharpness, flatbedDewarp)
+                                                    onApplyFilter(mode, brightness, contrast, sharpness, flatbedDewarp, fineStraighten)
                                                 }
                                                 .padding(4.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -454,19 +455,31 @@ fun FilterStudioScreen(
                                         checked = flatbedDewarp,
                                         onCheckedChange = { checked ->
                                             flatbedDewarp = checked
-                                            onApplyFilter(activePage.filter, brightness, contrast, sharpness, checked)
+                                            onApplyFilter(activePage.filter, brightness, contrast, sharpness, checked, fineStraighten)
                                         },
                                         colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LumenSkyDeep)
                                     )
                                 }
 
                                 CompactOverlaySlider(
+                                    label = "Fine Straighten",
+                                    value = fineStraighten,
+                                    valueText = if (kotlin.math.abs(fineStraighten) < 0.05f) "Auto (0.0°)" else String.format("%+.1f°", fineStraighten),
+                                    range = -3.0f..3.0f,
+                                    onValueChange = { fineStraighten = it },
+                                    onFinished = {
+                                        val snapped = if (kotlin.math.abs(fineStraighten) < 0.08f) 0f else fineStraighten
+                                        fineStraighten = snapped
+                                        onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, snapped)
+                                    }
+                                )
+                                CompactOverlaySlider(
                                     label = "Contrast",
                                     value = contrast,
                                     valueText = "${contrast.roundToInt()}",
                                     range = -35f..35f,
                                     onValueChange = { contrast = it },
-                                    onFinished = { onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp) }
+                                    onFinished = { onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten) }
                                 )
                                 CompactOverlaySlider(
                                     label = "Brightness",
@@ -474,7 +487,7 @@ fun FilterStudioScreen(
                                     valueText = "${brightness.roundToInt()}",
                                     range = -35f..35f,
                                     onValueChange = { brightness = it },
-                                    onFinished = { onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp) }
+                                    onFinished = { onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten) }
                                 )
                                 CompactOverlaySlider(
                                     label = "Sharpness",
@@ -482,12 +495,12 @@ fun FilterStudioScreen(
                                     valueText = "${sharpness.roundToInt()}%",
                                     range = 0f..100f,
                                     onValueChange = { sharpness = it },
-                                    onFinished = { onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp) }
+                                    onFinished = { onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten) }
                                 )
 
                                 if (pages.size > 1) {
                                     OutlinedButton(
-                                        onClick = { onApplyFilterToAll(activePage.filter, brightness, contrast, sharpness, flatbedDewarp) },
+                                        onClick = { onApplyFilterToAll(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten) },
                                         modifier = Modifier.fillMaxWidth().height(36.dp),
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                                     ) {

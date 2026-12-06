@@ -64,6 +64,7 @@ import com.lumenscan.app.drive.DriveAccountInfo
 import com.lumenscan.app.drive.GoogleDriveService
 import com.lumenscan.app.model.AppSettings
 import com.lumenscan.app.model.EdgeMesh
+import com.lumenscan.app.model.ExportOptions
 import com.lumenscan.app.model.FilterMode
 import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.model.SavedDocument
@@ -219,7 +220,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Core HD optical pipeline: combines on-device OCR skew angle assist with single-pass Bicubic C++ Printer Pro v3
+            // Core HD optical pipeline: combines Printed-Line Lock OCR assist + Fine Straighten + Laser Stroke Polish
             suspend fun processPageBitmap(
                 source: Bitmap,
                 mesh: EdgeMesh,
@@ -227,10 +228,11 @@ class MainActivity : ComponentActivity() {
                 brightness: Float,
                 contrast: Float,
                 sharpness: Float,
-                flatbedDewarp: Boolean
+                flatbedDewarp: Boolean,
+                fineStraightenDeg: Float = 0f
             ): Bitmap = withContext(Dispatchers.Default) {
                 var ocrSkewHint = 0f
-                if (filter == FilterMode.PRINTER && flatbedDewarp) {
+                if (filter == FilterMode.PRINTER && flatbedDewarp && kotlin.math.abs(fineStraightenDeg) < 0.05f) {
                     // Run a fast clean grayscale warp so on-device OCR measures printed line slant accurately
                     val probeBmp = NativeScannerEngine.renderForOcr(
                         source = source,
@@ -250,7 +252,8 @@ class MainActivity : ComponentActivity() {
                     sharpness = sharpness,
                     flatbedDewarp = flatbedDewarp,
                     maxOutputDim = 2400,
-                    ocrSkewHintDeg = ocrSkewHint
+                    ocrSkewHintDeg = ocrSkewHint,
+                    manualSkewDeg = fineStraightenDeg
                 )
             }
 
@@ -651,26 +654,22 @@ class MainActivity : ComponentActivity() {
                 startActivity(Intent.createChooser(shareIntent, "Share Scanned Images"))
             }
 
-            fun exportDocToDrive(
+            fun exportDocToDriveWithOptions(
                 docPages: List<ScanPage>,
                 title: String,
-                quality: PdfQuality,
-                targetSize: TargetPdfSize = TargetPdfSize.NONE,
-                watermark: String = ""
+                options: ExportOptions
             ) {
                 val action: (String) -> Unit = { token ->
                     scope.launch {
                         driveUploading = true
                         try {
                             val pdfFile = withContext(Dispatchers.IO) {
-                                PdfUtils.exportPagesToPdfFile(
+                                PdfUtils.exportPagesToPdfWithOptions(
                                     context = this@MainActivity,
                                     pages = docPages,
                                     title = title,
-                                    quality = quality,
-                                    pageSetup = appSettings.pageSetup,
-                                    targetSize = targetSize,
-                                    watermarkText = watermark
+                                    options = options,
+                                    pageSetup = appSettings.pageSetup
                                 )
                             }
                             val folderId = GoogleDriveService.ensureLumenScanFolder(token)
@@ -689,7 +688,7 @@ class MainActivity : ComponentActivity() {
                             )
                             libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
                             ScanStorage.saveDraft(this@MainActivity, null)
-                            showToast("Uploaded ${uploaded.name} to Cloud Drive")
+                            showToast("Uploaded ${uploaded.name} (${PdfUtils.formatBytes(pdfFile.length())}) to Cloud Drive")
                         } catch (_: GoogleDriveService.AuthExpiredException) {
                             driveToken = null
                             showToast("Cloud Drive session expired. Please sign in again.")
@@ -702,6 +701,25 @@ class MainActivity : ComponentActivity() {
                 }
                 val currentToken = driveToken
                 if (currentToken != null) action(currentToken) else promptDriveAuth(action)
+            }
+
+            fun exportDocToDrive(
+                docPages: List<ScanPage>,
+                title: String,
+                quality: PdfQuality,
+                targetSize: TargetPdfSize = TargetPdfSize.NONE,
+                watermark: String = ""
+            ) {
+                exportDocToDriveWithOptions(
+                    docPages = docPages,
+                    title = title,
+                    options = ExportOptions(
+                        qualityPercent = quality.jpegQuality,
+                        targetMaxBytes = targetSize.maxBytes,
+                        targetLabel = targetSize.label,
+                        watermarkText = watermark
+                    )
+                )
             }
 
             // Full-screen work stages hide bottom navigation bar so Crop & Filter Studio maximize vertical space
@@ -790,7 +808,11 @@ class MainActivity : ComponentActivity() {
                             )
                             NavigationBarItem(
                                 selected = activeTab == AppTab.SCANNER,
-                                onClick = { activeTab = AppTab.SCANNER },
+                                onClick = {
+                                    // Never land on an empty Crop/Filter/Export stage when no pages exist
+                                    if (pages.isEmpty()) scannerStage = ScannerStage.CAPTURE
+                                    activeTab = AppTab.SCANNER
+                                },
                                 icon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
                                 label = { Text("Scanner") }
                             )
@@ -1151,7 +1173,7 @@ class MainActivity : ComponentActivity() {
                                                 if (bmp != null) redactPageBitmap = bmp
                                             }
                                         },
-                                        onApplyFilter = { mode, b, c, s, dewarp ->
+                                        onApplyFilter = { mode, b, c, s, dewarp, fineDeg ->
                                             val target = pages.getOrNull(activePageIndex) ?: return@FilterStudioScreen
                                             scope.launch {
                                                 processing = true
@@ -1167,7 +1189,8 @@ class MainActivity : ComponentActivity() {
                                                         brightness = b,
                                                         contrast = c,
                                                         sharpness = s,
-                                                        flatbedDewarp = dewarp
+                                                        flatbedDewarp = dewarp,
+                                                        fineStraightenDeg = fineDeg
                                                     )
                                                     val outPath = withContext(Dispatchers.IO) {
                                                         ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
@@ -1183,6 +1206,7 @@ class MainActivity : ComponentActivity() {
                                                                 contrast = c,
                                                                 sharpness = s,
                                                                 flatbedDewarp = dewarp,
+                                                                fineStraightenDeg = fineDeg,
                                                                 processedPath = outPath
                                                             )
                                                         } else p
@@ -1192,7 +1216,7 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         },
-                                        onApplyFilterToAll = { mode, b, c, s, dewarp ->
+                                        onApplyFilterToAll = { mode, b, c, s, dewarp, fineDeg ->
                                             if (pages.isEmpty()) return@FilterStudioScreen
                                             scope.launch {
                                                 processing = true
@@ -1214,7 +1238,8 @@ class MainActivity : ComponentActivity() {
                                                             brightness = b,
                                                             contrast = c,
                                                             sharpness = s,
-                                                            flatbedDewarp = dewarp
+                                                            flatbedDewarp = dewarp,
+                                                            fineStraightenDeg = fineDeg
                                                         )
                                                         val outPath = withContext(Dispatchers.IO) {
                                                             ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
@@ -1229,6 +1254,7 @@ class MainActivity : ComponentActivity() {
                                                                 contrast = c,
                                                                 sharpness = s,
                                                                 flatbedDewarp = dewarp,
+                                                                fineStraightenDeg = fineDeg,
                                                                 processedPath = outPath
                                                             )
                                                         )
@@ -1241,153 +1267,166 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         onFinishToExportHub = {
-                                            scannerStage = ScannerStage.EXPORT_HUB
+                                            // Auto-save document into Library on Done so scans are always safely persisted
+                                            if (pages.isNotEmpty()) {
+                                                val saved = SavedDocument(
+                                                    id = activeDocId,
+                                                    title = documentTitle.trim().ifEmpty { "Scanned Document" },
+                                                    pages = pages,
+                                                    folder = documentFolder
+                                                )
+                                                libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
+                                                ScanStorage.saveDraft(this@MainActivity, null)
+                                                scannerStage = ScannerStage.EXPORT_HUB
+                                            }
                                         }
                                     )
 
-                                    ScannerStage.EXPORT_HUB -> DocumentExportHubScreen(
-                                        pages = pages,
-                                        documentTitle = documentTitle,
-                                        documentFolder = documentFolder,
-                                        darkTheme = appSettings.darkTheme,
-                                        defaultQuality = appSettings.defaultQuality,
-                                        defaultWatermark = appSettings.defaultWatermark,
-                                        pageSetup = appSettings.pageSetup,
-                                        driveUploading = driveUploading,
-                                        isDriveConnected = driveToken != null,
-                                        onTitleChange = { documentTitle = it },
-                                        onFolderChange = { documentFolder = it },
-                                        onPageSetupChange = { setup ->
-                                            updateSettings(appSettings.copy(pageSetup = setup))
-                                        },
-                                        onEditPageInStudio = { idx ->
-                                            activePageIndex = idx
-                                            scannerStage = ScannerStage.ENHANCE
-                                        },
-                                        onAddMorePages = {
-                                            scannerStage = ScannerStage.CAPTURE
-                                        },
-                                        onSaveToGalleryJpg = { quality, watermark ->
-                                            scope.launch {
-                                                val savedCount = withContext(Dispatchers.IO) {
-                                                    PdfUtils.savePagesToGallery(
-                                                        context = this@MainActivity,
-                                                        pages = pages,
-                                                        title = documentTitle,
-                                                        quality = quality,
-                                                        watermarkText = watermark
-                                                    )
-                                                }
-                                                showToast(
-                                                    if (savedCount > 0) "Saved $savedCount JPG image(s) to Gallery → LumenScan"
-                                                    else "Failed to save images to Gallery"
+                                    ScannerStage.EXPORT_HUB -> if (pages.isEmpty()) {
+                                        // Safety guard: never render an empty 0-page Export Hub
+                                        LaunchedEffect(Unit) { scannerStage = ScannerStage.CAPTURE }
+                                    } else {
+                                        DocumentExportHubScreen(
+                                            pages = pages,
+                                            documentTitle = documentTitle,
+                                            documentFolder = documentFolder,
+                                            darkTheme = appSettings.darkTheme,
+                                            defaultQuality = appSettings.defaultQuality,
+                                            defaultWatermark = appSettings.defaultWatermark,
+                                            pageSetup = appSettings.pageSetup,
+                                            driveUploading = driveUploading,
+                                            isDriveConnected = driveToken != null,
+                                            onTitleChange = { newTitle ->
+                                                documentTitle = newTitle
+                                                val saved = SavedDocument(
+                                                    id = activeDocId,
+                                                    title = newTitle.trim().ifEmpty { "Scanned Document" },
+                                                    pages = pages,
+                                                    folder = documentFolder
                                                 )
-                                            }
-                                        },
-                                        onSavePdfToDownloads = { quality, targetSize, watermark ->
-                                            scope.launch {
-                                                val ok = withContext(Dispatchers.IO) {
-                                                    val pdf = PdfUtils.exportPagesToPdfFile(
-                                                        context = this@MainActivity,
-                                                        pages = pages,
-                                                        title = documentTitle,
-                                                        quality = quality,
-                                                        pageSetup = appSettings.pageSetup,
-                                                        targetSize = targetSize,
-                                                        watermarkText = watermark
-                                                    )
-                                                    PdfUtils.savePdfToDownloads(
-                                                        context = this@MainActivity,
-                                                        sourcePdf = pdf,
-                                                        displayName = PdfUtils.sanitizeFilename(documentTitle, "LumenScan")
-                                                    )
-                                                }
-                                                showToast(
-                                                    if (ok) "Saved PDF to Downloads → LumenScan"
-                                                    else "Could not save PDF to Downloads"
+                                                libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
+                                            },
+                                            onFolderChange = { newFolder ->
+                                                documentFolder = newFolder
+                                                val saved = SavedDocument(
+                                                    id = activeDocId,
+                                                    title = documentTitle.trim().ifEmpty { "Scanned Document" },
+                                                    pages = pages,
+                                                    folder = newFolder
                                                 )
-                                            }
-                                        },
-                                        onShareJpg = { quality, watermark ->
-                                            scope.launch {
-                                                val jpgs = withContext(Dispatchers.IO) {
-                                                    PdfUtils.exportPagesToJpegFiles(
-                                                        context = this@MainActivity,
-                                                        pages = pages,
-                                                        title = documentTitle,
-                                                        quality = quality,
-                                                        watermarkText = watermark
+                                                libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
+                                            },
+                                            onPageSetupChange = { setup ->
+                                                updateSettings(appSettings.copy(pageSetup = setup))
+                                            },
+                                            onEditPageInStudio = { idx ->
+                                                activePageIndex = idx
+                                                scannerStage = ScannerStage.ENHANCE
+                                            },
+                                            onAddMorePages = {
+                                                scannerStage = ScannerStage.CAPTURE
+                                            },
+                                            onSaveToGalleryJpg = { options ->
+                                                scope.launch {
+                                                    val savedCount = withContext(Dispatchers.IO) {
+                                                        PdfUtils.savePagesToGalleryWithOptions(
+                                                            context = this@MainActivity,
+                                                            pages = pages,
+                                                            title = documentTitle,
+                                                            options = options
+                                                        )
+                                                    }
+                                                    showToast(
+                                                        if (savedCount > 0) "Saved $savedCount JPG image(s) to Gallery → LumenScan"
+                                                        else "Failed to save images to Gallery"
                                                     )
                                                 }
-                                                shareImageFiles(jpgs)
-                                            }
-                                        },
-                                        onSharePdf = { quality, targetSize, watermark ->
-                                            scope.launch {
-                                                val pdfFile = withContext(Dispatchers.IO) {
-                                                    PdfUtils.exportPagesToPdfFile(
-                                                        context = this@MainActivity,
-                                                        pages = pages,
-                                                        title = documentTitle,
-                                                        quality = quality,
-                                                        pageSetup = appSettings.pageSetup,
-                                                        targetSize = targetSize,
-                                                        watermarkText = watermark
+                                            },
+                                            onSavePdfToDownloads = { options ->
+                                                scope.launch {
+                                                    val result = withContext(Dispatchers.IO) {
+                                                        val pdf = PdfUtils.exportPagesToPdfWithOptions(
+                                                            context = this@MainActivity,
+                                                            pages = pages,
+                                                            title = documentTitle,
+                                                            options = options,
+                                                            pageSetup = appSettings.pageSetup
+                                                        )
+                                                        val ok = PdfUtils.savePdfToDownloads(
+                                                            context = this@MainActivity,
+                                                            sourcePdf = pdf,
+                                                            displayName = PdfUtils.sanitizeFilename(documentTitle, "LumenScan")
+                                                        )
+                                                        ok to pdf.length()
+                                                    }
+                                                    showToast(
+                                                        if (result.first) "Saved PDF (${PdfUtils.formatBytes(result.second)}) to Downloads → LumenScan"
+                                                        else "Could not save PDF to Downloads"
                                                     )
                                                 }
-                                                sharePdfFile(pdfFile)
-                                            }
-                                        },
-                                        onSaveViaSystemPicker = { quality, targetSize, watermark ->
-                                            scope.launch {
-                                                val pdfFile = withContext(Dispatchers.IO) {
-                                                    PdfUtils.exportPagesToPdfFile(
-                                                        context = this@MainActivity,
-                                                        pages = pages,
-                                                        title = documentTitle,
-                                                        quality = quality,
-                                                        pageSetup = appSettings.pageSetup,
-                                                        targetSize = targetSize,
-                                                        watermarkText = watermark
-                                                    )
+                                            },
+                                            onShareJpg = { options ->
+                                                scope.launch {
+                                                    val jpgs = withContext(Dispatchers.IO) {
+                                                        PdfUtils.exportPagesToJpegWithOptions(
+                                                            context = this@MainActivity,
+                                                            pages = pages,
+                                                            title = documentTitle,
+                                                            options = options
+                                                        )
+                                                    }
+                                                    shareImageFiles(jpgs)
                                                 }
-                                                pendingSystemSavePdf = pdfFile
-                                                val suggested = "${PdfUtils.sanitizeFilename(documentTitle, "LumenScan")}.pdf"
-                                                createSystemPdfLauncher.launch(suggested)
-                                            }
-                                        },
-                                        onUploadDirectDrive = { quality, targetSize, watermark ->
-                                            exportDocToDrive(pages, documentTitle, quality, targetSize, watermark)
-                                        },
-                                        onPrintPdf = { quality, targetSize, watermark ->
-                                            scope.launch {
-                                                val pdfFile = withContext(Dispatchers.IO) {
-                                                    PdfUtils.exportPagesToPdfFile(
-                                                        context = this@MainActivity,
-                                                        pages = pages,
-                                                        title = documentTitle,
-                                                        quality = quality,
-                                                        pageSetup = appSettings.pageSetup,
-                                                        targetSize = targetSize,
-                                                        watermarkText = watermark
-                                                    )
+                                            },
+                                            onSharePdf = { options ->
+                                                scope.launch {
+                                                    val pdfFile = withContext(Dispatchers.IO) {
+                                                        PdfUtils.exportPagesToPdfWithOptions(
+                                                            context = this@MainActivity,
+                                                            pages = pages,
+                                                            title = documentTitle,
+                                                            options = options,
+                                                            pageSetup = appSettings.pageSetup
+                                                        )
+                                                    }
+                                                    sharePdfFile(pdfFile)
                                                 }
-                                                PdfUtils.printPdfFile(this@MainActivity, pdfFile, documentTitle)
+                                            },
+                                            onSaveViaSystemPicker = { options ->
+                                                scope.launch {
+                                                    val pdfFile = withContext(Dispatchers.IO) {
+                                                        PdfUtils.exportPagesToPdfWithOptions(
+                                                            context = this@MainActivity,
+                                                            pages = pages,
+                                                            title = documentTitle,
+                                                            options = options,
+                                                            pageSetup = appSettings.pageSetup
+                                                        )
+                                                    }
+                                                    pendingSystemSavePdf = pdfFile
+                                                    val suggested = "${PdfUtils.sanitizeFilename(documentTitle, "LumenScan")}.pdf"
+                                                    createSystemPdfLauncher.launch(suggested)
+                                                }
+                                            },
+                                            onUploadDirectDrive = { options ->
+                                                exportDocToDriveWithOptions(pages, documentTitle, options)
+                                            },
+                                            onPrintPdf = { options ->
+                                                scope.launch {
+                                                    val pdfFile = withContext(Dispatchers.IO) {
+                                                        PdfUtils.exportPagesToPdfWithOptions(
+                                                            context = this@MainActivity,
+                                                            pages = pages,
+                                                            title = documentTitle,
+                                                            options = options,
+                                                            pageSetup = appSettings.pageSetup
+                                                        )
+                                                    }
+                                                    PdfUtils.printPdfFile(this@MainActivity, pdfFile, documentTitle)
+                                                }
                                             }
-                                        },
-                                        onSaveToLibrary = {
-                                            val saved = SavedDocument(
-                                                id = activeDocId,
-                                                title = documentTitle.trim().ifEmpty { "Scanned Document" },
-                                                pages = pages,
-                                                folder = documentFolder
-                                            )
-                                            libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
-                                            ScanStorage.saveDraft(this@MainActivity, null)
-                                            activeTab = AppTab.LIBRARY
-                                            showToast("Saved \"${saved.title}\" to ${saved.folder}")
-                                        }
-                                    )
+                                        )
+                                    }
                                 }
                             }
 
