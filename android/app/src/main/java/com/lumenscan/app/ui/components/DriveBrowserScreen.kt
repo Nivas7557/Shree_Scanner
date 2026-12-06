@@ -1,5 +1,8 @@
 package com.lumenscan.app.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
@@ -16,10 +19,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -29,6 +37,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,8 +58,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.lumenscan.app.drive.DriveAccountInfo
 import com.lumenscan.app.drive.GoogleDriveService
 import com.lumenscan.app.model.DriveFileItem
 import com.lumenscan.app.ui.theme.GlossPanel
@@ -63,11 +74,226 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+enum class DriveAuthMode {
+    AUTOMATIC,
+    MANUAL
+}
+
+@Composable
+fun DriveConnectPanel(
+    darkTheme: Boolean,
+    authBusy: Boolean,
+    authError: String?,
+    onConnectAutomatic: () -> Unit,
+    onConnectManualEmail: (String) -> Unit,
+    onConnectManualToken: (String) -> Unit,
+    onAddDeviceAccount: () -> Unit,
+    onCopyFeedback: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var mode by remember { mutableStateOf(DriveAuthMode.AUTOMATIC) }
+    var manualEmail by remember { mutableStateOf("") }
+    var manualToken by remember { mutableStateOf("") }
+    val appSha1 = remember { GoogleDriveService.getAppSigningSha1(context) }
+
+    GlossPanel(darkTheme = darkTheme, modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp)
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                Icons.Default.Cloud,
+                contentDescription = null,
+                tint = LumenSky,
+                modifier = Modifier.size(40.dp)
+            )
+            Text(
+                text = "Connect Google Drive",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+            )
+            Text(
+                text = "Choose Automatic to pick from your device's Google accounts, or Manual to enter an email or OAuth access token.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            // Mode selector: Automatic vs Manual
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+            ) {
+                FilterChip(
+                    selected = mode == DriveAuthMode.AUTOMATIC,
+                    onClick = { mode = DriveAuthMode.AUTOMATIC },
+                    label = { Text("Automatic") },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.AccountCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                )
+                FilterChip(
+                    selected = mode == DriveAuthMode.MANUAL,
+                    onClick = { mode = DriveAuthMode.MANUAL },
+                    label = { Text("Manual") },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Email,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                )
+            }
+
+            if (mode == DriveAuthMode.AUTOMATIC) {
+                Text(
+                    text = "Uses your phone's signed-in Google accounts via Google Play Services.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    enabled = !authBusy,
+                    onClick = onConnectAutomatic,
+                    colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (authBusy) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else {
+                        Text("Pick System Google Account", color = Color.White)
+                    }
+                }
+            } else {
+                // Manual Option 1: Enter Email directly
+                OutlinedTextField(
+                    value = manualEmail,
+                    onValueChange = { manualEmail = it },
+                    label = { Text("Google Account Email") },
+                    placeholder = { Text("name@gmail.com") },
+                    leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        enabled = !authBusy && manualEmail.trim().contains("@"),
+                        onClick = { onConnectManualEmail(manualEmail.trim()) },
+                        colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Connect Email", color = Color.White, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        enabled = !authBusy,
+                        onClick = onAddDeviceAccount
+                    ) {
+                        Icon(
+                            Icons.Default.PersonAdd,
+                            contentDescription = "Add Google account to phone",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                // Manual Option 2: Direct OAuth Access Token
+                Text(
+                    text = "Or connect directly with a Google OAuth 2.0 Access Token (works without Android SHA-1 setup):",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = manualToken,
+                    onValueChange = { manualToken = it },
+                    label = { Text("OAuth 2.0 Access Token") },
+                    placeholder = { Text("ya29.a0...") },
+                    leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    enabled = !authBusy && manualToken.trim().length > 12,
+                    onClick = { onConnectManualToken(manualToken.trim()) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (authBusy) "Verifying token…" else "Connect with Access Token")
+                }
+            }
+
+            if (!authError.isNullOrBlank()) {
+                Text(
+                    text = authError,
+                    color = LumenRose,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (appSha1 != null && (authError.contains("SHA-1", ignoreCase = true) ||
+                        authError.contains("10") ||
+                        authError.contains("DEVELOPER_ERROR", ignoreCase = true) ||
+                        authError.contains("28444"))
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "APK SHA-1 (for Google Cloud Android OAuth):",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = appSha1,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LumenSky,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("LumenScan SHA-1", appSha1))
+                            onCopyFeedback("Copied APK SHA-1 fingerprint")
+                        }) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy SHA-1", tint = LumenSky)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun DriveBrowserScreen(
     accessToken: String?,
+    accountInfo: DriveAccountInfo?,
     darkTheme: Boolean,
-    onConnectDrive: () -> Unit,
+    authBusy: Boolean,
+    authError: String?,
+    onConnectAutomatic: () -> Unit,
+    onConnectManualEmail: (String) -> Unit,
+    onConnectManualToken: (String) -> Unit,
+    onAddDeviceAccount: () -> Unit,
+    onCopyFeedback: (String) -> Unit,
     onSignOut: () -> Unit,
     onTokenExpired: () -> Unit,
     onImportBitmaps: (String, List<Bitmap>) -> Unit
@@ -119,31 +345,20 @@ fun DriveBrowserScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(24.dp),
+                .padding(20.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(Icons.Default.Cloud, contentDescription = null, tint = LumenSky, modifier = Modifier.size(44.dp))
-                    Text("Sync with Google Drive", style = MaterialTheme.typography.titleLarge)
-                    Text(
-                        text = "Connect your Google account to export scanned PDFs into a dedicated LumenScan folder, preview stored scans, and import Drive PDFs or images back into the editor.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Button(
-                        onClick = onConnectDrive,
-                        colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep)
-                    ) {
-                        Text("Sign in with Google", color = Color.White)
-                    }
-                }
-            }
+            DriveConnectPanel(
+                darkTheme = darkTheme,
+                authBusy = authBusy,
+                authError = authError,
+                onConnectAutomatic = onConnectAutomatic,
+                onConnectManualEmail = onConnectManualEmail,
+                onConnectManualToken = onConnectManualToken,
+                onAddDeviceAccount = onAddDeviceAccount,
+                onCopyFeedback = onCopyFeedback
+            )
         }
         return
     }
@@ -156,6 +371,25 @@ fun DriveBrowserScreen(
     ) {
         GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (accountInfo != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = accountInfo.email,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = LumenSky,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onSignOut) {
+                            Text("Sign out")
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -177,8 +411,10 @@ fun DriveBrowserScreen(
                         IconButton(onClick = { refresh() }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                         }
-                        TextButton(onClick = onSignOut) {
-                            Text("Sign out")
+                        if (accountInfo == null) {
+                            TextButton(onClick = onSignOut) {
+                                Text("Sign out")
+                            }
                         }
                     }
                 }

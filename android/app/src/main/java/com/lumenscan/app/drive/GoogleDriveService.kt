@@ -1,5 +1,10 @@
 package com.lumenscan.app.drive
 
+import android.accounts.Account
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.common.api.Scope
 import com.lumenscan.app.model.DriveFileItem
@@ -13,11 +18,20 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.security.MessageDigest
+
+data class DriveAccountInfo(
+    val email: String,
+    val displayName: String? = null
+)
 
 object GoogleDriveService {
     private const val DRIVE_API = "https://www.googleapis.com/drive/v3"
     private const val DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3"
     private const val FOLDER_NAME = "LumenScan"
+
+    const val OAUTH_SCOPE_STRING =
+        "oauth2:https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly"
 
     val SCOPES = listOf(
         Scope("https://www.googleapis.com/auth/drive.file"),
@@ -28,6 +42,51 @@ object GoogleDriveService {
         AuthorizationRequest.builder()
             .setRequestedScopes(SCOPES)
             .build()
+
+    /**
+     * Requests a Google Drive OAuth2 access token for a specific manually entered Google account email.
+     * Must be called on a background thread. Throws UserRecoverableAuthException when user consent UI is needed.
+     */
+    suspend fun getTokenForEmail(context: Context, email: String): String = withContext(Dispatchers.IO) {
+        val account = Account(email.trim(), "com.google")
+        GoogleAuthUtil.getToken(context, account, OAUTH_SCOPE_STRING)
+    }
+
+    /**
+     * Verifies an access token and fetches the connected Google account email and display name.
+     */
+    suspend fun fetchAccountInfo(token: String): DriveAccountInfo = withContext(Dispatchers.IO) {
+        val fields = URLEncoder.encode("user(emailAddress,displayName)", "UTF-8")
+        val json = requestJson(
+            url = "$DRIVE_API/about?fields=$fields",
+            token = token,
+            method = "GET"
+        )
+        val user = json.optJSONObject("user")
+        val email = user?.optString("emailAddress").orEmpty().ifBlank { "Google Drive Account" }
+        val name = user?.optString("displayName").orEmpty().ifBlank { null }
+        DriveAccountInfo(email = email, displayName = name)
+    }
+
+    /**
+     * Reads this installed APK's signing certificate SHA-1 fingerprint (useful for Android OAuth setup).
+     */
+    fun getAppSigningSha1(context: Context): String? = runCatching {
+        val pm = context.packageManager
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = info.signingInfo
+            if (signingInfo == null) null
+            else if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners
+            else signingInfo.signingCertificateHistory
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES).signatures
+        }
+        val certBytes = signatures?.firstOrNull()?.toByteArray() ?: return null
+        val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+        digest.joinToString(":") { byte -> "%02X".format(byte) }
+    }.getOrNull()
 
     suspend fun ensureLumenScanFolder(token: String): String = withContext(Dispatchers.IO) {
         val query = URLEncoder.encode(

@@ -4,7 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+val buildRunNumber = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1).coerceAtLeast(1)
+val computedVersionName = "${buildRunNumber / 100}.${(buildRunNumber / 10) % 10}.${buildRunNumber % 10}"
 val releaseKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")
 val releaseKeystorePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
 val releaseKeyAlias = System.getenv("RELEASE_KEY_ALIAS")
@@ -24,8 +25,8 @@ android {
         applicationId = "com.lumenscan.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = ciRunNumber ?: 1
-        versionName = if (ciRunNumber != null) "1.0.$ciRunNumber" else "1.0.0"
+        versionCode = buildRunNumber
+        versionName = computedVersionName
 
         externalNativeBuild {
             cmake {

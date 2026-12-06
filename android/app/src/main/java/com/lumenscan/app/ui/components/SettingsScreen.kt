@@ -57,10 +57,13 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     var storageBytes by remember { mutableLongStateOf(ScanStorage.calculateStorageBytes(context)) }
-    val versionName = remember {
+    val versionInfo = remember {
         runCatching {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0"
-        }.getOrDefault("1.0")
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            val name = info.versionName ?: "0.0.1"
+            val code = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(info)
+            "v$name (Build $code)"
+        }.getOrDefault("v0.0.1")
     }
 
     LazyColumn(
@@ -320,7 +323,7 @@ fun SettingsScreen(
                     }
 
                     Text(
-                        text = "LumenScan v$versionName · com.lumenscan.app",
+                        text = "LumenScan $versionInfo · com.lumenscan.app",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

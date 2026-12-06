@@ -87,6 +87,15 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
+      - name: Compute Version from Build Run
+        run: |
+          RUN_NUM=${{ github.run_number }}
+          MAJOR=$((RUN_NUM / 100))
+          MINOR=$(((RUN_NUM / 10) % 10))
+          PATCH=$((RUN_NUM % 10))
+          echo "APP_VERSION_NAME=${MAJOR}.${MINOR}.${PATCH}" >> "$GITHUB_ENV"
+          echo "Building LumenScan v${MAJOR}.${MINOR}.${PATCH} (versionCode=${RUN_NUM})"
+
       - name: Build Incremental Release APKs
         working-directory: android
         run: gradle assembleRelease --stacktrace
@@ -94,5 +103,5 @@ jobs:
       - name: Upload Release APKs
         uses: actions/upload-artifact@v4
         with:
-          name: LumenScan-release-apk-v1.0.${{ github.run_number }}
+          name: LumenScan-release-apk-v${{ env.APP_VERSION_NAME }}
           path: android/app/build/outputs/apk/release/*.apk
