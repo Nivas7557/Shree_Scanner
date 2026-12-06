@@ -34,13 +34,43 @@ data class LiveFrameAnalysis(
     val hasDocument: Boolean get() = corners.size == 4 && confidence >= 0.34f
 }
 
+data class NormBox(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
+) {
+    val width: Float get() = (right - left).coerceAtLeast(0f)
+    val height: Float get() = (bottom - top).coerceAtLeast(0f)
+    val centerX: Float get() = (left + right) * 0.5f
+    val centerY: Float get() = (top + bottom) * 0.5f
+}
+
+// Fast native visual AI analysis of a cropped document page (< 10ms, 100% offline):
+// docClass: 0 = Printed Text, 1 = Color Certificate / Signed Form, 2 = Photo / ID, 3 = Low-Contrast Receipt
+data class DocumentVisualAnalysis(
+    val docClass: Int,
+    val recommendedFilter: FilterMode,
+    val whitePaperRatio: Float,
+    val colorInkRatio: Float,
+    val ruledTableBoxes: List<NormBox>,
+    val graphicStampBoxes: List<NormBox>
+) {
+    val isCleanDocumentPaper: Boolean get() = docClass != 2 && whitePaperRatio >= 0.58f
+}
+
 object NativeScannerEngine {
     init {
         System.loadLibrary("lumenscan_native")
     }
 
-    // Detects document boundary using multi-channel paper likelihood & 4-side directional border lines
-    external fun nativeDetectEdges(bitmap: Bitmap): FloatArray
+    // Detects adaptive 8-20 point document contour by fusing optional ML Kit neural mask with C++ RGB contour engine
+    external fun nativeDetectEdges(
+        bitmap: Bitmap,
+        neuralMask: FloatArray?,
+        maskW: Int,
+        maskH: Int
+    ): FloatArray
 
     // Evaluates nearby paper border gradient for magnetic snapping & manual green-alignment feedback
     // handleType: 0=TL, 1=TR, 2=BR, 3=BL, 4=Top, 5=Right, 6=Bottom, 7=Left
@@ -78,6 +108,55 @@ object NativeScannerEngine {
         outBitmap: Bitmap
     )
 
+    // Analyzes document class, clean paper fraction, real ruled table grids, and stamp/signature regions in C++
+    external fun nativeAnalyzeDocumentVisuals(bitmap: Bitmap): FloatArray
+
+    // Runs fast native visual document analysis (ruled grid tables, official stamps/seals, document class)
+    fun analyzeDocumentVisuals(bitmap: Bitmap): DocumentVisualAnalysis {
+        val rgba = ensureArgb8888(bitmap)
+        val raw = nativeAnalyzeDocumentVisuals(rgba)
+        if (rgba !== bitmap) rgba.recycle()
+        if (raw.size < 6) {
+            return DocumentVisualAnalysis(0, FilterMode.PRINTER, 0.78f, 0f, emptyList(), emptyList())
+        }
+        val docClass = raw[0].roundToInt().coerceIn(0, 3)
+        val recFilterCode = raw[1].roundToInt()
+        val recFilter = FilterMode.entries.firstOrNull { it.code == recFilterCode } ?: FilterMode.PRINTER
+        val whitePaperRatio = raw[2].coerceIn(0f, 1f)
+        val colorInkRatio = raw[3].coerceIn(0f, 1f)
+
+        var cursor = 4
+        fun readBoxes(): List<NormBox> {
+            if (cursor >= raw.size) return emptyList()
+            val cnt = raw[cursor++].roundToInt().coerceIn(0, 8)
+            val list = ArrayList<NormBox>(cnt)
+            for (i in 0 until cnt) {
+                if (cursor + 3 >= raw.size) break
+                list.add(
+                    NormBox(
+                        left = raw[cursor].coerceIn(0f, 1f),
+                        top = raw[cursor + 1].coerceIn(0f, 1f),
+                        right = raw[cursor + 2].coerceIn(0f, 1f),
+                        bottom = raw[cursor + 3].coerceIn(0f, 1f)
+                    )
+                )
+                cursor += 4
+            }
+            return list
+        }
+
+        val tables = readBoxes()
+        val graphics = readBoxes()
+        return DocumentVisualAnalysis(
+            docClass = docClass,
+            recommendedFilter = recFilter,
+            whitePaperRatio = whitePaperRatio,
+            colorInkRatio = colorInkRatio,
+            ruledTableBoxes = tables,
+            graphicStampBoxes = graphics
+        )
+    }
+
     // Runs fast Y-plane edge & sharpness detection for live viewfinder guidance & smart auto-capture
     fun analyzeLiveYuv(
         yPlane: ByteArray,
@@ -109,13 +188,24 @@ object NativeScannerEngine {
         )
     }
 
-    // Runs C++ hybrid AI paper detection and returns an adaptive EdgeMesh (4..20 points total):
-    // Straight sides stay 0 extra points while curved stretches get adaptive PCHIP control knots.
-    fun detectEdges(bitmap: Bitmap): EdgeMesh {
+    // Runs on-device ML Kit Neural Subject Segmentation + C++ Mask-First Contour Tracer (Min 8 .. Max 20 points).
+    // Straight edges receive 1 exact collinear midpoint (0px PCHIP distortion); curved segments receive adaptive knots.
+    suspend fun detectEdgesWithAi(bitmap: Bitmap): EdgeMesh {
+        val neuralMask = NeuralDocumentSegmenter.segmentDocumentMask(bitmap)
+        return detectEdges(bitmap, neuralMask)
+    }
+
+    // Runs C++ hybrid AI paper detection (with optional precomputed neural foreground mask) -> Min 8..Max 20 EdgeMesh
+    fun detectEdges(bitmap: Bitmap, neuralMask: NeuralMaskResult? = null): EdgeMesh {
         val rgba = ensureArgb8888(bitmap)
-        val raw = nativeDetectEdges(rgba)
+        val raw = nativeDetectEdges(
+            bitmap = rgba,
+            neuralMask = neuralMask?.mask,
+            maskW = neuralMask?.width ?: 0,
+            maskH = neuralMask?.height ?: 0
+        )
         if (rgba !== bitmap) rgba.recycle()
-        if (raw.size < 12) return EdgeMesh.default4Point()
+        if (raw.size < 12) return EdgeMesh.default8Point()
 
         val corners = listOf(
             NormPoint(x = raw[0], y = raw[1]),

@@ -101,6 +101,7 @@ import com.lumenscan.app.utils.PdfUtils
 import com.lumenscan.app.utils.ScanStorage
 import com.lumenscan.app.utils.StructuredWordDocument
 import com.lumenscan.app.utils.WordDocumentConverter
+import com.lumenscan.app.utils.WordPageInput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -193,6 +194,8 @@ class MainActivity : ComponentActivity() {
             var pendingManualEmail by remember { mutableStateOf<String?>(null) }
             var driveUploading by remember { mutableStateOf(false) }
             var processing by remember { mutableStateOf(false) }
+            var scanningCropEdges by remember { mutableStateOf(false) }
+            var pendingAiScanPageId by remember { mutableStateOf<String?>(null) }
             var pendingDriveAction by remember { mutableStateOf<((String) -> Unit)?>(null) }
 
             // Temporary compiled PDF waiting for System Drive/Files CreateDocument picker URI
@@ -547,41 +550,56 @@ class MainActivity : ComponentActivity() {
                 val currentSettings = appSettings
                 processing = true
                 try {
+                    val goLiveAiCrop = openCropIfSingle && bitmaps.size == 1
                     val created = mutableListOf<ScanPage>()
                     for (bmp in bitmaps) {
                         val srcPath = withContext(Dispatchers.IO) {
                             ScanStorage.saveBitmapFile(this@MainActivity, "src", bmp, 96)
                         }
-                        val mesh = withContext(Dispatchers.Default) {
-                            if (currentSettings.autoDetectEdges) {
-                                NativeScannerEngine.detectEdges(bmp)
-                            } else {
-                                EdgeMesh.default8Point()
+                        if (goLiveAiCrop) {
+                            // Open Crop screen immediately so user sees the live CamScanner AI laser sweep lock onto edges!
+                            created.add(
+                                ScanPage(
+                                    sourcePath = srcPath,
+                                    processedPath = srcPath,
+                                    mesh = EdgeMesh.default8Point(),
+                                    filter = currentSettings.defaultFilter,
+                                    sharpness = 28f,
+                                    flatbedDewarp = currentSettings.flatbedDewarp
+                                )
+                            )
+                        } else {
+                            val mesh = withContext(Dispatchers.Default) {
+                                if (currentSettings.autoDetectEdges) {
+                                    NativeScannerEngine.detectEdgesWithAi(bmp)
+                                } else {
+                                    EdgeMesh.default8Point()
+                                }
                             }
-                        }
-                        val processedBmp = processPageBitmap(
-                            source = bmp,
-                            mesh = mesh,
-                            filter = currentSettings.defaultFilter,
-                            brightness = 0f,
-                            contrast = 0f,
-                            sharpness = 28f,
-                            flatbedDewarp = currentSettings.flatbedDewarp
-                        )
-                        val outPath = withContext(Dispatchers.IO) {
-                            ScanStorage.saveBitmapFile(this@MainActivity, "out", processedBmp, 96)
-                        }
-                        processedBmp.recycle()
-                        created.add(
-                            ScanPage(
-                                sourcePath = srcPath,
-                                processedPath = outPath,
+                            val processedBmp = processPageBitmap(
+                                source = bmp,
                                 mesh = mesh,
                                 filter = currentSettings.defaultFilter,
+                                brightness = 0f,
+                                contrast = 0f,
                                 sharpness = 28f,
                                 flatbedDewarp = currentSettings.flatbedDewarp
                             )
-                        )
+                            val outPath = withContext(Dispatchers.IO) {
+                                ScanStorage.saveBitmapFile(this@MainActivity, "out", processedBmp, 96)
+                            }
+                            processedBmp.recycle()
+                            created.add(
+                                ScanPage(
+                                    sourcePath = srcPath,
+                                    processedPath = outPath,
+                                    mesh = mesh,
+                                    filter = currentSettings.defaultFilter,
+                                    sharpness = 28f,
+                                    flatbedDewarp = currentSettings.flatbedDewarp
+                                )
+                            )
+                        }
                     }
 
                     if (pages.isEmpty()) {
@@ -599,10 +617,11 @@ class MainActivity : ComponentActivity() {
                     pages = pages + created
                     activePageIndex = nextIdx
                     activeTab = AppTab.SCANNER
-                    scannerStage = if (openCropIfSingle && created.size == 1) {
-                        ScannerStage.CROP
+                    if (goLiveAiCrop) {
+                        pendingAiScanPageId = if (currentSettings.autoDetectEdges) created.first().id else null
+                        scannerStage = ScannerStage.CROP
                     } else {
-                        ScannerStage.ENHANCE
+                        scannerStage = ScannerStage.ENHANCE
                     }
                 } finally {
                     processing = false
@@ -680,7 +699,7 @@ class MainActivity : ComponentActivity() {
                                 }
                                 val mesh = withContext(Dispatchers.Default) {
                                     if (currentSettings.autoDetectEdges) {
-                                        NativeScannerEngine.detectEdges(bmp)
+                                        NativeScannerEngine.detectEdgesWithAi(bmp)
                                     } else {
                                         EdgeMesh.fullFrame()
                                     }
@@ -883,21 +902,30 @@ class MainActivity : ComponentActivity() {
                 startActivity(Intent.createChooser(shareIntent, "Share Word Document (.docx)"))
             }
 
-            // Converts scanned pages into live editable Word View (Headings, Paragraphs & Tables)
+            // Converts scanned pages into live Exact-Original-Format Word View:
+            // Uses dual-channel rendering (AI Ink-Preserving OCR render + Printer Pro Visual render)
+            // so handwriting is maximally legible AND real ruled tables / official seals are preserved!
             fun openWordViewForPages(title: String, targetPages: List<ScanPage>) {
                 if (targetPages.isEmpty()) return
                 showWordViewDialog = true
                 wordViewLoading = true
-                wordViewProgress = "Preparing HD pages…"
+                wordViewProgress = "AI preparing ink & visual layout…"
                 wordDocument = null
                 scope.launch {
                     try {
-                        val ocrBitmaps = withContext(Dispatchers.Default) {
+                        val pageInputs = withContext(Dispatchers.Default) {
                             targetPages.mapNotNull { page ->
                                 val raw = ScanStorage.decodeSampledBitmap(page.sourcePath, 2400)
                                 if (raw != null) {
                                     val rotated = NativeScannerEngine.rotateBitmap(raw, page.rotation)
-                                    val ocrBmp = NativeScannerEngine.warpAndFilter(
+                                    val ocrBmp = NativeScannerEngine.renderForOcr(
+                                        source = rotated,
+                                        mesh = page.mesh,
+                                        flatbedDewarp = page.flatbedDewarp,
+                                        manualSkewDeg = page.fineStraightenDeg,
+                                        maxOutputDim = 2400
+                                    )
+                                    val visualBmp = NativeScannerEngine.warpAndFilter(
                                         source = rotated,
                                         mesh = page.mesh,
                                         filter = FilterMode.PRINTER,
@@ -906,24 +934,30 @@ class MainActivity : ComponentActivity() {
                                         sharpness = 26f,
                                         flatbedDewarp = page.flatbedDewarp,
                                         manualSkewDeg = page.fineStraightenDeg,
-                                        maxOutputDim = 2400
+                                        maxOutputDim = 2000
                                     )
                                     if (rotated !== raw) rotated.recycle()
                                     raw.recycle()
-                                    ocrBmp
+                                    WordPageInput(ocrBitmap = ocrBmp, visualBitmap = visualBmp)
                                 } else {
-                                    BitmapFactory.decodeFile(page.processedPath)
+                                    val fallback = BitmapFactory.decodeFile(page.processedPath)
+                                    fallback?.let { WordPageInput(ocrBitmap = it, visualBitmap = it) }
                                 }
                             }
                         }
-                        val doc = WordDocumentConverter.convertBitmapsToWordDocument(
+                        val doc = WordDocumentConverter.convertPageInputsToWordDocument(
                             title = title,
-                            bitmaps = ocrBitmaps,
+                            pages = pageInputs,
                             onProgress = { cur, total ->
-                                wordViewProgress = "Analyzing layout (page $cur of $total)…"
+                                wordViewProgress = "AI detecting layout, tables & seals ($cur/$total)…"
                             }
                         )
-                        ocrBitmaps.forEach { it.recycle() }
+                        pageInputs.forEach { input ->
+                            input.ocrBitmap.recycle()
+                            if (input.visualBitmap !== input.ocrBitmap) {
+                                input.visualBitmap.recycle()
+                            }
+                        }
                         wordDocument = doc
                     } catch (_: Throwable) {
                         showToast("Could not convert scan to Word layout")
@@ -1187,8 +1221,8 @@ class MainActivity : ComponentActivity() {
                                                 processing = true
                                                 try {
                                                     val merged = withContext(Dispatchers.Default) {
-                                                        val frontMesh = NativeScannerEngine.detectEdges(frontBmp)
-                                                        val backMesh = NativeScannerEngine.detectEdges(backBmp)
+                                                        val frontMesh = NativeScannerEngine.detectEdgesWithAi(frontBmp)
+                                                        val backMesh = NativeScannerEngine.detectEdgesWithAi(backBmp)
                                                         val pFront = NativeScannerEngine.warpAndFilter(
                                                             source = frontBmp,
                                                             mesh = frontMesh,
@@ -1248,12 +1282,34 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                         if (page != null && srcBmp != null) {
+                                            // Automatic live CamScanner-style Neural AI scan sweep when entering Crop on a fresh page
+                                            LaunchedEffect(page.id, pendingAiScanPageId, srcBmp) {
+                                                if (pendingAiScanPageId == page.id) {
+                                                    pendingAiScanPageId = null
+                                                    scanningCropEdges = true
+                                                    val t0 = System.currentTimeMillis()
+                                                    try {
+                                                        val detected = NativeScannerEngine.detectEdgesWithAi(srcBmp)
+                                                        val elapsed = System.currentTimeMillis() - t0
+                                                        if (elapsed < 680L) {
+                                                            kotlinx.coroutines.delay(680L - elapsed)
+                                                        }
+                                                        pages = pages.map { p ->
+                                                            if (p.id == page.id) p.copy(mesh = detected) else p
+                                                        }
+                                                    } finally {
+                                                        scanningCropEdges = false
+                                                    }
+                                                }
+                                            }
+
                                             CropMeshCanvas(
                                                 sourceBitmap = srcBmp,
                                                 mesh = page.mesh,
                                                 darkTheme = appSettings.darkTheme,
                                                 magnetEnabled = appSettings.magnetSnapEnabled,
                                                 applying = processing,
+                                                scanningEdges = scanningCropEdges,
                                                 onMagnetToggle = { enabled ->
                                                     updateSettings(appSettings.copy(magnetSnapEnabled = enabled))
                                                 },
@@ -1263,33 +1319,69 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 },
                                                 onAutoDetect = {
-                                                    val detected = NativeScannerEngine.detectEdges(srcBmp)
-                                                    pages = pages.mapIndexed { idx, p ->
-                                                        if (idx == activePageIndex) p.copy(mesh = detected) else p
+                                                    scope.launch {
+                                                        scanningCropEdges = true
+                                                        val t0 = System.currentTimeMillis()
+                                                        try {
+                                                            val detected = NativeScannerEngine.detectEdgesWithAi(srcBmp)
+                                                            val elapsed = System.currentTimeMillis() - t0
+                                                            if (elapsed < 620L) {
+                                                                kotlinx.coroutines.delay(620L - elapsed)
+                                                            }
+                                                            pages = pages.map { p ->
+                                                                if (p.id == page.id) p.copy(mesh = detected) else p
+                                                            }
+                                                        } finally {
+                                                            scanningCropEdges = false
+                                                        }
                                                     }
                                                 },
                                                 onRotate = {
-                                                    val nextRot = (page.rotation + 90) % 360
-                                                    val nextMesh = ScanStorage.decodeSampledBitmap(page.sourcePath, 2200)
-                                                        ?.let { raw ->
-                                                            val rotBmp = NativeScannerEngine.rotateBitmap(raw, nextRot)
-                                                            val detected = NativeScannerEngine.detectEdges(rotBmp)
-                                                            if (rotBmp !== raw) rotBmp.recycle()
-                                                            raw.recycle()
-                                                            detected
-                                                        } ?: page.mesh
-                                                    pages = pages.mapIndexed { idx, p ->
-                                                        if (idx == activePageIndex) p.copy(rotation = nextRot, mesh = nextMesh) else p
+                                                    scope.launch {
+                                                        scanningCropEdges = true
+                                                        try {
+                                                            val nextRot = (page.rotation + 90) % 360
+                                                            val nextMesh = withContext(Dispatchers.Default) {
+                                                                ScanStorage.decodeSampledBitmap(page.sourcePath, 2200)
+                                                                    ?.let { raw ->
+                                                                        val rotBmp = NativeScannerEngine.rotateBitmap(raw, nextRot)
+                                                                        val detected = NativeScannerEngine.detectEdgesWithAi(rotBmp)
+                                                                        if (rotBmp !== raw) rotBmp.recycle()
+                                                                        raw.recycle()
+                                                                        detected
+                                                                    } ?: page.mesh
+                                                            }
+                                                            pages = pages.map { p ->
+                                                                if (p.id == page.id) p.copy(rotation = nextRot, mesh = nextMesh) else p
+                                                            }
+                                                        } finally {
+                                                            scanningCropEdges = false
+                                                        }
                                                     }
                                                 },
                                                 onApply = {
                                                     scope.launch {
                                                         processing = true
                                                         try {
+                                                            // Auto Document AI Classifier (<10ms): switches vivid photo/ID scans to Magic Color
+                                                            // while keeping Certificates/Forms/Text on Printer Pro v4 (Color-Ink & Seal Shield)
+                                                            val visuals = withContext(Dispatchers.Default) {
+                                                                NativeScannerEngine.analyzeDocumentVisuals(srcBmp)
+                                                            }
+                                                            val effectiveFilter = if (
+                                                                page.filter == FilterMode.PRINTER &&
+                                                                visuals.docClass == 2 &&
+                                                                page.processedPath == page.sourcePath
+                                                            ) {
+                                                                FilterMode.MAGIC
+                                                            } else {
+                                                                page.filter
+                                                            }
+
                                                             val outBmp = processPageBitmap(
                                                                 source = srcBmp,
                                                                 mesh = page.mesh,
-                                                                filter = page.filter,
+                                                                filter = effectiveFilter,
                                                                 brightness = page.brightness,
                                                                 contrast = page.contrast,
                                                                 sharpness = page.sharpness,
@@ -1300,9 +1392,36 @@ class MainActivity : ComponentActivity() {
                                                             }
                                                             outBmp.recycle()
                                                             pages = pages.mapIndexed { idx, p ->
-                                                                if (idx == activePageIndex) p.copy(processedPath = outPath) else p
+                                                                if (idx == activePageIndex) {
+                                                                    p.copy(processedPath = outPath, filter = effectiveFilter)
+                                                                } else p
                                                             }
                                                             scannerStage = ScannerStage.ENHANCE
+
+                                                            // Non-blocking Offline AI Smart Title suggestion for generic filenames
+                                                            val curTitle = documentTitle.trim()
+                                                            val isGenericTitle = !openedFromLibrary && (
+                                                                curTitle.isEmpty() ||
+                                                                    curTitle.equals("Scanned Document", ignoreCase = true) ||
+                                                                    curTitle.startsWith("IMG", ignoreCase = true) ||
+                                                                    curTitle.startsWith("LumenScan", ignoreCase = true) ||
+                                                                    curTitle.startsWith("Scan", ignoreCase = true)
+                                                                )
+                                                            if (isGenericTitle) {
+                                                                scope.launch {
+                                                                    val suggested = withContext(Dispatchers.Default) {
+                                                                        val bmp = ScanStorage.decodeSampledBitmap(outPath, 1800)
+                                                                        if (bmp != null) {
+                                                                            val name = OcrUtils.suggestSmartDocumentTitle(bmp)
+                                                                            bmp.recycle()
+                                                                            name
+                                                                        } else null
+                                                                    }
+                                                                    if (!suggested.isNullOrBlank() && documentTitle.trim() == curTitle) {
+                                                                        documentTitle = suggested
+                                                                    }
+                                                                }
+                                                            }
                                                         } finally {
                                                             processing = false
                                                         }
@@ -1344,7 +1463,7 @@ class MainActivity : ComponentActivity() {
                                                     } ?: return@launch
                                                     val rotated = NativeScannerEngine.rotateBitmap(raw, nextRot)
                                                     val nextMesh = withContext(Dispatchers.Default) {
-                                                        NativeScannerEngine.detectEdges(rotated)
+                                                        NativeScannerEngine.detectEdgesWithAi(rotated)
                                                     }
                                                     val outBmp = processPageBitmap(
                                                         source = rotated,

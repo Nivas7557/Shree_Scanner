@@ -193,4 +193,63 @@ object OcrUtils {
             }
         }.getOrDefault(0f)
     }
+
+    // Smart On-Device Document Title Classifier:
+    // Inspects recognized top headings & date stamps to suggest clean filenames (e.g., "BC_Certificate_04-12-2026")
+    suspend fun suggestSmartDocumentTitle(bitmap: Bitmap): String? = withContext(Dispatchers.Default) {
+        val text = extractText(bitmap).getOrNull().orEmpty()
+        if (text.length < 10) return@withContext null
+
+        val lower = text.lowercase()
+        val dateMatch = Regex("""\b(\d{1,2})[./-](\d{1,2})[./-](20\d{2})\b""").find(text)
+        val dateTag = dateMatch?.let {
+            val d = it.groupValues[1].padStart(2, '0')
+            val m = it.groupValues[2].padStart(2, '0')
+            val y = it.groupValues[3]
+            "_$d-$m-$y"
+        }.orEmpty()
+
+        val knownTitle = when {
+            lower.contains("backward class") || lower.contains("caste certificate") -> "Caste_Certificate"
+            lower.contains("income certificate") -> "Income_Certificate"
+            lower.contains("residence certificate") || lower.contains("nativity") -> "Residence_Certificate"
+            lower.contains("birth certificate") -> "Birth_Certificate"
+            lower.contains("transfer certificate") -> "Transfer_Certificate"
+            lower.contains("bonafide") -> "Bonafide_Certificate"
+            lower.contains("aadhaar") || lower.contains("unique identification") -> "Aadhaar_Card"
+            lower.contains("permanent account number") || lower.contains("income tax department") -> "PAN_Card"
+            lower.contains("driving licence") || lower.contains("driving license") -> "Driving_License"
+            lower.contains("tax invoice") -> "Tax_Invoice"
+            lower.contains("invoice") -> "Invoice"
+            lower.contains("receipt") -> "Receipt"
+            lower.contains("marks memo") || lower.contains("marksheet") || lower.contains("grade sheet") -> "Marks_Memo"
+            lower.contains("agreement") || lower.contains("contract") -> "Agreement"
+            lower.contains("prescription") || lower.contains("hospital") -> "Medical_Record"
+            lower.contains("certificate") -> "Certificate"
+            else -> null
+        }
+        if (knownTitle != null) {
+            return@withContext "$knownTitle$dateTag"
+        }
+
+        // Fallback: extract cleanest top header line (3..5 meaningful words)
+        val lines = text.lines().map { it.trim() }.filter { it.length in 6..58 }
+        val header = lines.take(4).firstOrNull { line ->
+            val letters = line.count { it.isLetter() }
+            letters >= 5 && !line.lowercase().startsWith("date") && !line.lowercase().startsWith("serial")
+        } ?: return@withContext null
+
+        val cleanedWords = header
+            .replace(Regex("[^A-Za-z0-9 ]"), " ")
+            .trim()
+            .split(Regex("\\s+"))
+            .filter { it.length >= 2 }
+            .take(4)
+        if (cleanedWords.isEmpty()) return@withContext null
+        val base = cleanedWords.joinToString("_") { w ->
+            w.lowercase().replaceFirstChar { it.uppercaseChar() }
+        }
+        "$base$dateTag"
+    }
 }
+

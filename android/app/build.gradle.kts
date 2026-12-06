@@ -137,5 +137,8 @@ dependencies {
     // Lightweight Play-Services-hosted AI Document Scanner client (~300 KB client) for optional AI Quick Scan
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
 
+    // Play-Services-hosted Neural Subject Segmentation (~200 KB client) for real pixel-accurate document contour masks
+    implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

@@ -3,6 +3,11 @@ package com.lumenscan.app.ui.components
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -48,6 +53,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -61,6 +67,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
@@ -106,6 +114,7 @@ fun CropMeshCanvas(
     darkTheme: Boolean,
     magnetEnabled: Boolean,
     applying: Boolean,
+    scanningEdges: Boolean = false,
     onMagnetToggle: (Boolean) -> Unit,
     onMeshChange: (EdgeMesh) -> Unit,
     onAutoDetect: () -> Unit,
@@ -121,6 +130,8 @@ fun CropMeshCanvas(
     var edgeAlignedNow by remember { mutableStateOf(false) }
     var lastSnapTickTime by remember { mutableLongStateOf(0L) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    var justCompletedAiScan by remember { mutableStateOf(false) }
+    var wasScanning by remember { mutableStateOf(false) }
 
     // Tracks which corners (0..3) are verified aligned on a true paper edge so they stay glowing green
     var alignedCorners by remember(sourceBitmap) { mutableStateOf<Set<Int>>(emptySet()) }
@@ -139,10 +150,41 @@ fun CropMeshCanvas(
     val haptic = LocalHapticFeedback.current
 
     val animatedBorderColor by animateColorAsState(
-        targetValue = if (edgeAlignedNow || alignedCorners.size == 4) LumenEmerald else LumenSky,
+        targetValue = if (edgeAlignedNow || justCompletedAiScan || alignedCorners.size == 4) LumenEmerald else LumenSky,
         animationSpec = tween(durationMillis = 180),
         label = "cropBorderAccent"
     )
+
+    // Brief emerald lock confirmation + haptic tick right as the AI scan sweep finishes
+    LaunchedEffect(scanningEdges) {
+        if (scanningEdges) {
+            wasScanning = true
+            justCompletedAiScan = false
+        } else if (wasScanning) {
+            wasScanning = false
+            justCompletedAiScan = true
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            kotlinx.coroutines.delay(1450L)
+            justCompletedAiScan = false
+        }
+    }
+
+    val isBusyScanning = scanningEdges || applying
+    val laserProgress = if (isBusyScanning) {
+        val scanTransition = rememberInfiniteTransition(label = "aiLaserSweep")
+        val animVal by scanTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1150, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "laserBeamY"
+        )
+        animVal
+    } else {
+        0f
+    }
 
     fun pushUndoSnapshot(snapshot: EdgeMesh) {
         undoStack.add(snapshot)
@@ -503,11 +545,97 @@ fun CropMeshCanvas(
                     drawCircle(color = Color.White, radius = 19f, center = sp, style = Stroke(width = 4f))
                     drawCircle(color = Color.White, radius = 5f, center = sp)
                 }
+
+                // CamScanner-style Live AI Scanning Laser & Neural Detection Grid Overlay
+                if (isBusyScanning && imageRect.width > 10f && imageRect.height > 10f) {
+                    val beamAccent = if (applying) LumenEmerald else LumenCyan
+                    val beamY = imageRect.top + imageRect.height * laserProgress
+                    val trailH = (imageRect.height * 0.20f).coerceIn(48f, 160f)
+
+                    // Subtle neural analysis mesh grid across the document frame
+                    val gridCols = 6
+                    val gridRows = 8
+                    val gridLineColor = beamAccent.copy(alpha = 0.14f)
+                    for (cIdx in 1 until gridCols) {
+                        val gx = imageRect.left + imageRect.width * (cIdx.toFloat() / gridCols)
+                        drawLine(gridLineColor, Offset(gx, imageRect.top), Offset(gx, imageRect.bottom), 1.2f)
+                    }
+                    for (rIdx in 1 until gridRows) {
+                        val gy = imageRect.top + imageRect.height * (rIdx.toFloat() / gridRows)
+                        drawLine(gridLineColor, Offset(imageRect.left, gy), Offset(imageRect.right, gy), 1.2f)
+                    }
+
+                    // Translucent scanning light trail + razor-sharp glowing laser bar
+                    clipRect(
+                        left = imageRect.left,
+                        top = imageRect.top,
+                        right = imageRect.right,
+                        bottom = imageRect.bottom
+                    ) {
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    beamAccent.copy(alpha = 0.16f),
+                                    beamAccent.copy(alpha = 0.42f),
+                                    beamAccent.copy(alpha = 0.16f),
+                                    Color.Transparent
+                                ),
+                                startY = beamY - trailH * 0.5f,
+                                endY = beamY + trailH * 0.5f
+                            ),
+                            topLeft = Offset(imageRect.left, beamY - trailH * 0.5f),
+                            size = Size(imageRect.width, trailH)
+                        )
+                        drawLine(
+                            color = beamAccent.copy(alpha = 0.55f),
+                            start = Offset(imageRect.left, beamY),
+                            end = Offset(imageRect.right, beamY),
+                            strokeWidth = 9f
+                        )
+                        drawLine(
+                            color = Color.White,
+                            start = Offset(imageRect.left, beamY),
+                            end = Offset(imageRect.right, beamY),
+                            strokeWidth = 2.8f
+                        )
+                    }
+
+                    // Pulsing AI targeting corner brackets around the page
+                    val brLen = min(imageRect.width, imageRect.height) * 0.08f
+                    val pad = 10f
+                    val l = imageRect.left + pad
+                    val t = imageRect.top + pad
+                    val r = imageRect.right - pad
+                    val b = imageRect.bottom - pad
+                    val bracketStroke = 5f
+                    drawLine(beamAccent, Offset(l, t), Offset(l + brLen, t), bracketStroke)
+                    drawLine(beamAccent, Offset(l, t), Offset(l, t + brLen), bracketStroke)
+                    drawLine(beamAccent, Offset(r, t), Offset(r - brLen, t), bracketStroke)
+                    drawLine(beamAccent, Offset(r, t), Offset(r, t + brLen), bracketStroke)
+                    drawLine(beamAccent, Offset(r, b), Offset(r - brLen, b), bracketStroke)
+                    drawLine(beamAccent, Offset(r, b), Offset(r, b - brLen), bracketStroke)
+                    drawLine(beamAccent, Offset(l, b), Offset(l + brLen, b), bracketStroke)
+                    drawLine(beamAccent, Offset(l, b), Offset(l, b - brLen), bracketStroke)
+                }
             }
 
-            // Live Top Status Pill: confirms green edge alignment in BOTH Magnet ON & Manual OFF modes
-            androidx.compose.animation.AnimatedVisibility(
-                visible = edgeAlignedNow || alignedCorners.size == 4,
+            // Live Top Status Pill: AI Scanning Sweep / AI Dewarping / Emerald Edge Lock Confirmation
+            val statusVisible = isBusyScanning || edgeAlignedNow || justCompletedAiScan || alignedCorners.size == 4
+            val statusColor = when {
+                applying -> LumenEmerald.copy(alpha = 0.94f)
+                scanningEdges -> LumenSkyDeep.copy(alpha = 0.94f)
+                else -> LumenEmerald.copy(alpha = 0.92f)
+            }
+            val statusText = when {
+                applying -> "AI Dewarping & Enhancing…"
+                scanningEdges -> "AI Scanning Paper Contours…"
+                justCompletedAiScan -> "AI Locked · ${mesh.totalPointCount} pts"
+                magnetEnabled -> "Edge Snapped"
+                else -> "Edge Aligned"
+            }
+            AnimatedVisibility(
+                visible = statusVisible,
                 enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.9f),
                 exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.9f),
                 modifier = Modifier
@@ -517,19 +645,19 @@ fun CropMeshCanvas(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(16.dp))
-                        .background(LumenEmerald.copy(alpha = 0.92f))
+                        .background(statusColor)
                         .padding(horizontal = 12.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Icon(
-                        Icons.Default.CheckCircle,
+                        if (isBusyScanning) Icons.Default.DocumentScanner else Icons.Default.CheckCircle,
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = if (magnetEnabled) "Edge Snapped" else "Edge Aligned",
+                        text = statusText,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = Color.White
                     )
@@ -654,6 +782,7 @@ fun CropMeshCanvas(
                     }
 
                     OutlinedButton(
+                        enabled = !isBusyScanning,
                         onClick = {
                             pushUndoSnapshot(currentMesh)
                             selectedNode = null
@@ -664,17 +793,20 @@ fun CropMeshCanvas(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Text(" Detect", maxLines = 1)
+                        Text(" AI Scan", maxLines = 1)
                     }
 
-                    val hasCurves = currentMesh.totalPointCount > 4
+                    val isPure4Flat = currentMesh.totalPointCount == 4
                     FilterChip(
-                        selected = hasCurves,
+                        selected = isPure4Flat,
+                        enabled = !isBusyScanning,
                         onClick = {
                             pushUndoSnapshot(currentMesh)
                             selectedNode = null
-                            val c = currentMesh.corners
-                            if (hasCurves) {
+                            if (isPure4Flat) {
+                                // Restore AI adaptive 8..20 contour detection
+                                onAutoDetect()
+                            } else {
                                 currentOnMeshChange(
                                     currentMesh.copy(
                                         topPoints = emptyList(),
@@ -683,18 +815,9 @@ fun CropMeshCanvas(
                                         leftPoints = emptyList()
                                     )
                                 )
-                            } else if (c.size == 4) {
-                                currentOnMeshChange(
-                                    currentMesh.copy(
-                                        topPoints = listOf(NormPoint(x = (c[0].x + c[1].x) * 0.5f, y = (c[0].y + c[1].y) * 0.5f)),
-                                        rightPoints = listOf(NormPoint(x = (c[1].x + c[2].x) * 0.5f, y = (c[1].y + c[2].y) * 0.5f)),
-                                        bottomPoints = listOf(NormPoint(x = (c[2].x + c[3].x) * 0.5f, y = (c[2].y + c[3].y) * 0.5f)),
-                                        leftPoints = listOf(NormPoint(x = (c[3].x + c[0].x) * 0.5f, y = (c[3].y + c[0].y) * 0.5f))
-                                    )
-                                )
                             }
                         },
-                        label = { Text(if (hasCurves) "Straight" else "Curves", maxLines = 1) }
+                        label = { Text(if (isPure4Flat) "4-Flat" else "Flatten", maxLines = 1) }
                     )
 
                     FilterChip(
@@ -771,10 +894,33 @@ fun CropMeshCanvas(
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", modifier = Modifier.size(18.dp))
                         }
+                        val hasCurvedBends = remember(mesh) {
+                            val c = mesh.corners
+                            if (c.size != 4) false else {
+                                EdgeSide.entries.any { side ->
+                                    val pts = mesh.pointsForSide(side)
+                                    if (pts.size > 1) true
+                                    else if (pts.size == 1) {
+                                        val (a, b) = when (side) {
+                                            EdgeSide.TOP -> c[0] to c[1]
+                                            EdgeSide.RIGHT -> c[1] to c[2]
+                                            EdgeSide.BOTTOM -> c[2] to c[3]
+                                            EdgeSide.LEFT -> c[3] to c[0]
+                                        }
+                                        val vx = b.x - a.x
+                                        val vy = b.y - a.y
+                                        val len = max(1e-4f, hypot(vx, vy))
+                                        val p = pts[0]
+                                        kotlin.math.abs((p.x - a.x) * vy - (p.y - a.y) * vx) / len > 0.004f
+                                    } else false
+                                }
+                            }
+                        }
                         val ptTag = when {
                             mesh.totalPointCount > 20 -> "${mesh.totalPointCount} pts · Manual"
-                            mesh.totalPointCount > 4 -> "${mesh.totalPointCount} pts · Hybrid"
-                            else -> "4 pts · Flat"
+                            hasCurvedBends -> "${mesh.totalPointCount} pts · AI Hybrid"
+                            mesh.totalPointCount >= 8 -> "${mesh.totalPointCount} pts · AI Straight"
+                            else -> "${mesh.totalPointCount} pts · Flat"
                         }
                         Text(
                             text = ptTag,
@@ -786,7 +932,7 @@ fun CropMeshCanvas(
 
                     Button(
                         onClick = onApply,
-                        enabled = !applying,
+                        enabled = !isBusyScanning,
                         colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep)
                     ) {
                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))

@@ -1109,28 +1109,42 @@ std::vector<Pt> unpackPoints(JNIEnv* env, jfloatArray arr) {
 
 } // namespace
 
-// Adaptive Hybrid AI Edge Detector v4 (Dynamic 4..20 points):
-// 1. Anchors the 4 primary paper corners via tinyNeuralEdgeScore + directional border search.
-// 2. Traces all 4 edges independently using Viterbi smooth-path optimization so flat edges
-//    stay laser-straight (0 extra points) while curved stretches are followed accurately.
-// 3. Globally allocates up to 16 adaptive curve knots (max 20 points total) ONLY where real
-//    curvature exists, rather than dividing points equally across straight sides!
+// Adaptive Neural Mask-First AI Edge Detector v5 (Dynamic Min 8 .. Max 20 points):
+// 1. Fuses optional on-device ML Kit neural foreground mask with illumination-normalized RGB paper likelihood.
+// 2. Extracts a solid hole-free binary document silhouette mask via morphological closing + central CC flood-fill.
+// 3. Anchors 4 true corners directly from PCA-oriented mask silhouette (with 4-border Hough fallback).
+// 4. Traces each of the 4 sides using tight 2px mask-crossing + Sobel gradient Viterbi contour optimization
+//    (zero 8px plateau!) so straight stretches stay razor-straight while curved stretches track exact bends.
+// 5. Globally allocates adaptive curve knots ONLY on curved sub-segments up to 20 total points,
+//    and places 1 exact collinear midpoint on any purely straight side (guaranteeing Min 8 .. Max 20 points).
 // Returns packed FloatArray:
 //   [4 corners (8 floats), topCnt, topPts..., rightCnt, rightPts..., botCnt, botPts..., leftCnt, leftPts...]
 extern "C" JNIEXPORT jfloatArray JNICALL
 Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
     JNIEnv* env,
     jobject /* thiz */,
-    jobject bitmap
+    jobject bitmap,
+    jfloatArray neuralMaskArr,
+    jint maskW,
+    jint maskH
 ) {
-    // Clean 4-corner fallback inset rectangle if no clear document border exists
-    auto makeQuadArray = [&](const Pt q[4]) -> jfloatArray {
-        jfloat arr[12] = {
-            q[0].x, q[0].y, q[1].x, q[1].y, q[2].x, q[2].y, q[3].x, q[3].y,
-            0.0f, 0.0f, 0.0f, 0.0f
-        };
-        jfloatArray res = env->NewFloatArray(12);
-        env->SetFloatArrayRegion(res, 0, 12, arr);
+    // Clean 8-point fallback (4 corners + 4 exact collinear midpoints)
+    auto makeFlat8Array = [&](const Pt q[4]) -> jfloatArray {
+        std::vector<jfloat> arr;
+        arr.reserve(28);
+        for (int i = 0; i < 4; ++i) {
+            arr.push_back(q[i].x);
+            arr.push_back(q[i].y);
+        }
+        for (int s = 0; s < 4; ++s) {
+            const Pt& a = q[s];
+            const Pt& b = q[(s + 1) % 4];
+            arr.push_back(1.0f);
+            arr.push_back(0.5f * (a.x + b.x));
+            arr.push_back(0.5f * (a.y + b.y));
+        }
+        jfloatArray res = env->NewFloatArray(static_cast<jsize>(arr.size()));
+        env->SetFloatArrayRegion(res, 0, static_cast<jsize>(arr.size()), arr.data());
         return res;
     };
 
@@ -1141,7 +1155,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
     if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
         info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
         AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
-        return makeQuadArray(fallbackQuad);
+        return makeFlat8Array(fallbackQuad);
     }
 
     const int sw = static_cast<int>(info.width);
@@ -1170,7 +1184,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
     AndroidBitmap_unlockPixels(env, bitmap);
 
     // White-Border Full-Frame Bypass:
-    // Digital PDFs / already-cropped scans stay 100% 4-corner full frame
+    // Digital PDFs / already-cropped scans stay clean 8-point full frame (zero inward table cropping)
     int rimTotal = 0;
     int rimWhite = 0;
     const int rimThick = std::max(2, std::min(w, h) / 48);
@@ -1188,7 +1202,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
     }
     if (rimTotal > 0 && static_cast<float>(rimWhite) / rimTotal >= 0.72f) {
         const Pt fullQuad[4] = {{0.004f, 0.004f}, {0.996f, 0.004f}, {0.996f, 0.996f}, {0.004f, 0.996f}};
-        return makeQuadArray(fullQuad);
+        return makeFlat8Array(fullQuad);
     }
 
     // 3x3 Gaussian blur on RGB to suppress printed text strokes while preserving physical paper borders
@@ -1247,7 +1261,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
         paperB = static_cast<float>(sb / cnt);
     }
 
-    std::vector<float> paperProb(w * h, 0.0f);
+    std::vector<float> colorPaperProb(w * h, 0.0f);
     std::vector<float> edgeX(w * h, 0.0f);
     std::vector<float> edgeY(w * h, 0.0f);
 
@@ -1267,7 +1281,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
             }
         }
     }
-    float adaptiveSigma = std::max(18.0f, std::min(65.0f, static_cast<float>(borderDistSum / std::max(1, borderCnt)) * 0.65f));
+    float adaptiveSigma = std::max(18.0f, std::min(68.0f, static_cast<float>(borderDistSum / std::max(1, borderCnt)) * 0.62f));
 
     for (int i = 0; i < w * h; ++i) {
         float dr = rCh[i] - paperR;
@@ -1276,7 +1290,58 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
         float dChroma = std::fabs((rCh[i] - bCh[i]) - (paperR - paperB)) * 1.8f +
                         std::fabs((gCh[i] - bCh[i]) - (paperG - paperB)) * 1.4f;
         float dist = std::sqrt(dr * dr + dg * dg + db * db) + dChroma;
-        paperProb[i] = std::exp(-(dist * dist) / (2.0f * adaptiveSigma * adaptiveSigma));
+        colorPaperProb[i] = std::exp(-(dist * dist) / (2.0f * adaptiveSigma * adaptiveSigma));
+    }
+
+    // Fuse real on-device ML Kit Neural Foreground Confidence Mask when provided
+    std::vector<float> paperProb = colorPaperProb;
+    bool hasNeuralMask = false;
+    if (neuralMaskArr != nullptr && maskW >= 16 && maskH >= 16) {
+        jsize nLen = env->GetArrayLength(neuralMaskArr);
+        if (nLen >= maskW * maskH) {
+            jfloat* nPtr = env->GetFloatArrayElements(neuralMaskArr, nullptr);
+            if (nPtr != nullptr) {
+                std::vector<float> nResampled(w * h, 0.0f);
+                double centerNSum = 0.0;
+                int centerNCnt = 0;
+                int fgCnt = 0;
+                for (int y = 0; y < h; ++y) {
+                    float fy = (static_cast<float>(y) + 0.5f) * maskH / static_cast<float>(h) - 0.5f;
+                    int y0 = std::max(0, std::min(maskH - 1, static_cast<int>(std::floor(fy))));
+                    int y1 = std::min(maskH - 1, y0 + 1);
+                    float ty = clampf(fy - y0, 0.0f, 1.0f);
+                    for (int x = 0; x < w; ++x) {
+                        float fx = (static_cast<float>(x) + 0.5f) * maskW / static_cast<float>(w) - 0.5f;
+                        int x0 = std::max(0, std::min(maskW - 1, static_cast<int>(std::floor(fx))));
+                        int x1 = std::min(maskW - 1, x0 + 1);
+                        float tx = clampf(fx - x0, 0.0f, 1.0f);
+                        float v00 = nPtr[y0 * maskW + x0];
+                        float v10 = nPtr[y0 * maskW + x1];
+                        float v01 = nPtr[y1 * maskW + x0];
+                        float v11 = nPtr[y1 * maskW + x1];
+                        float v = (v00 + (v10 - v00) * tx) * (1.0f - ty) +
+                                  (v01 + (v11 - v01) * tx) * ty;
+                        v = clampf(v, 0.0f, 1.0f);
+                        nResampled[y * w + x] = v;
+                        if (v >= 0.48f) fgCnt++;
+                        if (x >= cx0 && x < cx1 && y >= cy0 && y < cy1) {
+                            centerNSum += v;
+                            centerNCnt++;
+                        }
+                    }
+                }
+                env->ReleaseFloatArrayElements(neuralMaskArr, nPtr, JNI_ABORT);
+
+                float fgFrac = static_cast<float>(fgCnt) / std::max(1, w * h);
+                float centerN = centerNCnt > 0 ? static_cast<float>(centerNSum / centerNCnt) : 0.0f;
+                if (fgFrac >= 0.12f && fgFrac <= 0.95f && centerN >= 0.35f) {
+                    hasNeuralMask = true;
+                    for (int i = 0; i < w * h; ++i) {
+                        paperProb[i] = clampf(0.65f * nResampled[i] + 0.35f * colorPaperProb[i], 0.0f, 1.0f);
+                    }
+                }
+            }
+        }
     }
 
     for (int y = 1; y < h - 1; ++y) {
@@ -1297,182 +1362,395 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
         }
     }
 
+    // Stage 1: Mask-First Document Silhouette Extraction (solid, hole-free binary paper mask)
+    double rimPSum = 0.0, ctrPSum = 0.0;
+    int rimPCnt = 0, ctrPCnt = 0;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            float p = paperProb[y * w + x];
+            if (x < 3 || x >= w - 3 || y < 3 || y >= h - 3) {
+                rimPSum += p;
+                rimPCnt++;
+            } else if (x >= cx0 && x < cx1 && y >= cy0 && y < cy1) {
+                ctrPSum += p;
+                ctrPCnt++;
+            }
+        }
+    }
+    float rimPMean = rimPCnt > 0 ? static_cast<float>(rimPSum / rimPCnt) : 0.1f;
+    float ctrPMean = ctrPCnt > 0 ? static_cast<float>(ctrPSum / ctrPCnt) : 0.85f;
+    float maskThresh = clampf(0.5f * (rimPMean + ctrPMean), 0.36f, 0.62f);
+
+    std::vector<uint8_t> rawMask(w * h, 0);
+    for (int i = 0; i < w * h; ++i) {
+        rawMask[i] = (paperProb[i] >= maskThresh) ? 1 : 0;
+    }
+
+    // Morphological closing (radius = 3px) bridges dark ink lines & stamps touching margins
+    auto morphPass = [&](const std::vector<uint8_t>& src, int rad, bool isDilate) {
+        std::vector<uint8_t> tmp(w * h, isDilate ? 0 : 1);
+        std::vector<uint8_t> dst(w * h, isDilate ? 0 : 1);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                uint8_t acc = isDilate ? 0 : 1;
+                int x0 = std::max(0, x - rad), x1 = std::min(w - 1, x + rad);
+                for (int k = x0; k <= x1; ++k) {
+                    if (isDilate) acc |= src[y * w + k];
+                    else acc &= src[y * w + k];
+                }
+                tmp[y * w + x] = acc;
+            }
+        }
+        for (int y = 0; y < h; ++y) {
+            int y0 = std::max(0, y - rad), y1 = std::min(h - 1, y + rad);
+            for (int x = 0; x < w; ++x) {
+                uint8_t acc = isDilate ? 0 : 1;
+                for (int k = y0; k <= y1; ++k) {
+                    if (isDilate) acc |= tmp[k * w + x];
+                    else acc &= tmp[k * w + x];
+                }
+                dst[y * w + x] = acc;
+            }
+        }
+        return dst;
+    };
+
+    std::vector<uint8_t> closedMask = morphPass(morphPass(rawMask, 3, true), 3, false);
+
+    // Fill all interior holes by BFS flood-filling background reachable from the outer frame
+    std::vector<uint8_t> bgReach(w * h, 0);
+    std::queue<int> bfsQ;
+    auto pushBg = [&](int x, int y) {
+        int idx = y * w + x;
+        if (!closedMask[idx] && !bgReach[idx]) {
+            bgReach[idx] = 1;
+            bfsQ.push(idx);
+        }
+    };
+    for (int x = 0; x < w; ++x) { pushBg(x, 0); pushBg(x, h - 1); }
+    for (int y = 0; y < h; ++y) { pushBg(0, y); pushBg(w - 1, y); }
+    const int dx4[4] = {1, -1, 0, 0};
+    const int dy4[4] = {0, 0, 1, -1};
+    while (!bfsQ.empty()) {
+        int cur = bfsQ.front();
+        bfsQ.pop();
+        int x = cur % w, y = cur / w;
+        for (int k = 0; k < 4; ++k) {
+            int nx = x + dx4[k], ny = y + dy4[k];
+            if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+                int ni = ny * w + nx;
+                if (!closedMask[ni] && !bgReach[ni]) {
+                    bgReach[ni] = 1;
+                    bfsQ.push(ni);
+                }
+            }
+        }
+    }
+
+    // Keep ONLY the largest connected foreground component overlapping the central document zone
+    std::vector<int> compId(w * h, -1);
+    int bestComp = -1;
+    int bestCompScore = 0;
+    int nextComp = 0;
+    for (int y = cy0; y < cy1; ++y) {
+        for (int x = cx0; x < cx1; ++x) {
+            int seed = y * w + x;
+            if (bgReach[seed] || compId[seed] >= 0) continue;
+            int id = nextComp++;
+            int count = 0;
+            int centerHits = 0;
+            compId[seed] = id;
+            bfsQ.push(seed);
+            while (!bfsQ.empty()) {
+                int cur = bfsQ.front();
+                bfsQ.pop();
+                count++;
+                int px = cur % w, py = cur / w;
+                if (px >= cx0 && px < cx1 && py >= cy0 && py < cy1) centerHits++;
+                for (int k = 0; k < 4; ++k) {
+                    int nx = px + dx4[k], ny = py + dy4[k];
+                    if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+                        int ni = ny * w + nx;
+                        if (!bgReach[ni] && compId[ni] < 0) {
+                            compId[ni] = id;
+                            bfsQ.push(ni);
+                        }
+                    }
+                }
+            }
+            int score = count + centerHits * 2;
+            if (score > bestCompScore) {
+                bestCompScore = score;
+                bestComp = id;
+            }
+        }
+    }
+
+    std::vector<uint8_t> docMask(w * h, 0);
+    int maskArea = 0;
+    double sumX = 0.0, sumY = 0.0;
+    if (bestComp >= 0) {
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                int i = y * w + x;
+                if (compId[i] == bestComp) {
+                    docMask[i] = 1;
+                    maskArea++;
+                    sumX += x;
+                    sumY += y;
+                }
+            }
+        }
+    }
+
+    float maskFrac = static_cast<float>(maskArea) / std::max(1, w * h);
+    bool maskValid = (maskFrac >= 0.14f && maskFrac <= 0.94f && (ctrPMean - rimPMean >= 0.14f || hasNeuralMask));
+
+    Pt quad[4];
+    bool ok = false;
+
+    // Stage 1B: PCA-Oriented Corner Extraction directly from the Document Silhouette Mask
+    if (maskValid) {
+        float mx = static_cast<float>(sumX / maskArea);
+        float my = static_cast<float>(sumY / maskArea);
+        double mu20 = 0.0, mu02 = 0.0, mu11 = 0.0;
+        std::vector<Pt> boundaryPts;
+        boundaryPts.reserve(2 * (w + h));
+
+        for (int y = 1; y < h - 1; ++y) {
+            for (int x = 1; x < w - 1; ++x) {
+                int i = y * w + x;
+                if (!docMask[i]) continue;
+                float dx = x - mx;
+                float dy = y - my;
+                mu20 += dx * dx;
+                mu02 += dy * dy;
+                mu11 += dx * dy;
+                if (!docMask[i - 1] || !docMask[i + 1] || !docMask[i - w] || !docMask[i + w]) {
+                    boundaryPts.push_back({static_cast<float>(x), static_cast<float>(y)});
+                }
+            }
+        }
+
+        if (boundaryPts.size() >= 40) {
+            // Compute principal orientation (clamped near horizontal/vertical so TL/TR/BR/BL never permute)
+            double theta = 0.5 * std::atan2(2.0 * mu11, mu20 - mu02);
+            // Align axis 1 close to +X (within [-45..+45 deg])
+            while (theta > 0.78539816) theta -= 1.57079632;
+            while (theta < -0.78539816) theta += 1.57079632;
+            float ax = static_cast<float>(std::cos(theta));
+            float ay = static_cast<float>(std::sin(theta));
+            float bx = -ay;
+            float by = ax;
+
+            float bestScore[4] = {-1e9f, -1e9f, -1e9f, -1e9f};
+            Pt bestCorner[4] = {
+                {mx - w * 0.3f, my - h * 0.3f},
+                {mx + w * 0.3f, my - h * 0.3f},
+                {mx + w * 0.3f, my + h * 0.3f},
+                {mx - w * 0.3f, my + h * 0.3f}
+            };
+
+            // Measure bounding spans in PCA frame to normalize diagonal projection aspect
+            float minU = 1e9f, maxU = -1e9f, minV = 1e9f, maxV = -1e9f;
+            for (const auto& p : boundaryPts) {
+                float u = (p.x - mx) * ax + (p.y - my) * ay;
+                float v = (p.x - mx) * bx + (p.y - my) * by;
+                if (u < minU) minU = u;
+                if (u > maxU) maxU = u;
+                if (v < minV) minV = v;
+                if (v > maxV) maxV = v;
+            }
+            float invU = 1.0f / std::max(10.0f, 0.5f * (maxU - minU));
+            float invV = 1.0f / std::max(10.0f, 0.5f * (maxV - minV));
+
+            for (const auto& p : boundaryPts) {
+                float nu = ((p.x - mx) * ax + (p.y - my) * ay) * invU;
+                float nv = ((p.x - mx) * bx + (p.y - my) * by) * invV;
+                float scores[4] = {
+                    -nu - nv, // 0: TL
+                     nu - nv, // 1: TR
+                     nu + nv, // 2: BR
+                    -nu + nv  // 3: BL
+                };
+                for (int c = 0; c < 4; ++c) {
+                    if (scores[c] > bestScore[c]) {
+                        bestScore[c] = scores[c];
+                        bestCorner[c] = p;
+                    }
+                }
+            }
+            if (validateDocumentQuad(bestCorner, w, h)) {
+                for (int c = 0; c < 4; ++c) quad[c] = bestCorner[c];
+                ok = true;
+            }
+        }
+    }
+
+    // Fallback: 4-border directional neural Hough line intersection when background blends tightly with paper
     const float cx = w * 0.5f;
     const float cy = h * 0.5f;
     const int stepOff = std::max(4, std::min(w, h) / 36);
-
-    auto scoreHorizontalBorder = [&](float y0, float slope, int dir) -> float {
-        int xStart = static_cast<int>(w * 0.14f);
-        int xEnd = static_cast<int>(w * 0.86f);
-        float sum = 0.0f;
-        int valid = 0;
-        int strongHits = 0;
-        for (int x = xStart; x <= xEnd; x += 2) {
-            int y = static_cast<int>(y0 + slope * (x - cx) + 0.5f);
-            if (y < 2 || y >= h - 2) continue;
-
-            float g = edgeY[y * w + x];
-            int yIn = std::max(0, std::min(h - 1, y + dir * stepOff));
-            int yOut = std::max(0, std::min(h - 1, y - dir * stepOff));
-            int iIn = yIn * w + x;
-            int iOut = yOut * w + x;
-            float pIn = paperProb[iIn];
-            float pOut = paperProb[iOut];
-            float step = pIn - pOut;
-
-            float lumIn = 0.299f * rCh[iIn] + 0.587f * gCh[iIn] + 0.114f * bCh[iIn];
-            float lumOut = 0.299f * rCh[iOut] + 0.587f * gCh[iOut] + 0.114f * bCh[iOut];
-            float dChroma = std::fabs((rCh[iIn] - bCh[iIn]) - (rCh[iOut] - bCh[iOut])) +
-                            std::fabs((gCh[iIn] - bCh[iIn]) - (gCh[iOut] - bCh[iOut]));
-            float neuralConf = tinyNeuralEdgeScore(step, g, lumIn - lumOut, dChroma);
-
-            float gClamped = std::min(g, 28.0f);
-            if (neuralConf > 0.62f && step > 0.05f) strongHits++;
-            sum += neuralConf * 52.0f + step * 28.0f + gClamped * (step > 0.0f ? 0.9f : 0.15f);
-            valid++;
-        }
-        if (valid < 16) return -1e9f;
-        float coverageBonus = (static_cast<float>(strongHits) / valid) * 28.0f;
-        return (sum / valid) + coverageBonus;
-    };
-
-    auto scoreVerticalBorder = [&](float x0, float slope, int dir) -> float {
-        int yStart = static_cast<int>(h * 0.14f);
-        int yEnd = static_cast<int>(h * 0.86f);
-        float sum = 0.0f;
-        int valid = 0;
-        int strongHits = 0;
-        for (int y = yStart; y <= yEnd; y += 2) {
-            int x = static_cast<int>(x0 + slope * (y - cy) + 0.5f);
-            if (x < 2 || x >= w - 2) continue;
-
-            float g = edgeX[y * w + x];
-            int xIn = std::max(0, std::min(w - 1, x + dir * stepOff));
-            int xOut = std::max(0, std::min(w - 1, x - dir * stepOff));
-            int iIn = y * w + xIn;
-            int iOut = y * w + xOut;
-            float pIn = paperProb[iIn];
-            float pOut = paperProb[iOut];
-            float step = pIn - pOut;
-
-            float lumIn = 0.299f * rCh[iIn] + 0.587f * gCh[iIn] + 0.114f * bCh[iIn];
-            float lumOut = 0.299f * rCh[iOut] + 0.587f * gCh[iOut] + 0.114f * bCh[iOut];
-            float dChroma = std::fabs((rCh[iIn] - bCh[iIn]) - (rCh[iOut] - bCh[iOut])) +
-                            std::fabs((gCh[iIn] - bCh[iIn]) - (gCh[iOut] - bCh[iOut]));
-            float neuralConf = tinyNeuralEdgeScore(step, g, lumIn - lumOut, dChroma);
-
-            float gClamped = std::min(g, 28.0f);
-            if (neuralConf > 0.62f && step > 0.05f) strongHits++;
-            sum += neuralConf * 52.0f + step * 28.0f + gClamped * (step > 0.0f ? 0.9f : 0.15f);
-            valid++;
-        }
-        if (valid < 16) return -1e9f;
-        float coverageBonus = (static_cast<float>(strongHits) / valid) * 28.0f;
-        return (sum / valid) + coverageBonus;
-    };
-
-    auto findHorizontal = [&](float minFrac, float maxFrac, int dir, float& outPos, float& outSlope) {
-        float bestScore = -1e9f;
-        outPos = (minFrac + maxFrac) * 0.5f * h;
-        outSlope = 0.0f;
-        float yMin = h * minFrac, yMax = h * maxFrac;
-        float stepPos = std::max(1.5f, h * 0.006f);
-        for (float y0 = yMin; y0 <= yMax; y0 += stepPos) {
-            for (float sl = -0.22f; sl <= 0.221f; sl += 0.025f) {
-                float sc = scoreHorizontalBorder(y0, sl, dir);
-                if (sc > bestScore) {
-                    bestScore = sc;
-                    outPos = y0;
-                    outSlope = sl;
-                }
-            }
-        }
-        float baseY = outPos, baseSl = outSlope;
-        for (float y0 = baseY - 2.5f; y0 <= baseY + 2.51f; y0 += 0.5f) {
-            for (float sl = baseSl - 0.03f; sl <= baseSl + 0.031f; sl += 0.006f) {
-                float sc = scoreHorizontalBorder(y0, sl, dir);
-                if (sc > bestScore) {
-                    bestScore = sc;
-                    outPos = y0;
-                    outSlope = sl;
-                }
-            }
-        }
-    };
-
-    auto findVertical = [&](float minFrac, float maxFrac, int dir, float& outPos, float& outSlope) {
-        float bestScore = -1e9f;
-        outPos = (minFrac + maxFrac) * 0.5f * w;
-        outSlope = 0.0f;
-        float xMin = w * minFrac, xMax = w * maxFrac;
-        float stepPos = std::max(1.5f, w * 0.006f);
-        for (float x0 = xMin; x0 <= xMax; x0 += stepPos) {
-            for (float sl = -0.22f; sl <= 0.221f; sl += 0.025f) {
-                float sc = scoreVerticalBorder(x0, sl, dir);
-                if (sc > bestScore) {
-                    bestScore = sc;
-                    outPos = x0;
-                    outSlope = sl;
-                }
-            }
-        }
-        float baseX = outPos, baseSl = outSlope;
-        for (float x0 = baseX - 2.5f; x0 <= baseX + 2.51f; x0 += 0.5f) {
-            for (float sl = baseSl - 0.03f; sl <= baseSl + 0.031f; sl += 0.006f) {
-                float sc = scoreVerticalBorder(x0, sl, dir);
-                if (sc > bestScore) {
-                    bestScore = sc;
-                    outPos = x0;
-                    outSlope = sl;
-                }
-            }
-        }
-    };
-
-    float topY, topSl, botY, botSl, leftX, leftSl, rightX, rightSl;
-    findHorizontal(0.015f, 0.42f, +1, topY, topSl);
-    findHorizontal(0.58f, 0.985f, -1, botY, botSl);
-    findVertical(0.015f, 0.42f, +1, leftX, leftSl);
-    findVertical(0.58f, 0.985f, -1, rightX, rightSl);
-
-    Line2D topL = makeHorizontalLine(topY, topSl, cx);
-    Line2D botL = makeHorizontalLine(botY, botSl, cx);
-    Line2D leftL = makeVerticalLine(leftX, leftSl, cy);
-    Line2D rightL = makeVerticalLine(rightX, rightSl, cy);
-
-    Pt quad[4];
-    bool ok = intersectLines(topL, leftL, quad[0]) &&
-              intersectLines(topL, rightL, quad[1]) &&
-              intersectLines(botL, rightL, quad[2]) &&
-              intersectLines(botL, leftL, quad[3]) &&
-              validateDocumentQuad(quad, w, h);
-
     if (!ok) {
-        return makeQuadArray(fallbackQuad);
+        auto scoreHorizontalBorder = [&](float y0, float slope, int dir) -> float {
+            int xStart = static_cast<int>(w * 0.14f);
+            int xEnd = static_cast<int>(w * 0.86f);
+            float sum = 0.0f;
+            int valid = 0, strongHits = 0;
+            for (int x = xStart; x <= xEnd; x += 2) {
+                int y = static_cast<int>(y0 + slope * (x - cx) + 0.5f);
+                if (y < 2 || y >= h - 2) continue;
+                float g = edgeY[y * w + x];
+                int yIn = std::max(0, std::min(h - 1, y + dir * stepOff));
+                int yOut = std::max(0, std::min(h - 1, y - dir * stepOff));
+                int iIn = yIn * w + x, iOut = yOut * w + x;
+                float step = paperProb[iIn] - paperProb[iOut];
+                float lumIn = 0.299f * rCh[iIn] + 0.587f * gCh[iIn] + 0.114f * bCh[iIn];
+                float lumOut = 0.299f * rCh[iOut] + 0.587f * gCh[iOut] + 0.114f * bCh[iOut];
+                float dChroma = std::fabs((rCh[iIn] - bCh[iIn]) - (rCh[iOut] - bCh[iOut])) +
+                                std::fabs((gCh[iIn] - bCh[iIn]) - (gCh[iOut] - bCh[iOut]));
+                float neuralConf = tinyNeuralEdgeScore(step, g, lumIn - lumOut, dChroma);
+                if (neuralConf > 0.62f && step > 0.05f) strongHits++;
+                sum += neuralConf * 52.0f + step * 28.0f + std::min(g, 28.0f) * (step > 0.0f ? 0.9f : 0.15f);
+                valid++;
+            }
+            if (valid < 16) return -1e9f;
+            return (sum / valid) + (static_cast<float>(strongHits) / valid) * 28.0f;
+        };
+
+        auto scoreVerticalBorder = [&](float x0, float slope, int dir) -> float {
+            int yStart = static_cast<int>(h * 0.14f);
+            int yEnd = static_cast<int>(h * 0.86f);
+            float sum = 0.0f;
+            int valid = 0, strongHits = 0;
+            for (int y = yStart; y <= yEnd; y += 2) {
+                int x = static_cast<int>(x0 + slope * (y - cy) + 0.5f);
+                if (x < 2 || x >= w - 2) continue;
+                float g = edgeX[y * w + x];
+                int xIn = std::max(0, std::min(w - 1, x + dir * stepOff));
+                int xOut = std::max(0, std::min(w - 1, x - dir * stepOff));
+                int iIn = y * w + xIn, iOut = y * w + xOut;
+                float step = paperProb[iIn] - paperProb[iOut];
+                float lumIn = 0.299f * rCh[iIn] + 0.587f * gCh[iIn] + 0.114f * bCh[iIn];
+                float lumOut = 0.299f * rCh[iOut] + 0.587f * gCh[iOut] + 0.114f * bCh[iOut];
+                float dChroma = std::fabs((rCh[iIn] - bCh[iIn]) - (rCh[iOut] - bCh[iOut])) +
+                                std::fabs((gCh[iIn] - bCh[iIn]) - (gCh[iOut] - bCh[iOut]));
+                float neuralConf = tinyNeuralEdgeScore(step, g, lumIn - lumOut, dChroma);
+                if (neuralConf > 0.62f && step > 0.05f) strongHits++;
+                sum += neuralConf * 52.0f + step * 28.0f + std::min(g, 28.0f) * (step > 0.0f ? 0.9f : 0.15f);
+                valid++;
+            }
+            if (valid < 16) return -1e9f;
+            return (sum / valid) + (static_cast<float>(strongHits) / valid) * 28.0f;
+        };
+
+        auto findH = [&](float minF, float maxF, int dir, float& outPos, float& outSl) {
+            float best = -1e9f;
+            outPos = (minF + maxF) * 0.5f * h;
+            outSl = 0.0f;
+            float sp = std::max(1.5f, h * 0.006f);
+            for (float y0 = h * minF; y0 <= h * maxF; y0 += sp) {
+                for (float sl = -0.22f; sl <= 0.221f; sl += 0.025f) {
+                    float sc = scoreHorizontalBorder(y0, sl, dir);
+                    if (sc > best) { best = sc; outPos = y0; outSl = sl; }
+                }
+            }
+            float bY = outPos, bSl = outSl;
+            for (float y0 = bY - 2.5f; y0 <= bY + 2.51f; y0 += 0.5f) {
+                for (float sl = bSl - 0.03f; sl <= bSl + 0.031f; sl += 0.006f) {
+                    float sc = scoreHorizontalBorder(y0, sl, dir);
+                    if (sc > best) { best = sc; outPos = y0; outSl = sl; }
+                }
+            }
+        };
+
+        auto findV = [&](float minF, float maxF, int dir, float& outPos, float& outSl) {
+            float best = -1e9f;
+            outPos = (minF + maxF) * 0.5f * w;
+            outSl = 0.0f;
+            float sp = std::max(1.5f, w * 0.006f);
+            for (float x0 = w * minF; x0 <= w * maxF; x0 += sp) {
+                for (float sl = -0.22f; sl <= 0.221f; sl += 0.025f) {
+                    float sc = scoreVerticalBorder(x0, sl, dir);
+                    if (sc > best) { best = sc; outPos = x0; outSl = sl; }
+                }
+            }
+            float bX = outPos, bSl = outSl;
+            for (float x0 = bX - 2.5f; x0 <= bX + 2.51f; x0 += 0.5f) {
+                for (float sl = bSl - 0.03f; sl <= bSl + 0.031f; sl += 0.006f) {
+                    float sc = scoreVerticalBorder(x0, sl, dir);
+                    if (sc > best) { best = sc; outPos = x0; outSl = sl; }
+                }
+            }
+        };
+
+        float topY, topSl, botY, botSl, leftX, leftSl, rightX, rightSl;
+        findH(0.015f, 0.42f, +1, topY, topSl);
+        findH(0.58f, 0.985f, -1, botY, botSl);
+        findV(0.015f, 0.42f, +1, leftX, leftSl);
+        findV(0.58f, 0.985f, -1, rightX, rightSl);
+
+        Line2D topL = makeHorizontalLine(topY, topSl, cx);
+        Line2D botL = makeHorizontalLine(botY, botSl, cx);
+        Line2D leftL = makeVerticalLine(leftX, leftSl, cy);
+        Line2D rightL = makeVerticalLine(rightX, rightSl, cy);
+
+        ok = intersectLines(topL, leftL, quad[0]) &&
+             intersectLines(topL, rightL, quad[1]) &&
+             intersectLines(botL, rightL, quad[2]) &&
+             intersectLines(botL, leftL, quad[3]) &&
+             validateDocumentQuad(quad, w, h);
     }
 
-    // Stage 2: Per-side Viterbi dynamic-programming contour trace (clockwise: 0=Top, 1=Right, 2=Bottom, 3=Left)
-    constexpr int TRACE_N = 29; // k = 0..28
+    if (!ok) {
+        return makeFlat8Array(fallbackQuad);
+    }
+
+    // Stage 2: Tight 2px Mask-Crossing + Gradient Viterbi Contour Tracer (ZERO 8px plateau!)
+    // Follows both straight sub-segments AND curved stretches on the SAME edge cleanly.
+    constexpr int TRACE_N = 33; // k = 0..32
     std::vector<Pt> sideTraces[4];
 
-    auto evalEdgeNodeScore = [&](float px, float py, float nx, float ny) -> float {
+    auto sampleBilinear = [&](const std::vector<float>& grid, float fx, float fy) -> float {
+        float cxp = clampf(fx, 0.0f, static_cast<float>(w - 1));
+        float cyp = clampf(fy, 0.0f, static_cast<float>(h - 1));
+        int x0 = std::min(w - 2, std::max(0, static_cast<int>(cxp)));
+        int y0 = std::min(h - 2, std::max(0, static_cast<int>(cyp)));
+        float tx = cxp - x0, ty = cyp - y0;
+        float top = grid[y0 * w + x0] * (1.0f - tx) + grid[y0 * w + x0 + 1] * tx;
+        float bot = grid[(y0 + 1) * w + x0] * (1.0f - tx) + grid[(y0 + 1) * w + x0 + 1] * tx;
+        return top * (1.0f - ty) + bot * ty;
+    };
+
+    auto evalTightEdgeScore = [&](float px, float py, float nx, float ny) -> float {
         int ix = std::max(1, std::min(w - 2, static_cast<int>(px + 0.5f)));
         int iy = std::max(1, std::min(h - 2, static_cast<int>(py + 0.5f)));
-        int xIn = std::max(0, std::min(w - 1, static_cast<int>(px + nx * stepOff + 0.5f)));
-        int yIn = std::max(0, std::min(h - 1, static_cast<int>(py + ny * stepOff + 0.5f)));
-        int xOut = std::max(0, std::min(w - 1, static_cast<int>(px - nx * stepOff + 0.5f)));
-        int yOut = std::max(0, std::min(h - 1, static_cast<int>(py - ny * stepOff + 0.5f)));
 
-        int iIn = yIn * w + xIn;
-        int iOut = yOut * w + xOut;
-        float step = paperProb[iIn] - paperProb[iOut];
+        // Tight 2.0px probe straddling the exact paper boundary (zero wide-band plateau!)
+        float pIn = sampleBilinear(paperProb, px + nx * 2.0f, py + ny * 2.0f);
+        float pOut = sampleBilinear(paperProb, px - nx * 2.0f, py - ny * 2.0f);
+        float tightStep = pIn - pOut;
+
+        float maskCross = 0.0f;
+        if (maskValid) {
+            int xIn = std::max(0, std::min(w - 1, static_cast<int>(px + nx * 1.6f + 0.5f)));
+            int yIn = std::max(0, std::min(h - 1, static_cast<int>(py + ny * 1.6f + 0.5f)));
+            int xOut = std::max(0, std::min(w - 1, static_cast<int>(px - nx * 1.6f + 0.5f)));
+            int yOut = std::max(0, std::min(h - 1, static_cast<int>(py - ny * 1.6f + 0.5f)));
+            maskCross = static_cast<float>(docMask[yIn * w + xIn]) - static_cast<float>(docMask[yOut * w + xOut]);
+        }
+
         float dirGrad = std::fabs(edgeX[iy * w + ix] * nx) + std::fabs(edgeY[iy * w + ix] * ny);
-        float lumIn = 0.299f * rCh[iIn] + 0.587f * gCh[iIn] + 0.114f * bCh[iIn];
-        float lumOut = 0.299f * rCh[iOut] + 0.587f * gCh[iOut] + 0.114f * bCh[iOut];
-        float dChroma = std::fabs((rCh[iIn] - bCh[iIn]) - (rCh[iOut] - bCh[iOut])) +
-                        std::fabs((gCh[iIn] - bCh[iIn]) - (gCh[iOut] - bCh[iOut]));
-        float nc = tinyNeuralEdgeScore(step, dirGrad, lumIn - lumOut, dChroma);
-        return nc * 48.0f + step * 24.0f + std::min(dirGrad, 26.0f) * (step > 0.0f ? 0.75f : 0.1f);
+        float lumIn = 0.299f * sampleBilinear(rCh, px + nx * 2.5f, py + ny * 2.5f) +
+                      0.587f * sampleBilinear(gCh, px + nx * 2.5f, py + ny * 2.5f) +
+                      0.114f * sampleBilinear(bCh, px + nx * 2.5f, py + ny * 2.5f);
+        float lumOut = 0.299f * sampleBilinear(rCh, px - nx * 2.5f, py - ny * 2.5f) +
+                       0.587f * sampleBilinear(gCh, px - nx * 2.5f, py - ny * 2.5f) +
+                       0.114f * sampleBilinear(bCh, px - nx * 2.5f, py - ny * 2.5f);
+        float nc = tinyNeuralEdgeScore(tightStep, dirGrad, lumIn - lumOut, 0.0f);
+
+        return maskCross * 36.0f + tightStep * 42.0f + nc * 24.0f +
+               std::min(dirGrad, 28.0f) * (tightStep > 0.03f || maskCross > 0.5f ? 1.15f : 0.12f);
     };
 
     for (int s = 0; s < 4; ++s) {
@@ -1487,19 +1765,17 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
         float nx = -ty;
         float ny = tx;
 
-        int bandR = std::max(7, std::min(26, static_cast<int>(len * 0.085f)));
+        int bandR = std::max(10, std::min(44, static_cast<int>(len * 0.145f)));
         int states = 2 * bandR + 1;
 
         std::vector<float> dpPrev(states, -1e9f), dpCurr(states, -1e9f);
         std::vector<int> backPtr(TRACE_N * states, bandR);
-        dpPrev[bandR] = 0.0f; // Pin corner k=0 at d=0
+        dpPrev[bandR] = 0.0f; // Pin start corner
 
-        std::vector<float> chordScores(TRACE_N, 0.0f);
         for (int k = 1; k < TRACE_N - 1; ++k) {
             float u = static_cast<float>(k) / (TRACE_N - 1);
             float baseX = a.x + dx * u;
             float baseY = a.y + dy * u;
-            chordScores[k] = evalEdgeNodeScore(baseX, baseY, nx, ny);
 
             std::fill(dpCurr.begin(), dpCurr.end(), -1e9f);
             for (int si = 0; si < states; ++si) {
@@ -1508,16 +1784,15 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
                 float py = baseY + ny * d;
                 if (px < 1.0f || px > w - 2.0f || py < 1.0f || py > h - 2.0f) continue;
 
-                // Slight straight-line bias (-0.18*|d|) keeps straight spans locked until genuine curve emerges
-                float emit = evalEdgeNodeScore(px, py, nx, ny) - 0.18f * std::fabs(static_cast<float>(d));
+                float emit = evalTightEdgeScore(px, py, nx, ny) - 0.045f * std::fabs(static_cast<float>(d));
                 float bestVal = -1e9f;
                 int bestPrev = si;
-                int pLo = std::max(0, si - 3);
-                int pHi = std::min(states - 1, si + 3);
+                int pLo = std::max(0, si - 4);
+                int pHi = std::min(states - 1, si + 4);
                 for (int pi = pLo; pi <= pHi; ++pi) {
                     if (dpPrev[pi] < -1e8f) continue;
                     int dd = si - pi;
-                    float cand = dpPrev[pi] - 2.1f * static_cast<float>(dd * dd) + emit;
+                    float cand = dpPrev[pi] - 0.85f * static_cast<float>(dd * dd) + emit;
                     if (cand > bestVal) {
                         bestVal = cand;
                         bestPrev = pi;
@@ -1529,13 +1804,13 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
             dpPrev.swap(dpCurr);
         }
 
-        // Pin corner k=TRACE_N-1 at d=0
+        // Pin end corner
         int bestEndPrev = bandR;
         float bestEndVal = -1e9f;
-        for (int pi = std::max(0, bandR - 3); pi <= std::min(states - 1, bandR + 3); ++pi) {
+        for (int pi = std::max(0, bandR - 4); pi <= std::min(states - 1, bandR + 4); ++pi) {
             if (dpPrev[pi] < -1e8f) continue;
             int dd = bandR - pi;
-            float cand = dpPrev[pi] - 2.1f * static_cast<float>(dd * dd);
+            float cand = dpPrev[pi] - 0.85f * static_cast<float>(dd * dd);
             if (cand > bestEndVal) {
                 bestEndVal = cand;
                 bestEndPrev = pi;
@@ -1549,7 +1824,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
             curState = backPtr[k * states + curState];
         }
 
-        // Two gentle 3-tap smoothing passes to eliminate single-pixel jitter
+        // Two gentle 3-tap smoothing passes suppress 1px quantization noise while keeping real curls crisp
         for (int pass = 0; pass < 2; ++pass) {
             std::vector<float> sm = off;
             for (int k = 1; k < TRACE_N - 1; ++k) {
@@ -1558,34 +1833,28 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
             off.swap(sm);
         }
 
-        // Measure max deviation & whether curved contour outperforms straight chord on neural edge map
-        float maxAbsD = 0.0f;
-        float chordSum = 0.0f;
-        float traceSum = 0.0f;
+        // Snap purely flat sub-segments (< 1.3px deviation) cleanly onto 0.0 so straight portions stay razor-straight!
+        std::vector<float> cleanOff = off;
         for (int k = 1; k < TRACE_N - 1; ++k) {
-            maxAbsD = std::max(maxAbsD, std::fabs(off[k]));
-            float u = static_cast<float>(k) / (TRACE_N - 1);
-            float px = a.x + dx * u + nx * off[k];
-            float py = a.y + dy * u + ny * off[k];
-            chordSum += chordScores[k];
-            traceSum += evalEdgeNodeScore(px, py, nx, ny);
+            float localMax = std::max(std::fabs(off[k]), std::max(std::fabs(off[k - 1]), std::fabs(off[k + 1])));
+            if (localMax < 1.35f) {
+                cleanOff[k] = 0.0f;
+            }
         }
 
-        bool acceptCurve = (maxAbsD >= std::max(2.8f, len * 0.011f)) &&
-                           (traceSum > chordSum * 1.03f);
         sideTraces[s].resize(TRACE_N);
         for (int k = 0; k < TRACE_N; ++k) {
             float u = static_cast<float>(k) / (TRACE_N - 1);
-            float dUse = acceptCurve ? off[k] : 0.0f;
             sideTraces[s][k] = {
-                clampf(a.x + dx * u + nx * dUse, 1.0f, w - 2.0f),
-                clampf(a.y + dy * u + ny * dUse, 1.0f, h - 2.0f)
+                clampf(a.x + dx * u + nx * cleanOff[k], 1.0f, w - 2.0f),
+                clampf(a.y + dy * u + ny * cleanOff[k], 1.0f, h - 2.0f)
             };
         }
     }
 
-    // Stage 3: Global Priority Knot Allocator (4..20 total points across ALL 4 sides dynamically!)
-    // Allocates extra points ONLY on curved sub-segments while leaving straight sub-segments bare (0 extra points).
+    // Stage 3: Global Dynamic Knot Allocator (Guaranteed Min 8 .. Max 20 AI Points!)
+    // Concentrates extra knots ONLY on curved sub-segments (e.g., curved half + straight half on same edge),
+    // while reserving 1 exact collinear midpoint for every straight side so user always has >= 8 handles.
     struct SpanCand {
         int side;
         int i;
@@ -1595,9 +1864,9 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
         bool operator<(const SpanCand& o) const { return err < o.err; } // max-heap
     };
 
-    const float minDevErr = std::max(2.6f, std::min(w, h) * 0.0090f);
+    const float minDevErr = std::max(1.70f, std::min(w, h) * 0.0052f);
     auto makeSpanCand = [&](int side, int i, int j, SpanCand& out) -> bool {
-        if (j - i < 4) return false; // enforce minimum spacing between curve knots
+        if (j - i < 4) return false;
         const Pt& pA = sideTraces[side][i];
         const Pt& pB = sideTraces[side][j];
         float vx = pB.x - pA.x;
@@ -1632,9 +1901,21 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
     }
 
     int totalPts = 4;
-    while (totalPts < 20 && !pq.empty()) {
+    auto countEmptySides = [&]() -> int {
+        int empty = 0;
+        for (int s = 0; s < 4; ++s) {
+            if (sideKnots[s].size() == 2) empty++;
+        }
+        return empty;
+    };
+
+    while (!pq.empty()) {
         SpanCand top = pq.top();
         pq.pop();
+        int emptyBefore = countEmptySides();
+        int reservedAfter = (sideKnots[top.side].size() == 2) ? (emptyBefore - 1) : emptyBefore;
+        if (totalPts + 1 + reservedAfter > 20) continue;
+
         sideKnots[top.side].push_back(top.bestK);
         totalPts++;
 
@@ -1647,30 +1928,22 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
         std::sort(sideKnots[s].begin(), sideKnots[s].end());
     }
 
-    // Prune any near-collinear interior knot whose removal causes < 0.7% distortion
-    const float pruneTol = std::max(2.0f, std::min(w, h) * 0.007f);
+    // Guarantee Min 8 Points: any straight side with 0 curve knots receives 1 exact collinear midpoint
+    // (PCHIP collinear lock keeps straight sides 100% distortion-free while giving immediate handle control!)
+    std::vector<Pt> sideFinalInterior[4];
     for (int s = 0; s < 4; ++s) {
-        bool changed = true;
-        while (changed && sideKnots[s].size() > 2) {
-            changed = false;
+        if (sideKnots[s].size() > 2) {
             for (size_t idx = 1; idx + 1 < sideKnots[s].size(); ++idx) {
-                const Pt& pPrev = sideTraces[s][sideKnots[s][idx - 1]];
-                const Pt& pCurr = sideTraces[s][sideKnots[s][idx]];
-                const Pt& pNext = sideTraces[s][sideKnots[s][idx + 1]];
-                float vx = pNext.x - pPrev.x;
-                float vy = pNext.y - pPrev.y;
-                float segL = std::max(1.0f, std::hypot(vx, vy));
-                float d = std::fabs((pCurr.x - pPrev.x) * vy - (pCurr.y - pPrev.y) * vx) / segL;
-                if (d < pruneTol) {
-                    sideKnots[s].erase(sideKnots[s].begin() + idx);
-                    changed = true;
-                    break;
-                }
+                sideFinalInterior[s].push_back(sideTraces[s][sideKnots[s][idx]]);
             }
+        } else {
+            const Pt& a = quad[s];
+            const Pt& b = quad[(s + 1) % 4];
+            sideFinalInterior[s].push_back({0.5f * (a.x + b.x), 0.5f * (a.y + b.y)});
         }
     }
 
-    // Pack normalized 4 primary corners + variable interior curve points per side
+    // Pack normalized 4 primary corners + variable interior points per side (total ALWAYS in [8..20])
     std::vector<jfloat> packed;
     packed.reserve(12 + 32);
     for (int i = 0; i < 4; ++i) {
@@ -1678,10 +1951,8 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
         packed.push_back(clampf(quad[i].y / static_cast<float>(h), 0.005f, 0.995f));
     }
     for (int s = 0; s < 4; ++s) {
-        int interiorCnt = std::max(0, static_cast<int>(sideKnots[s].size()) - 2);
-        packed.push_back(static_cast<jfloat>(interiorCnt));
-        for (size_t idx = 1; idx + 1 < sideKnots[s].size(); ++idx) {
-            const Pt& pt = sideTraces[s][sideKnots[s][idx]];
+        packed.push_back(static_cast<jfloat>(sideFinalInterior[s].size()));
+        for (const auto& pt : sideFinalInterior[s]) {
             packed.push_back(clampf(pt.x / static_cast<float>(w), 0.005f, 0.995f));
             packed.push_back(clampf(pt.y / static_cast<float>(h), 0.005f, 0.995f));
         }
@@ -2075,9 +2346,10 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
             float outR = r, outG = g, outB = b;
 
             if (filterMode == 5) {
-                // PRINTER PRO v3 + Retinex Ink Separator:
-                // Dual-scale illumination normalization -> snow-white zero-crease paper,
-                // shadow-compensated color-ink lock for stamps/signatures, crisp jet-black printed strokes
+                // PRINTER PRO v4 + Smooth Color-Ink & Official Seal Shield:
+                // Dual-scale Retinex illumination -> pure snow-white paper background,
+                // seamless chroma blend protecting thin blue/green cursive pen strokes & official seals,
+                // and crisp anti-aliased jet-black printed typography.
                 float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
                 float ratio = luma / std::max(58.0f, bg);
                 float gain = 255.0f / std::max(64.0f, bg);
@@ -2085,43 +2357,74 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                 float nr = clampf(r * gain, 0.0f, 255.0f);
                 float ng = clampf(g * gain, 0.0f, 255.0f);
                 float nb = clampf(b * gain, 0.0f, 255.0f);
-                float normChroma = std::max(nr, std::max(ng, nb)) - std::min(nr, std::min(ng, nb));
+                float maxC = std::max(nr, std::max(ng, nb));
+                float minC = std::min(nr, std::min(ng, nb));
+                float normChroma = maxC - minC;
 
-                if (ratio >= 0.875f && normChroma < 20.0f) {
+                if (ratio >= 0.885f && normChroma < 14.0f) {
                     // Pure snow-white paper background (zero grain, zero crease or shadow tint)
                     outR = 255.0f;
                     outG = 255.0f;
                     outB = 255.0f;
-                } else if (normChroma >= 20.0f && ratio < 0.945f) {
-                    // Colored pen signatures & official stamps (even inside dim shadows!):
-                    // White-balanced & enriched cleanly against pure white paper
-                    float meanC = (nr + ng + nb) / 3.0f;
-                    outR = clampf(meanC + (nr - meanC) * 1.44f - 8.0f, 0.0f, 255.0f);
-                    outG = clampf(meanC + (ng - meanC) * 1.44f - 8.0f, 0.0f, 255.0f);
-                    outB = clampf(meanC + (nb - meanC) * 1.44f - 8.0f, 0.0f, 255.0f);
                 } else {
-                    // Anti-aliased laser black ink curve:
-                    // Smooth transition between 0.52 (deep jet black) and 0.875 (pure paper white)
-                    float t = clampf((ratio - 0.52f) / 0.355f, 0.0f, 1.0f);
-                    float smooth = t * t * (3.0f - 2.0f * t);
-                    float ink = 8.0f + smooth * 247.0f;
-                    outR = ink;
-                    outG = ink;
-                    outB = ink;
+                    // Laser black ink curve (anti-aliased, preserves delicate serifs)
+                    float tBlack = clampf((ratio - 0.50f) / 0.385f, 0.0f, 1.0f);
+                    float smoothBlack = tBlack * tBlack * (3.0f - 2.0f * tBlack);
+                    float inkGray = 6.0f + smoothBlack * 249.0f;
+
+                    // Smooth chromatic ink preservation (zero hard cutoff jitter on thin blue pen strokes!)
+                    float cw = clampf((normChroma - 13.0f) / 13.0f, 0.0f, 1.0f);
+                    cw = cw * cw * (3.0f - 2.0f * cw);
+                    if (ratio >= 0.945f) {
+                        float fade = clampf((0.975f - ratio) / 0.030f, 0.0f, 1.0f);
+                        cw *= fade;
+                    }
+
+                    if (cw > 0.005f) {
+                        float meanC = (nr + ng + nb) / 3.0f;
+                        float colR = clampf(meanC + (nr - meanC) * 1.46f - 6.0f, 0.0f, 255.0f);
+                        float colG = clampf(meanC + (ng - meanC) * 1.46f - 6.0f, 0.0f, 255.0f);
+                        float colB = clampf(meanC + (nb - meanC) * 1.46f - 6.0f, 0.0f, 255.0f);
+                        outR = inkGray + (colR - inkGray) * cw;
+                        outG = inkGray + (colG - inkGray) * cw;
+                        outB = inkGray + (colB - inkGray) * cw;
+                    } else {
+                        outR = inkGray;
+                        outG = inkGray;
+                        outB = inkGray;
+                    }
                 }
             } else if (filterMode == 6) {
-                // OCR CLEAN MODE: Gentle illumination-flattened natural grayscale strokes
-                // Preserves delicate cursive loops & lowercase serifs for maximum ML Kit OCR accuracy
+                // AI INK-PRESERVING OCR RENDER v2:
+                // Extracts minimum-channel chromatic darkness so blue/green/purple cursive handwriting
+                // becomes just as dark, continuous, and crisp as black printed text against clean white paper!
                 float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
-                float norm = clampf((luma / std::max(60.0f, bg)) * 255.0f, 0.0f, 255.0f);
-                // Mild gamma stretch without crushing anti-aliased edge pixels
-                float v = clampf((norm - 128.0f) * 1.18f + 138.0f, 0.0f, 255.0f);
+                float gain = 255.0f / std::max(60.0f, bg);
+                float nr = clampf(r * gain, 0.0f, 255.0f);
+                float ng = clampf(g * gain, 0.0f, 255.0f);
+                float nb = clampf(b * gain, 0.0f, 255.0f);
+                float normLuma = clampf(luma * gain, 0.0f, 255.0f);
+                float minCh = std::min(nr, std::min(ng, nb));
+                float chroma = std::max(nr, std::max(ng, nb)) - minCh;
+
+                // Darken colored pen strokes proportionally to chromaticity without breaking anti-aliasing
+                float inkLuma = (chroma > 14.0f)
+                    ? std::min(normLuma, minCh * 0.72f + normLuma * 0.28f)
+                    : normLuma;
+
+                float v;
+                if (inkLuma >= 228.0f && chroma < 16.0f) {
+                    v = 255.0f;
+                } else {
+                    // Gentle contrast stretch keeping cursive loops & lowercase tails intact
+                    v = clampf((inkLuma - 122.0f) * 1.24f + 132.0f, 0.0f, 255.0f);
+                }
                 outR = v;
                 outG = v;
                 outB = v;
             } else if (filterMode == 1) {
-                // MAGIC COLOR (Retinex Flatbed Vivid): Removes shadows & brightens neutral paper cleanly
-                // while keeping vibrant ink, photos, seals, and signatures natural
+                // MAGIC COLOR v2 (Retinex Flatbed Vivid + Soft Glare Guard):
+                // Removes shadows & yellow casts while keeping photos, IDs, and official seals vibrant
                 float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
                 float ratio = luma / std::max(58.0f, bg);
                 float gain = 252.0f / std::max(64.0f, bg);
@@ -2137,9 +2440,9 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                     nb += (255.0f - nb) * t;
                 }
                 float meanC = (nr + ng + nb) / 3.0f;
-                outR = clampf(((meanC + (nr - meanC) * 1.26f) - 128.0f) * 1.18f + 130.0f, 0.0f, 255.0f);
-                outG = clampf(((meanC + (ng - meanC) * 1.26f) - 128.0f) * 1.18f + 130.0f, 0.0f, 255.0f);
-                outB = clampf(((meanC + (nb - meanC) * 1.26f) - 128.0f) * 1.18f + 130.0f, 0.0f, 255.0f);
+                outR = clampf(((meanC + (nr - meanC) * 1.28f) - 128.0f) * 1.18f + 130.0f, 0.0f, 255.0f);
+                outG = clampf(((meanC + (ng - meanC) * 1.28f) - 128.0f) * 1.18f + 130.0f, 0.0f, 255.0f);
+                outB = clampf(((meanC + (nb - meanC) * 1.28f) - 128.0f) * 1.18f + 130.0f, 0.0f, 255.0f);
             } else if (filterMode == 2) {
                 // B&W CRISP: Adaptive local threshold for pure high-contrast monochrome
                 float localMean = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, bwRadius));
@@ -2508,4 +2811,384 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeAnalyzeLiveYuv(
     env->SetFloatArrayRegion(res, 0, 10, outArr);
     return res;
 }
+
+// Native Visual Document AI Analyzer (< 10ms, 100% offline, +0 KB external models):
+// 1. Classifies document type (0=Text Print, 1=Color Certificate/Form, 2=Photo/ID Card, 3=Low-Contrast Receipt)
+// 2. Measures clean paper fraction & colored ink fraction (drives smart PDF clarity compression)
+// 3. Detects REAL drawn horizontal/vertical ruled Table Grid regions (eliminates fake bordered tables in Word!)
+// 4. Detects Official Stamps, Round Seals & Colored Signature graphic regions for authentic Word .docx embedding
+//
+// Packed output FloatArray:
+// [docClass, recommendedFilterCode, whitePaperRatio, colorInkRatio,
+//  tableCount, (l, t, r, b) * tableCount,
+//  graphicCount, (l, t, r, b) * graphicCount]
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeAnalyzeDocumentVisuals(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jobject bitmap
+) {
+    auto makeDefault = [&]() {
+        float def[6] = {0.0f, 5.0f, 0.78f, 0.0f, 0.0f, 0.0f};
+        jfloatArray arr = env->NewFloatArray(6);
+        env->SetFloatArrayRegion(arr, 0, 6, def);
+        return arr;
+    };
+
+    AndroidBitmapInfo info;
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
+        info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
+        info.width < 32 || info.height < 32) {
+        return makeDefault();
+    }
+
+    void* pixels = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        return makeDefault();
+    }
+
+    const int sw = static_cast<int>(info.width);
+    const int sh = static_cast<int>(info.height);
+    const int stride = static_cast<int>(info.stride);
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(pixels);
+
+    // Downscale cleanly to <= 480px long edge for fast morphological line & seal analysis
+    const int maxDim = std::max(sw, sh);
+    const float scale = (maxDim > 480) ? (480.0f / static_cast<float>(maxDim)) : 1.0f;
+    const int w = std::max(48, static_cast<int>(std::round(sw * scale)));
+    const int h = std::max(48, static_cast<int>(std::round(sh * scale)));
+
+    std::vector<uint8_t> darkMask(w * h, 0);
+    std::vector<uint8_t> colorInkMask(w * h, 0);
+    std::vector<float> gray(w * h, 255.0f);
+
+    int whitePx = 0;
+    int darkPx = 0;
+    int vividColorPx = 0;
+    int strongInkColorPx = 0;
+    int lowContrastPx = 0;
+    const int totalPx = w * h;
+
+    for (int y = 0; y < h; ++y) {
+        int sy = std::min(sh - 1, static_cast<int>(y / scale));
+        const uint8_t* row = bytes + sy * stride;
+        for (int x = 0; x < w; ++x) {
+            int sx = std::min(sw - 1, static_cast<int>(x / scale));
+            const uint8_t* p = row + sx * 4;
+            float r = static_cast<float>(p[0]);
+            float g = static_cast<float>(p[1]);
+            float b = static_cast<float>(p[2]);
+            float luma = 0.299f * r + 0.587f * g + 0.114f * b;
+            float maxC = std::max(r, std::max(g, b));
+            float minC = std::min(r, std::min(g, b));
+            float chroma = maxC - minC;
+
+            int idx = y * w + x;
+            gray[idx] = luma;
+
+            if (luma >= 218.0f && chroma < 24.0f) {
+                whitePx++;
+            } else if (luma < 178.0f || chroma >= 30.0f) {
+                darkPx++;
+                darkMask[idx] = 1;
+            } else {
+                lowContrastPx++;
+            }
+
+            if (chroma >= 32.0f && luma < 235.0f) {
+                vividColorPx++;
+            }
+            // Pen ink / stamp seal chroma: blue, green, purple, red ink on white paper
+            if (chroma >= 26.0f && luma < 215.0f && minC < 185.0f) {
+                strongInkColorPx++;
+                colorInkMask[idx] = 1;
+            }
+        }
+    }
+
+    AndroidBitmap_unlockPixels(env, bitmap);
+
+    float whitePaperRatio = static_cast<float>(whitePx) / static_cast<float>(std::max(1, totalPx));
+    float colorInkRatio = static_cast<float>(strongInkColorPx) / static_cast<float>(std::max(1, totalPx));
+    float vividRatio = static_cast<float>(vividColorPx) / static_cast<float>(std::max(1, totalPx));
+    float lowContrastRatio = static_cast<float>(lowContrastPx) / static_cast<float>(std::max(1, totalPx));
+
+    // Document Type Classification:
+    // 0 = Printed Text Document, 1 = Color Certificate / Signed Form, 2 = Photo / Laminated ID, 3 = Low-Contrast Receipt
+    float docClass = 0.0f;
+    float recFilter = 5.0f; // Default: Printer Pro
+    if (vividRatio > 0.22f || whitePaperRatio < 0.36f) {
+        docClass = 2.0f;
+        recFilter = 1.0f; // Magic Color for photos / rich IDs
+    } else if (colorInkRatio >= 0.008f) {
+        docClass = 1.0f;
+        recFilter = 5.0f; // Printer Pro v4 preserves blue/green pen ink & official seals on snow-white paper!
+    } else if (lowContrastRatio > 0.30f) {
+        docClass = 3.0f;
+        recFilter = 5.0f;
+    }
+
+    // --- 1. REAL RULED TABLE GRID DETECTION ---
+    // Detect continuous thin horizontal and vertical ruled border lines (ignoring short underlines / dotted blanks)
+    struct Box4 { float l, t, r, b; };
+    std::vector<uint8_t> horizLineMask(w * h, 0);
+    std::vector<uint8_t> vertLineMask(w * h, 0);
+
+    const int minHRun = std::max(45, static_cast<int>(w * 0.24f));
+    const int minVRun = std::max(26, static_cast<int>(h * 0.085f));
+    const int gapTol = 2;
+
+    // Horizontal ruled lines (skip 2% outer scan margin)
+    int marginX = std::max(4, w / 40);
+    int marginY = std::max(4, h / 40);
+    for (int y = marginY; y < h - marginY; ++y) {
+        int x = marginX;
+        while (x < w - marginX) {
+            if (!darkMask[y * w + x]) { x++; continue; }
+            int startX = x;
+            int gaps = 0;
+            int lastDark = x;
+            while (x < w - marginX) {
+                if (darkMask[y * w + x]) {
+                    lastDark = x;
+                    gaps = 0;
+                } else {
+                    gaps++;
+                    if (gaps > gapTol) break;
+                }
+                x++;
+            }
+            int runLen = lastDark - startX + 1;
+            if (runLen >= minHRun) {
+                // Verify it's a thin ruled line (not a solid black photo bar)
+                int thick = 0;
+                int midX = (startX + lastDark) / 2;
+                for (int dy = -4; dy <= 4; ++dy) {
+                    int yy = y + dy;
+                    if (yy >= 0 && yy < h && darkMask[yy * w + midX]) thick++;
+                }
+                if (thick <= 6) {
+                    for (int k = startX; k <= lastDark; ++k) horizLineMask[y * w + k] = 1;
+                }
+            }
+        }
+    }
+
+    // Vertical ruled lines
+    for (int x = marginX; x < w - marginX; ++x) {
+        int y = marginY;
+        while (y < h - marginY) {
+            if (!darkMask[y * w + x]) { y++; continue; }
+            int startY = y;
+            int gaps = 0;
+            int lastDark = y;
+            while (y < h - marginY) {
+                if (darkMask[y * w + x]) {
+                    lastDark = y;
+                    gaps = 0;
+                } else {
+                    gaps++;
+                    if (gaps > gapTol) break;
+                }
+                y++;
+            }
+            int runLen = lastDark - startY + 1;
+            if (runLen >= minVRun) {
+                int thick = 0;
+                int midY = (startY + lastDark) / 2;
+                for (int dx = -4; dx <= 4; ++dx) {
+                    int xx = x + dx;
+                    if (xx >= 0 && xx < w && darkMask[midY * w + xx]) thick++;
+                }
+                if (thick <= 6) {
+                    for (int k = startY; k <= lastDark; ++k) vertLineMask[k * w + x] = 1;
+                }
+            }
+        }
+    }
+
+    // Dilate union of H+V lines slightly (3px) and extract connected grid networks that contain BOTH >=2 H-lines and >=2 V-lines
+    std::vector<uint8_t> gridMask(w * h, 0);
+    for (int y = 2; y < h - 2; ++y) {
+        for (int x = 2; x < w - 2; ++x) {
+            if (horizLineMask[y * w + x] || vertLineMask[y * w + x]) {
+                for (int dy = -2; dy <= 2; ++dy) {
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        gridMask[(y + dy) * w + (x + dx)] = 1;
+                    }
+                }
+            }
+        }
+    }
+
+    std::vector<uint8_t> visited(w * h, 0);
+    std::vector<Box4> tableBoxes;
+    std::vector<int> q;
+    q.reserve(4096);
+
+    for (int y = marginY; y < h - marginY; ++y) {
+        for (int x = marginX; x < w - marginX; ++x) {
+            int start = y * w + x;
+            if (!gridMask[start] || visited[start]) continue;
+            q.clear();
+            q.push_back(start);
+            visited[start] = 1;
+            int minX = x, maxX = x, minY = y, maxY = y;
+            int hPix = 0, vPix = 0;
+            size_t head = 0;
+            while (head < q.size()) {
+                int cur = q[head++];
+                int cy = cur / w;
+                int cx = cur % w;
+                if (cx < minX) minX = cx;
+                if (cx > maxX) maxX = cx;
+                if (cy < minY) minY = cy;
+                if (cy > maxY) maxY = cy;
+                if (horizLineMask[cur]) hPix++;
+                if (vertLineMask[cur]) vPix++;
+                const int dirs[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+                for (auto& d : dirs) {
+                    int nx = cx + d[0];
+                    int ny = cy + d[1];
+                    if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+                        int nIdx = ny * w + nx;
+                        if (gridMask[nIdx] && !visited[nIdx]) {
+                            visited[nIdx] = 1;
+                            q.push_back(nIdx);
+                        }
+                    }
+                }
+            }
+            int bw = maxX - minX + 1;
+            int bh = maxY - minY + 1;
+            // Must have BOTH real horizontal and vertical border strokes (not a single underline or page frame!)
+            bool isPageFrame = (bw > w * 0.92f && bh > h * 0.90f);
+            if (!isPageFrame && bw >= w * 0.28f && bh >= h * 0.08f && hPix >= bw * 1.4f && vPix >= bh * 1.4f) {
+                tableBoxes.push_back({
+                    static_cast<float>(minX) / w,
+                    static_cast<float>(minY) / h,
+                    static_cast<float>(maxX) / w,
+                    static_cast<float>(maxY) / h
+                });
+            }
+        }
+    }
+    std::sort(tableBoxes.begin(), tableBoxes.end(), [](const Box4& a, const Box4& b) { return a.t < b.t; });
+    if (tableBoxes.size() > 6) tableBoxes.resize(6);
+
+    // --- 2. OFFICIAL SEAL / STAMP / SIGNATURE GRAPHIC DETECTION ---
+    // Focus on distinctive multi-line colored graphic clusters (official circular seals, green/blue signatures)
+    // while ignoring thin single-line blue handwritten text fields in the middle of forms.
+    std::vector<Box4> graphicBoxes;
+    if (docClass != 2.0f && colorInkRatio >= 0.004f && colorInkRatio <= 0.35f) {
+        // Dilate color ink mask into local stamp/signature blobs (radius ~5px)
+        const int rad = std::max(4, std::min(w, h) / 72);
+        std::vector<uint8_t> blobMask(w * h, 0);
+        for (int y = marginY; y < h - marginY; ++y) {
+            for (int x = marginX; x < w - marginX; ++x) {
+                if (!colorInkMask[y * w + x]) continue;
+                int y0 = std::max(0, y - rad);
+                int y1 = std::min(h - 1, y + rad);
+                int x0 = std::max(0, x - rad);
+                int x1 = std::min(w - 1, x + rad);
+                for (int yy = y0; yy <= y1; ++yy) {
+                    for (int xx = x0; xx <= x1; ++xx) {
+                        blobMask[yy * w + xx] = 1;
+                    }
+                }
+            }
+        }
+
+        std::fill(visited.begin(), visited.end(), 0);
+        for (int y = marginY; y < h - marginY; ++y) {
+            for (int x = marginX; x < w - marginX; ++x) {
+                int start = y * w + x;
+                if (!blobMask[start] || visited[start]) continue;
+                q.clear();
+                q.push_back(start);
+                visited[start] = 1;
+                int minX = x, maxX = x, minY = y, maxY = y;
+                int rawColorCount = 0;
+                size_t head = 0;
+                while (head < q.size()) {
+                    int cur = q[head++];
+                    int cy = cur / w;
+                    int cx = cur % w;
+                    if (cx < minX) minX = cx;
+                    if (cx > maxX) maxX = cx;
+                    if (cy < minY) minY = cy;
+                    if (cy > maxY) maxY = cy;
+                    if (colorInkMask[cur]) rawColorCount++;
+                    const int dirs[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+                    for (auto& d : dirs) {
+                        int nx = cx + d[0];
+                        int ny = cy + d[1];
+                        if (nx >= 0 && nx < w && ny >= 0 && ny < h) {
+                            int nIdx = ny * w + nx;
+                            if (blobMask[nIdx] && !visited[nIdx]) {
+                                visited[nIdx] = 1;
+                                q.push_back(nIdx);
+                            }
+                        }
+                    }
+                }
+
+                float bwNorm = static_cast<float>(maxX - minX + 1) / w;
+                float bhNorm = static_cast<float>(maxY - minY + 1) / h;
+                float cyNorm = (minY + maxY) * 0.5f / h;
+                float aspect = bwNorm / std::max(0.005f, bhNorm);
+
+                // Official Seal / Stamp / Signature heuristic:
+                // - Tall enough to be a stamp or multi-stroke signature (bh >= 5.5% of page height)
+                // - Compact width (not a full-width handwritten line across the page: bw <= 48%)
+                // - Concentrated ink mass (rawColorCount >= 110)
+                // - Located either in signature/footer zone (y >= 0.58) or square/round emblem (0.65..1.85 aspect)
+                bool isSealShape = (bhNorm >= 0.068f && bwNorm >= 0.08f && bwNorm <= 0.45f && aspect >= 0.55f && aspect <= 2.2f);
+                bool isBottomSignature = (cyNorm >= 0.58f && bhNorm >= 0.048f && bwNorm >= 0.09f && bwNorm <= 0.48f && aspect <= 4.2f);
+                if (rawColorCount >= 110 && (isSealShape || isBottomSignature)) {
+                    float padX = 0.012f;
+                    float padY = 0.010f;
+                    graphicBoxes.push_back({
+                        clampf(static_cast<float>(minX) / w - padX, 0.005f, 0.99f),
+                        clampf(static_cast<float>(minY) / h - padY, 0.005f, 0.99f),
+                        clampf(static_cast<float>(maxX) / w + padX, 0.01f, 0.995f),
+                        clampf(static_cast<float>(maxY) / h + padY, 0.01f, 0.995f)
+                    });
+                }
+            }
+        }
+        std::sort(graphicBoxes.begin(), graphicBoxes.end(), [](const Box4& a, const Box4& b) {
+            if (std::fabs(a.t - b.t) > 0.06f) return a.t < b.t;
+            return a.l < b.l;
+        });
+        if (graphicBoxes.size() > 4) graphicBoxes.resize(4);
+    }
+
+    // Pack output array
+    std::vector<float> out;
+    out.reserve(6 + tableBoxes.size() * 4 + graphicBoxes.size() * 4);
+    out.push_back(docClass);
+    out.push_back(recFilter);
+    out.push_back(whitePaperRatio);
+    out.push_back(colorInkRatio);
+    out.push_back(static_cast<float>(tableBoxes.size()));
+    for (const auto& tb : tableBoxes) {
+        out.push_back(tb.l);
+        out.push_back(tb.t);
+        out.push_back(tb.r);
+        out.push_back(tb.b);
+    }
+    out.push_back(static_cast<float>(graphicBoxes.size()));
+    for (const auto& gb : graphicBoxes) {
+        out.push_back(gb.l);
+        out.push_back(gb.t);
+        out.push_back(gb.r);
+        out.push_back(gb.b);
+    }
+
+    jfloatArray res = env->NewFloatArray(static_cast<jsize>(out.size()));
+    env->SetFloatArrayRegion(res, 0, static_cast<jsize>(out.size()), out.data());
+    return res;
+}
+
 
