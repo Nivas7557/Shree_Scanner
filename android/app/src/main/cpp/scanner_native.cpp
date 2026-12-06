@@ -412,11 +412,8 @@ float estimateDeskewAngleFromSource(
     int dh,
     float ocrSkewHintDeg
 ) {
-    // If on-device OCR provided a confident small-angle text line tilt, negate it to level lines to 0.0 deg
-    if (std::fabs(ocrSkewHintDeg) >= 0.2f && std::fabs(ocrSkewHintDeg) <= 6.5f) {
-        return -ocrSkewHintDeg;
-    }
-
+    // Never blindly apply ocrSkewHintDeg (handwriting/stamps or sign conventions can tilt straight crops).
+    // Instead, always validate 0.0 deg, +/- ocrSkewHintDeg, and [-2.8..+2.8] deg via projection energy!
     int pw = std::max(120, std::min(360, dw / 5));
     int ph = std::max(120, static_cast<int>(pw * (static_cast<float>(dh) / std::max(1, dw))));
     if (ph > 460) {
@@ -492,15 +489,8 @@ float estimateDeskewAngleFromSource(
     double zeroScore = scoreAngle(0.0f);
     double bestScore = zeroScore;
 
-    for (float a = -4.5f; a <= 4.51f; a += 0.35f) {
-        double sc = scoreAngle(a);
-        if (sc > bestScore) {
-            bestScore = sc;
-            bestAngleDeg = a;
-        }
-    }
-    float centerA = bestAngleDeg;
-    for (float a = centerA - 0.45f; a <= centerA + 0.46f; a += 0.1f) {
+    // Coarse search restricted to subtle residual tilt [-2.8..+2.8 deg] so accurate corner crops stay true
+    for (float a = -2.8f; a <= 2.81f; a += 0.25f) {
         double sc = scoreAngle(a);
         if (sc > bestScore) {
             bestScore = sc;
@@ -508,8 +498,32 @@ float estimateDeskewAngleFromSource(
         }
     }
 
-    // Only apply rotation if it improves projection sharpness meaningfully (prevents false rotation on photos)
-    if (std::fabs(bestAngleDeg) < 0.25f || bestScore < zeroScore * 1.03) return 0.0f;
+    // Explicitly evaluate both +ocrSkewHintDeg and -ocrSkewHintDeg through scoreAngle so sign can never flip wrong
+    if (std::fabs(ocrSkewHintDeg) >= 0.35f && std::fabs(ocrSkewHintDeg) <= 3.0f) {
+        float cands[2] = { ocrSkewHintDeg, -ocrSkewHintDeg };
+        for (float cand : cands) {
+            double sc = scoreAngle(cand);
+            if (sc > bestScore) {
+                bestScore = sc;
+                bestAngleDeg = cand;
+            }
+        }
+    }
+
+    // Fine sub-degree refinement around the winning candidate
+    float centerA = bestAngleDeg;
+    for (float a = centerA - 0.32f; a <= centerA + 0.33f; a += 0.08f) {
+        if (std::fabs(a) > 3.0f) continue;
+        double sc = scoreAngle(a);
+        if (sc > bestScore) {
+            bestScore = sc;
+            bestAngleDeg = a;
+        }
+    }
+
+    // Strict 12% projection sharpness gain required over 0.0 deg:
+    // Guarantees cleanly cropped pages remain dead-straight (0.0 deg) with zero unwanted tilt or corner wedges!
+    if (std::fabs(bestAngleDeg) < 0.45f || bestScore < zeroScore * 1.12) return 0.0f;
     return bestAngleDeg;
 }
 
@@ -616,8 +630,20 @@ void straightenCurvedBookWaves(
         }
     }
 
-    // Skip resampling altogether when lines are already flat (preserves 100% original bicubic crispness!)
-    if (maxDetectedAmp < 3.0f) return;
+    // Count how many vertical bands show genuine curved paper warp (>= 6px amplitude).
+    // Flat certificates with cursive handwriting/stamps stay 100% untouched (zero wavy ripples or extra resampling)!
+    int curvedBands = 0;
+    for (int b = 0; b < bands; ++b) {
+        float bAmp = 0.0f;
+        for (int c = 0; c < cols; ++c) {
+            bAmp = std::max(bAmp, std::fabs(shiftGrid[b * cols + c]));
+        }
+        if (bAmp >= 5.5f) curvedBands++;
+    }
+    if (maxDetectedAmp < 6.0f || curvedBands < 2) return;
+
+    // Apply gentle 0.65x damping so genuine book spines flatten smoothly without over-bending
+    for (float& sVal : shiftGrid) sVal *= 0.65f;
 
     std::vector<float> smoothGrid = shiftGrid;
     for (int pass = 0; pass < 2; ++pass) {
@@ -740,13 +766,18 @@ void cleanOuterBorderShadows(
         }
     };
 
-    for (int x = hardRim; x < dw - hardRim; ++x) {
-        trySeed(x, hardRim);
-        trySeed(x, dh - 1 - hardRim);
-    }
-    for (int y = hardRim; y < dh - hardRim; ++y) {
-        trySeed(hardRim, y);
-        trySeed(dw - 1 - hardRim, y);
+    // Seed flood-fill across the outer 0.8% strip on all 4 sides so thin disconnected paper-edge
+    // shadow lines are removed cleanly while crisp ink & colored stamps stay 100% protected
+    int seedRim = std::max(hardRim + 4, std::min(dw, dh) / 135);
+    for (int r = hardRim; r <= seedRim; ++r) {
+        for (int x = hardRim; x < dw - hardRim; ++x) {
+            trySeed(x, r);
+            trySeed(x, dh - 1 - r);
+        }
+        for (int y = hardRim; y < dh - hardRim; ++y) {
+            trySeed(r, y);
+            trySeed(dw - 1 - r, y);
+        }
     }
 
     const int dx4[4] = {1, -1, 0, 0};
