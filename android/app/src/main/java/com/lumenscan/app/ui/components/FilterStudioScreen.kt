@@ -3,7 +3,6 @@ package com.lumenscan.app.ui.components
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -304,7 +303,7 @@ fun FilterStudioScreen(
                 }
 
                 // Luminous diagonal glass shimmer wave during image enhancement
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = processingFilter,
                     enter = fadeIn(tween(140)),
                     exit = fadeOut(tween(180)),
@@ -340,7 +339,7 @@ fun FilterStudioScreen(
                 }
             }
 
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = processingFilter,
                 enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.92f, animationSpec = tween(160)),
                 exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.94f, animationSpec = tween(140))
