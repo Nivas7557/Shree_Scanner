@@ -42,11 +42,14 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -73,6 +76,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -116,6 +121,8 @@ fun DocumentExportHubScreen(
     documentTitle: String,
     documentFolder: String,
     customFolders: List<String>,
+    isImportant: Boolean = false,
+    expiresAt: Long? = null,
     darkTheme: Boolean,
     defaultQuality: PdfQuality,
     defaultWatermark: String,
@@ -124,6 +131,7 @@ fun DocumentExportHubScreen(
     isDriveConnected: Boolean,
     onTitleChange: (String) -> Unit,
     onFolderChange: (String) -> Unit,
+    onRetentionChange: (Boolean, Long?) -> Unit = { _, _ -> },
     onPageSetupChange: (PageSetupConfig) -> Unit,
     onEditPageInStudio: (Int) -> Unit,
     onAddMorePages: () -> Unit,
@@ -146,18 +154,31 @@ fun DocumentExportHubScreen(
     var customUnitIsMb by remember { mutableStateOf(false) }
     var watermarkText by remember(defaultWatermark) { mutableStateOf(defaultWatermark) }
     var searchablePdf by remember { mutableStateOf(false) }
+    var includePageNumbers by remember { mutableStateOf(false) }
+    var pdfPassword by remember { mutableStateOf("") }
+    var showPdfPassword by remember { mutableStateOf(false) }
 
     var activeSheet by remember { mutableStateOf(ExportSheetMode.NONE) }
     var estimating by remember { mutableStateOf(false) }
     var sizeEstimate by remember { mutableStateOf<ExportSizeEstimate?>(null) }
 
-    val currentOptions = remember(qualitySlider, targetMaxBytes, targetLabel, watermarkText, searchablePdf) {
+    val currentOptions = remember(
+        qualitySlider,
+        targetMaxBytes,
+        targetLabel,
+        watermarkText,
+        searchablePdf,
+        includePageNumbers,
+        pdfPassword
+    ) {
         ExportOptions(
             qualityPercent = qualitySlider.roundToInt().coerceIn(50, 100),
             targetMaxBytes = targetMaxBytes,
             targetLabel = targetLabel,
             watermarkText = watermarkText,
-            searchablePdf = searchablePdf
+            searchablePdf = searchablePdf,
+            includePageNumbers = includePageNumbers,
+            pdfPassword = pdfPassword.trim()
         )
     }
 
@@ -240,6 +261,14 @@ fun DocumentExportHubScreen(
                 }
             }
 
+            // 1b. Inline Keep/Retention Strip (Permanent | Short-Term with expiry | Important)
+            DocumentRetentionStrip(
+                isImportant = isImportant,
+                expiresAt = expiresAt,
+                darkTheme = darkTheme,
+                onRetentionChange = onRetentionChange
+            )
+
             // 2. Live Export Size & Quality Summary Pill (tap to open 50..100% Quality Slider & Custom KB sheet)
             Surface(
                 shape = RoundedCornerShape(11.dp),
@@ -281,6 +310,20 @@ fun DocumentExportHubScreen(
                                     text = est.clarityLabel,
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                     color = LumenEmerald
+                                )
+                            }
+                        }
+                        if (pdfPassword.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(LumenSky.copy(alpha = 0.16f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "🔒 PDF",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = LumenSky
                                 )
                             }
                         }
@@ -797,6 +840,112 @@ fun DocumentExportHubScreen(
                                 )
                             }
 
+                            // Multi-Page PDF Page Numbers & Date Footer Toggle
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(subtleFill)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Page Numbers & Date Footer", style = MaterialTheme.typography.labelMedium)
+                                    Text(
+                                        text = "Adds subtle \"Page 1 of ${pages.size.coerceAtLeast(1)} · Date\" at bottom",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = includePageNumbers,
+                                    onCheckedChange = { includePageNumbers = it },
+                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LumenSkyDeep)
+                                )
+                            }
+
+                            // Export-Time PDF Password Protection (Standard 128-bit RC4 Encryption)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(subtleFill)
+                                    .border(
+                                        0.75.dp,
+                                        if (pdfPassword.isNotBlank()) LumenSky.copy(alpha = 0.55f) else borderCol,
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = null,
+                                        tint = if (pdfPassword.isNotBlank()) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "Protect Exported PDF with Password (Optional)",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium)
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(cardBg)
+                                        .border(0.75.dp, borderCol, RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                        if (pdfPassword.isEmpty()) {
+                                            Text(
+                                                text = "Leave blank for unlocked PDF (e.g. bank/KYC share)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = pdfPassword,
+                                            onValueChange = { raw -> pdfPassword = raw.take(32) },
+                                            singleLine = true,
+                                            visualTransformation = if (showPdfPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                            textStyle = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                                            cursorBrush = SolidColor(LumenSky),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                    if (pdfPassword.isNotEmpty()) {
+                                        Icon(
+                                            imageVector = if (showPdfPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = if (showPdfPassword) "Hide password" else "Show password",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clickable { showPdfPassword = !showPdfPassword }
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Clear password",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .size(15.dp)
+                                                .clickable { pdfPassword = "" }
+                                        )
+                                    }
+                                }
+                            }
+
                             // Compact Privacy Watermark Field + Presets
                             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Row(
@@ -995,7 +1144,7 @@ fun DocumentExportHubScreen(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                DocumentFolders.allFilterGroups(customFolders).forEach { folder ->
+                                (listOf(DocumentFolders.ALL) + DocumentFolders.allAssignableGroups(customFolders)).forEach { folder ->
                                     SlimOptionChip(
                                         text = folder,
                                         selected = documentFolder == folder,

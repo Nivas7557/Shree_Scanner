@@ -1,12 +1,23 @@
 package com.lumenscan.app.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,38 +39,55 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MergeType
+import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Outbox
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarOutline
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,6 +99,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -81,10 +110,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lumenscan.app.model.DateFilterPreset
 import com.lumenscan.app.model.DocumentFolders
+import com.lumenscan.app.model.LibraryFilterState
+import com.lumenscan.app.model.LibrarySortMode
 import com.lumenscan.app.model.PageSetupConfig
 import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.model.SavedDocument
+import com.lumenscan.app.ui.theme.LumenAmber
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
@@ -94,13 +127,17 @@ import com.lumenscan.app.utils.ScanStorage
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.DateFormat
+import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Locale
+
+private const val DAY_MS_LIB = 86_400_000L
 
 // Ergonomic Home / Document Library Screen:
-// - Full left/right HorizontalPager swipe between groups (All, General, Certificates, ..., Custom Groups)
-// - Long-press Multi-Select with checkboxes + Bulk Share (Individual PDFs or 1 Combined PDF), Move, Merge & Delete
-// - Thumb-zone Group Pills strip docked cleanly at the bottom right above Search + Scan/Import
-@OptIn(ExperimentalFoundationApi::class)
+// - Smart Tab Order: [ ⭐ Important ]  [ All (Default) ]  [ ⏳ Short-Term ]  [ Custom Groups... ]
+// - Full-Text OCR Search + Date Range / Older-Files / Size / Duplicate / Expiry Filters & Sort
+// - Month-Wise Timeline Headers + Spring Micro-Animations + Asymmetric Safety (Android Screen Lock for ⭐ Important)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     documents: List<SavedDocument>,
@@ -121,33 +158,62 @@ fun LibraryScreen(
     onDeleteDocuments: (List<String>) -> Unit,
     onMoveDocumentsToFolder: (List<String>, String) -> Unit,
     onCreateCustomFolder: (String) -> Unit,
-    onDeleteCustomFolder: (String) -> Unit,
+    onDeleteCustomFolder: (String, Boolean) -> Unit,
     onStartNewScan: (String) -> Unit,
-    onImportFiles: (String) -> Unit
+    onImportFiles: (String) -> Unit,
+    onToggleImportant: (SavedDocument, Boolean) -> Unit,
+    onUpdateDocExpiry: (SavedDocument, Long?) -> Unit,
+    onRequestImportantDelete: (SavedDocument) -> Unit,
+    onCompressLargeDoc: (SavedDocument) -> Unit,
+    isGridView: Boolean = false,
+    onToggleGridView: (Boolean) -> Unit = {},
+    onBatchRenameDocuments: (Map<String, String>) -> Unit = {},
+    requestedTabTarget: String? = null,
+    onTabTargetConsumed: () -> Unit = {}
 ) {
     val allGroups = remember(customFolders) { DocumentFolders.allFilterGroups(customFolders) }
     val assignableGroups = remember(customFolders) { DocumentFolders.allAssignableGroups(customFolders) }
+    val allTabIndex = remember(allGroups) {
+        allGroups.indexOfFirst { it == DocumentFolders.ALL }.coerceAtLeast(0)
+    }
 
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { allGroups.size })
+    // Default landing page is ALWAYS "All" (index 1: left is ⭐ Important, right is ⏳ Short-Term & Custom Groups)
+    val pagerState = rememberPagerState(initialPage = allTabIndex, pageCount = { allGroups.size })
     val groupStripState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
 
     var deletingDoc by remember { mutableStateOf<SavedDocument?>(null) }
+    var unstarringDoc by remember { mutableStateOf<SavedDocument?>(null) }
+    var expiryEditingDoc by remember { mutableStateOf<SavedDocument?>(null) }
+    var customExpiryPickerDoc by remember { mutableStateOf<SavedDocument?>(null) }
     var previewingDoc by remember { mutableStateOf<SavedDocument?>(null) }
     var movingDoc by remember { mutableStateOf<SavedDocument?>(null) }
     var addingToGroup by remember { mutableStateOf<String?>(null) }
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var newGroupName by remember { mutableStateOf("") }
     var deletingGroup by remember { mutableStateOf<String?>(null) }
-    var searchQuery by remember { mutableStateOf("") }
+    var confirmingDeleteGroupWithFiles by remember { mutableStateOf<String?>(null) }
 
-    // Unified Long-Press Multi-Select state (Bulk Share, Delete, Move, Merge)
+    // Search + Filter & Sort state
+    var searchQuery by remember { mutableStateOf("") }
+    var filterState by remember { mutableStateOf(LibraryFilterState()) }
+    var showFilterSheet by remember { mutableStateOf(false) }
+
+    // Unified Long-Press Multi-Select state (Bulk Share, Rename, Delete, Move, Merge)
     var selectionMode by remember { mutableStateOf(false) }
     val selectedIds = remember { mutableStateListOf<String>() }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
     var showBulkShareChoice by remember { mutableStateOf(false) }
     var showBulkMoveDialog by remember { mutableStateOf(false) }
+    var showBulkRenameDialog by remember { mutableStateOf(false) }
+
+    // Precompute duplicate IDs & short-term expiring-today flag
+    val now = remember(documents) { System.currentTimeMillis() }
+    val duplicateIds = remember(documents) { findDuplicateDocIds(documents) }
+    val hasShortTermExpiringToday = remember(documents) {
+        documents.any { d -> d.expiresAt != null && (d.expiresAt - now) <= DAY_MS_LIB }
+    }
 
     // Android Back exits multi-select mode cleanly before leaving screen
     BackHandler(enabled = selectionMode) {
@@ -164,20 +230,61 @@ fun LibraryScreen(
         }
     }
 
+    // Jump smoothly to a requested tab (e.g. from Android App Icon Long-Press "⭐ Important" shortcut)
+    LaunchedEffect(requestedTabTarget, allGroups) {
+        val target = requestedTabTarget ?: return@LaunchedEffect
+        val idx = allGroups.indexOfFirst { it.equals(target, ignoreCase = true) }
+        if (idx >= 0) {
+            pagerState.animateScrollToPage(idx)
+        }
+        onTabTargetConsumed()
+    }
+
     // Keep bottom thumb-zone group pill synced & visible whenever user swipes left/right
     LaunchedEffect(pagerState.currentPage, allGroups.size) {
         val safeIdx = pagerState.currentPage.coerceIn(0, (allGroups.size - 1).coerceAtLeast(0))
         groupStripState.animateScrollToItem(safeIdx)
     }
 
-    val currentGroup = allGroups.getOrElse(pagerState.currentPage) { "All" }
-    val activeTargetFolder = if (currentGroup == "All") DocumentFolders.UNASSIGNED else currentGroup
-    val currentVisibleDocs = remember(documents, searchQuery, currentGroup) {
-        documents.filter { doc ->
-            val folderMatch = currentGroup == "All" || doc.folder.equals(currentGroup, ignoreCase = true)
-            val queryMatch = searchQuery.isBlank() || doc.title.contains(searchQuery.trim(), ignoreCase = true)
-            folderMatch && queryMatch
+    fun filterAndSortForGroup(groupName: String): List<SavedDocument> {
+        val q = searchQuery.trim()
+        val filtered = documents.filter { doc ->
+            val tabMatch = when (groupName) {
+                DocumentFolders.IMPORTANT -> doc.isImportant
+                DocumentFolders.ALL -> true
+                DocumentFolders.SHORT_TERM -> doc.isShortTerm
+                else -> doc.folder.equals(groupName, ignoreCase = true)
+            }
+            if (!tabMatch) return@filter false
+
+            val queryMatch = q.isBlank() ||
+                doc.title.contains(q, ignoreCase = true) ||
+                (doc.ocrSearchText.isNotBlank() && doc.ocrSearchText.contains(q, ignoreCase = true))
+            if (!queryMatch) return@filter false
+
+            if (!matchesDatePreset(doc.updatedAt, filterState.datePreset, filterState.customStartMillis, filterState.customEndMillis, now)) {
+                return@filter false
+            }
+            if (filterState.onlyNotOnDrive && !doc.driveFileId.isNullOrBlank()) return@filter false
+            if (filterState.onlyLargeFiles && PdfUtils.scannedSizeBytes(doc.pages) < 5L * 1024L * 1024L) return@filter false
+            if (filterState.onlyExpiringSoon && (doc.expiresAt == null || (doc.expiresAt - now) > 30L * DAY_MS_LIB)) return@filter false
+            if (filterState.onlyDuplicates && doc.id !in duplicateIds) return@filter false
+            true
         }
+
+        return when (filterState.sortMode) {
+            LibrarySortMode.NEWEST -> filtered.sortedByDescending { it.updatedAt }
+            LibrarySortMode.OLDEST -> filtered.sortedBy { it.updatedAt }
+            LibrarySortMode.NAME_AZ -> filtered.sortedBy { it.title.lowercase() }
+            LibrarySortMode.LARGEST -> filtered.sortedByDescending { PdfUtils.scannedSizeBytes(it.pages) }
+            LibrarySortMode.MOST_PAGES -> filtered.sortedByDescending { it.pages.size }
+        }
+    }
+
+    val currentGroup = allGroups.getOrElse(pagerState.currentPage) { DocumentFolders.ALL }
+    val activeTargetFolder = if (DocumentFolders.isSystemTab(currentGroup)) DocumentFolders.UNASSIGNED else currentGroup
+    val currentVisibleDocs = remember(documents, searchQuery, filterState, currentGroup, duplicateIds) {
+        filterAndSortForGroup(currentGroup)
     }
 
     val cardBg = if (darkTheme) Color(0xFF101724) else Color(0xFFFFFFFF)
@@ -190,20 +297,124 @@ fun LibraryScreen(
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
+        // Active Filter / Older-Cleanup Summary Strip (animates in smoothly ONLY when a filter/sort is active)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+        ) {
+            if (filterState.hasNonDefaultState) {
+                val visibleBytes = remember(currentVisibleDocs) {
+                    currentVisibleDocs.sumOf { PdfUtils.scannedSizeBytes(it.pages) }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Quick Select All Filtered button for effortless Older-Files / Duplicate cleanup!
+                    if (currentVisibleDocs.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(LumenAmber.copy(alpha = 0.16f))
+                                .border(0.8.dp, LumenAmber.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    selectionMode = true
+                                    selectedIds.clear()
+                                    currentVisibleDocs.forEach { selectedIds.add(it.id) }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Default.CheckBox, contentDescription = null, tint = LumenAmber, modifier = Modifier.size(13.dp))
+                            Text(
+                                text = "Select ${currentVisibleDocs.size} (${PdfUtils.formatBytes(visibleBytes)})",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 11.sp),
+                                color = LumenAmber
+                            )
+                        }
+                    }
 
-        // Swipeable HorizontalPager across ALL Groups (Left/Right swipe switches groups smoothly!)
+                    if (filterState.datePreset != DateFilterPreset.ALL) {
+                        val cStart = filterState.customStartMillis
+                        val cEnd = filterState.customEndMillis
+                        val dateChipText = if (filterState.datePreset == DateFilterPreset.CUSTOM &&
+                            cStart != null && cEnd != null
+                        ) {
+                            val fmt = SimpleDateFormat("dd MMM", Locale.getDefault())
+                            "${fmt.format(Date(cStart))}–${fmt.format(Date(cEnd))}"
+                        } else filterState.datePreset.label
+                        ActiveFilterBadge(label = dateChipText, accent = LumenSky) {
+                            filterState = filterState.copy(datePreset = DateFilterPreset.ALL)
+                        }
+                    }
+                    if (filterState.sortMode != LibrarySortMode.NEWEST) {
+                        ActiveFilterBadge(label = "Sort: ${filterState.sortMode.label}", accent = LumenEmerald) {
+                            filterState = filterState.copy(sortMode = LibrarySortMode.NEWEST)
+                        }
+                    }
+                    if (filterState.onlyNotOnDrive) {
+                        ActiveFilterBadge(label = "Not on Drive", accent = LumenSky) {
+                            filterState = filterState.copy(onlyNotOnDrive = false)
+                        }
+                    }
+                    if (filterState.onlyLargeFiles) {
+                        ActiveFilterBadge(label = "Large > 5 MB", accent = LumenAmber) {
+                            filterState = filterState.copy(onlyLargeFiles = false)
+                        }
+                    }
+                    if (filterState.onlyExpiringSoon) {
+                        ActiveFilterBadge(label = "Expiring Soon", accent = LumenRose) {
+                            filterState = filterState.copy(onlyExpiringSoon = false)
+                        }
+                    }
+                    if (filterState.onlyDuplicates) {
+                        ActiveFilterBadge(label = "Duplicates", accent = LumenAmber) {
+                            filterState = filterState.copy(onlyDuplicates = false)
+                        }
+                    }
+                    Text(
+                        text = "Clear",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = LumenRose,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .clickable { filterState = LibraryFilterState() }
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+
+        // Swipeable HorizontalPager: [ ⭐ Important ] | [ All (Default) ] | [ ⏳ Short-Term ] | [ Custom Groups... ]
         HorizontalPager(
             state = pagerState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
         ) { pageIdx ->
-            val groupName = allGroups.getOrElse(pageIdx) { "All" }
-            val pageDocs = remember(documents, searchQuery, groupName) {
-                documents.filter { doc ->
-                    val folderMatch = groupName == "All" || doc.folder.equals(groupName, ignoreCase = true)
-                    val queryMatch = searchQuery.isBlank() || doc.title.contains(searchQuery.trim(), ignoreCase = true)
-                    folderMatch && queryMatch
+            val groupName = allGroups.getOrElse(pageIdx) { DocumentFolders.ALL }
+            val isImportantTab = groupName == DocumentFolders.IMPORTANT
+            val isShortTermTab = groupName == DocumentFolders.SHORT_TERM
+            val isCustomTab = !DocumentFolders.isSystemTab(groupName)
+
+            val pageDocs = remember(documents, searchQuery, filterState, groupName, duplicateIds) {
+                filterAndSortForGroup(groupName)
+            }
+            val showTimeline = filterState.sortMode == LibrarySortMode.NEWEST || filterState.sortMode == LibrarySortMode.OLDEST
+            val groupedTimeline = remember(pageDocs, showTimeline) {
+                if (!showTimeline) emptyList()
+                else {
+                    val order = linkedMapOf<String, MutableList<SavedDocument>>()
+                    pageDocs.forEach { d ->
+                        val bucket = formatTimelineBucket(d.updatedAt, now)
+                        order.getOrPut(bucket) { mutableListOf() }.add(d)
+                    }
+                    order.entries.map { it.key to it.value.toList() }
                 }
             }
 
@@ -211,8 +422,8 @@ fun LibraryScreen(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Minimal subtle group sub-header with quick "+ Add Scans" button for non-All groups
-                if (groupName != "All" && documents.isNotEmpty()) {
+                // Contextual sub-header for Important / Short-Term / Custom Groups
+                if (groupName != DocumentFolders.ALL && (documents.isNotEmpty() || isImportantTab || isShortTermTab)) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -220,26 +431,46 @@ fun LibraryScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "$groupName · ${pageDocs.size}",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                         Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(LumenSky.copy(alpha = 0.14f))
-                                .clickable { addingToGroup = groupName }
-                                .padding(horizontal = 9.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = null, tint = LumenSky, modifier = Modifier.size(14.dp))
+                            if (isImportantTab) {
+                                Icon(Icons.Default.Shield, contentDescription = null, tint = LumenAmber, modifier = Modifier.size(14.dp))
+                            } else if (isShortTermTab) {
+                                Icon(Icons.Default.AccessTime, contentDescription = null, tint = LumenSky, modifier = Modifier.size(14.dp))
+                            }
                             Text(
-                                text = "Add Scans",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                color = LumenSky
+                                text = when {
+                                    isImportantTab -> "Important · ${pageDocs.size} · Protected"
+                                    isShortTermTab -> "Short-Term · ${pageDocs.size} · Auto-Expiry"
+                                    else -> "$groupName · ${pageDocs.size}"
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = when {
+                                    isImportantTab -> LumenAmber
+                                    isShortTermTab -> LumenSky
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
+                        }
+                        if (isCustomTab) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(LumenSky.copy(alpha = 0.14f))
+                                    .clickable { addingToGroup = groupName }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, tint = LumenSky, modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = "Add Scans",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = LumenSky
+                                )
+                            }
                         }
                     }
                 }
@@ -260,16 +491,16 @@ fun LibraryScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(50.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(LumenSky.copy(alpha = 0.12f)),
+                                    .size(54.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(LumenSky.copy(alpha = 0.13f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     Icons.Default.FolderOpen,
                                     contentDescription = null,
                                     tint = LumenSky,
-                                    modifier = Modifier.size(26.dp)
+                                    modifier = Modifier.size(28.dp)
                                 )
                             }
                             Text(
@@ -277,7 +508,7 @@ fun LibraryScreen(
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                             )
                             Text(
-                                text = "Tap Scan or Import below to capture crisp documents. Swipe left/right to switch groups.",
+                                text = "Tap Scan or Import below to capture crisp documents. Swipe right for ⭐ Important or left for ⏳ Short-Term & Custom Groups.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -296,33 +527,40 @@ fun LibraryScreen(
                             modifier = Modifier.padding(horizontal = 24.dp)
                         ) {
                             Text(
-                                text = if (searchQuery.isNotBlank()) {
-                                    "No matches in \"$groupName\""
-                                } else {
-                                    "No scans in \"$groupName\" yet"
+                                text = when {
+                                    searchQuery.isNotBlank() || filterState.hasNonDefaultState ->
+                                        "No matching scans in \"$groupName\""
+                                    isImportantTab ->
+                                        "No ⭐ Important scans yet. Tap the star on any scan to protect it here."
+                                    isShortTermTab ->
+                                        "No ⏳ Short-Term scans. Choose Short-Term before saving temporary bills or forms."
+                                    else ->
+                                        "No scans in \"$groupName\" yet"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (groupName != "All" && searchQuery.isBlank()) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(LumenSky.copy(alpha = 0.16f))
-                                            .border(1.dp, LumenSky.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                                            .clickable { addingToGroup = groupName }
-                                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = LumenSky, modifier = Modifier.size(16.dp))
-                                        Text(
-                                            text = "Add Existing Scans",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = LumenSky
-                                        )
-                                    }
+                            if (filterState.hasNonDefaultState) {
+                                OutlinedButton(onClick = { filterState = LibraryFilterState() }) {
+                                    Text("Clear Filters")
+                                }
+                            } else if (isCustomTab && searchQuery.isBlank()) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(LumenSky.copy(alpha = 0.16f))
+                                        .border(1.dp, LumenSky.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                        .clickable { addingToGroup = groupName }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = LumenSky, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = "Add Existing Scans",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = LumenSky
+                                    )
                                 }
                             }
                         }
@@ -333,178 +571,228 @@ fun LibraryScreen(
                         contentPadding = PaddingValues(bottom = 4.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(pageDocs, key = { it.id }) { doc ->
-                            val cover = remember(doc.pages.firstOrNull()?.processedPath) {
-                                doc.pages.firstOrNull()?.processedPath?.let { ScanStorage.decodeSampledBitmap(it, 320) }
-                            }
-                            val sizeText = remember(doc.id, doc.updatedAt, doc.pages.size) {
-                                PdfUtils.formatBytes(PdfUtils.scannedSizeBytes(doc.pages))
-                            }
-                            val dateStr = remember(doc.updatedAt) {
-                                DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(doc.updatedAt))
-                            }
-                            val isPicked = selectedIds.contains(doc.id)
-
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (isPicked) LumenSky.copy(alpha = if (darkTheme) 0.14f else 0.08f) else cardBg,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(
-                                        width = if (isPicked) 1.5.dp else 1.dp,
-                                        color = if (isPicked) LumenSky else cardBorder,
-                                        shape = RoundedCornerShape(14.dp)
-                                    )
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .combinedClickable(
-                                        onClick = {
-                                            if (selectionMode) {
-                                                if (isPicked) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
-                                            } else {
-                                                previewingDoc = doc
-                                            }
-                                        },
-                                        onLongClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            if (!selectionMode) {
-                                                selectionMode = true
-                                                selectedIds.clear()
-                                                selectedIds.add(doc.id)
-                                            } else {
-                                                if (isPicked) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
-                                            }
-                                        }
-                                    )
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 9.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    // Visible selection checkbox when Multi-Select mode is active
-                                    if (selectionMode) {
-                                        Icon(
-                                            imageVector = if (isPicked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                                            contentDescription = if (isPicked) "Selected" else "Not selected",
-                                            tint = if (isPicked) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-
-                                    Box(
+                        if (showTimeline) {
+                            groupedTimeline.forEach { (bucketTitle, bucketDocs) ->
+                                item(key = "hdr_${groupName}_$bucketTitle") {
+                                    Row(
                                         modifier = Modifier
-                                            .width(56.dp)
-                                            .aspectRatio(0.75f)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (darkTheme) Color(0xFF0A0F1A) else Color(0xFFE2E8F0))
-                                            .border(0.75.dp, cardBorder, RoundedCornerShape(8.dp))
+                                            .fillMaxWidth()
+                                            .padding(top = 4.dp, bottom = 1.dp, start = 2.dp, end = 2.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        if (cover != null) {
-                                            Image(
-                                                bitmap = cover.asImageBitmap(),
-                                                contentDescription = doc.title,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        }
-                                        if (doc.pages.size > 1) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomEnd)
-                                                    .padding(3.dp)
-                                                    .clip(RoundedCornerShape(5.dp))
-                                                    .background(Color(0xCC070A10))
-                                                    .padding(horizontal = 4.dp, vertical = 1.dp)
-                                            ) {
-                                                Text(
-                                                    text = "${doc.pages.size}P",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    color = Color.White
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = doc.title,
-                                                style = MaterialTheme.typography.titleSmall.copy(
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 14.sp
-                                                ),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            // Tap group pill directly on any card to move scan to a group!
-                                            val hasCustomGroup = assignableGroups.any { it.equals(doc.folder, ignoreCase = true) }
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(
-                                                        if (hasCustomGroup) LumenSky.copy(alpha = 0.13f)
-                                                        else subtleFill
-                                                    )
-                                                    .clickable { movingDoc = doc }
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                                            ) {
-                                                Text(
-                                                    text = if (hasCustomGroup) "${doc.folder} ▾" else "+ Group",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    color = if (hasCustomGroup) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                        }
-
-                                        val pageLabel = if (doc.pages.size == 1) "1 pg" else "${doc.pages.size} pgs"
                                         Text(
-                                            text = "$sizeText · $pageLabel · $dateStr",
-                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            text = bucketTitle,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 0.3.sp
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-
+                                        Text(
+                                            text = "${bucketDocs.size}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                        )
+                                    }
+                                }
+                                if (isGridView) {
+                                    val gridRows = bucketDocs.chunked(2)
+                                    items(gridRows, key = { row -> "grid_${bucketTitle}_${row.joinToString("_") { it.id }}" }) { rowDocs ->
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(top = 2.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                                .animateItem(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            IconButton(onClick = { previewingDoc = doc }, modifier = Modifier.size(30.dp)) {
-                                                Icon(Icons.Default.PictureAsPdf, contentDescription = "Preview PDF", tint = LumenSky, modifier = Modifier.size(18.dp))
+                                            rowDocs.forEach { doc ->
+                                                LibraryDocGridCard(
+                                                    doc = doc,
+                                                    selectionMode = selectionMode,
+                                                    isPicked = selectedIds.contains(doc.id),
+                                                    cardBg = cardBg,
+                                                    cardBorder = cardBorder,
+                                                    subtleFill = subtleFill,
+                                                    onCardClick = {
+                                                        if (selectionMode) {
+                                                            if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
+                                                        } else {
+                                                            previewingDoc = doc
+                                                        }
+                                                    },
+                                                    onCardLongClick = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        if (!selectionMode) {
+                                                            selectionMode = true
+                                                            selectedIds.clear()
+                                                            selectedIds.add(doc.id)
+                                                        } else {
+                                                            if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
+                                                        }
+                                                    },
+                                                    onStarClick = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        if (doc.isImportant) unstarringDoc = doc else onToggleImportant(doc, true)
+                                                    },
+                                                    onExpiryBadgeClick = { expiryEditingDoc = doc },
+                                                    onExportHubClick = { onOpenExportHub(doc) },
+                                                    onShareClick = { onShareDocument(doc) },
+                                                    onDeleteClick = { deletingDoc = doc },
+                                                    modifier = Modifier.weight(1f)
+                                                )
                                             }
-                                            IconButton(onClick = { onOpenExportHub(doc) }, modifier = Modifier.size(30.dp)) {
-                                                Icon(Icons.Default.Outbox, contentDescription = "Export JPG / PDF Hub", tint = LumenEmerald, modifier = Modifier.size(18.dp))
-                                            }
-                                            IconButton(onClick = { onOpenDocument(doc) }, modifier = Modifier.size(30.dp)) {
-                                                Icon(Icons.Default.Edit, contentDescription = "Edit Filters", modifier = Modifier.size(17.dp))
-                                            }
-                                            IconButton(onClick = { movingDoc = doc }, modifier = Modifier.size(30.dp)) {
-                                                Icon(Icons.Default.CreateNewFolder, contentDescription = "Move to Group", tint = LumenSky, modifier = Modifier.size(17.dp))
-                                            }
-                                            IconButton(onClick = { onShareDocument(doc) }, modifier = Modifier.size(30.dp)) {
-                                                Icon(Icons.Default.Share, contentDescription = "Quick Share PDF", modifier = Modifier.size(17.dp))
-                                            }
-                                            IconButton(onClick = { deletingDoc = doc }, modifier = Modifier.size(30.dp)) {
-                                                Icon(Icons.Default.Delete, contentDescription = "Delete", tint = LumenRose, modifier = Modifier.size(17.dp))
+                                            if (rowDocs.size == 1) {
+                                                Spacer(modifier = Modifier.weight(1f))
                                             }
                                         }
                                     }
+                                } else {
+                                    items(bucketDocs, key = { it.id }) { doc ->
+                                        LibraryDocCard(
+                                            doc = doc,
+                                            searchQuery = searchQuery,
+                                            assignableGroups = assignableGroups,
+                                            selectionMode = selectionMode,
+                                            isPicked = selectedIds.contains(doc.id),
+                                            darkTheme = darkTheme,
+                                            cardBg = cardBg,
+                                            cardBorder = cardBorder,
+                                            subtleFill = subtleFill,
+                                            onCardClick = {
+                                                if (selectionMode) {
+                                                    if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
+                                                } else {
+                                                    previewingDoc = doc
+                                                }
+                                            },
+                                            onCardLongClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                if (!selectionMode) {
+                                                    selectionMode = true
+                                                    selectedIds.clear()
+                                                    selectedIds.add(doc.id)
+                                                } else {
+                                                    if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
+                                                }
+                                            },
+                                            onStarClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                if (doc.isImportant) {
+                                                    unstarringDoc = doc
+                                                } else {
+                                                    onToggleImportant(doc, true)
+                                                }
+                                            },
+                                            onExpiryBadgeClick = { expiryEditingDoc = doc },
+                                            onMoveClick = { movingDoc = doc },
+                                            onPreviewClick = { previewingDoc = doc },
+                                            onExportHubClick = { onOpenExportHub(doc) },
+                                            onEditClick = { onOpenDocument(doc) },
+                                            onShareClick = { onShareDocument(doc) },
+                                            onCompressClick = { onCompressLargeDoc(doc) },
+                                            onDeleteClick = { deletingDoc = doc },
+                                            modifier = Modifier.animateItem()
+                                        )
+                                    }
                                 }
+                            }
+                        } else if (isGridView) {
+                            val gridRows = pageDocs.chunked(2)
+                            items(gridRows, key = { row -> "flat_grid_${row.joinToString("_") { it.id }}" }) { rowDocs ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateItem(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowDocs.forEach { doc ->
+                                        LibraryDocGridCard(
+                                            doc = doc,
+                                            selectionMode = selectionMode,
+                                            isPicked = selectedIds.contains(doc.id),
+                                            cardBg = cardBg,
+                                            cardBorder = cardBorder,
+                                            subtleFill = subtleFill,
+                                            onCardClick = {
+                                                if (selectionMode) {
+                                                    if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
+                                                } else {
+                                                    previewingDoc = doc
+                                                }
+                                            },
+                                            onCardLongClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                if (!selectionMode) {
+                                                    selectionMode = true
+                                                    selectedIds.clear()
+                                                    selectedIds.add(doc.id)
+                                                } else {
+                                                    if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
+                                                }
+                                            },
+                                            onStarClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                if (doc.isImportant) unstarringDoc = doc else onToggleImportant(doc, true)
+                                            },
+                                            onExpiryBadgeClick = { expiryEditingDoc = doc },
+                                            onExportHubClick = { onOpenExportHub(doc) },
+                                            onShareClick = { onShareDocument(doc) },
+                                            onDeleteClick = { deletingDoc = doc },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    if (rowDocs.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        } else {
+                            items(pageDocs, key = { it.id }) { doc ->
+                                LibraryDocCard(
+                                    doc = doc,
+                                    searchQuery = searchQuery,
+                                    assignableGroups = assignableGroups,
+                                    selectionMode = selectionMode,
+                                    isPicked = selectedIds.contains(doc.id),
+                                    darkTheme = darkTheme,
+                                    cardBg = cardBg,
+                                    cardBorder = cardBorder,
+                                    subtleFill = subtleFill,
+                                    onCardClick = {
+                                        if (selectionMode) {
+                                            if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
+                                        } else {
+                                            previewingDoc = doc
+                                        }
+                                    },
+                                    onCardLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        if (!selectionMode) {
+                                            selectionMode = true
+                                            selectedIds.clear()
+                                            selectedIds.add(doc.id)
+                                        } else {
+                                            if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
+                                        }
+                                    },
+                                    onStarClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (doc.isImportant) {
+                                            unstarringDoc = doc
+                                        } else {
+                                            onToggleImportant(doc, true)
+                                        }
+                                    },
+                                    onExpiryBadgeClick = { expiryEditingDoc = doc },
+                                    onMoveClick = { movingDoc = doc },
+                                    onPreviewClick = { previewingDoc = doc },
+                                    onExportHubClick = { onOpenExportHub(doc) },
+                                    onEditClick = { onOpenDocument(doc) },
+                                    onShareClick = { onShareDocument(doc) },
+                                    onCompressClick = { onCompressLargeDoc(doc) },
+                                    onDeleteClick = { deletingDoc = doc },
+                                    modifier = Modifier.animateItem()
+                                )
                             }
                         }
                     }
@@ -512,7 +800,7 @@ fun LibraryScreen(
             }
         }
 
-        // Thumb-Zone Group Filter Strip (Synced with Left/Right Swipe + Custom "+ Group" creation!)
+        // Thumb-Zone Group Filter Strip: [ ⭐ Important ] | [ All ] | [ ⏳ Short-Term ] | [ Custom Groups... ] + [ + Group ]
         LazyRow(
             state = groupStripState,
             modifier = Modifier.fillMaxWidth(),
@@ -521,19 +809,31 @@ fun LibraryScreen(
         ) {
             itemsIndexed(allGroups) { idx, group ->
                 val isSelected = pagerState.currentPage == idx
-                val isCustom = DocumentFolders.PRESETS.none { it.equals(group, ignoreCase = true) }
+                val isImportantTab = group == DocumentFolders.IMPORTANT
+                val isShortTermTab = group == DocumentFolders.SHORT_TERM
+                val isCustom = !DocumentFolders.isSystemTab(group)
+
+                val tabAccent = when {
+                    isImportantTab -> LumenAmber
+                    isShortTermTab -> LumenSky
+                    else -> LumenSky
+                }
+                val tabBg by animateColorAsState(
+                    targetValue = if (isSelected) tabAccent.copy(alpha = if (darkTheme) 0.24f else 0.16f) else subtleFill,
+                    animationSpec = tween(180),
+                    label = "groupPillBg"
+                )
+                val tabBorder by animateColorAsState(
+                    targetValue = if (isSelected) tabAccent.copy(alpha = 0.78f) else cardBorder,
+                    animationSpec = tween(180),
+                    label = "groupPillBorder"
+                )
+
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(
-                            if (isSelected) LumenSky.copy(alpha = if (darkTheme) 0.24f else 0.16f)
-                            else subtleFill
-                        )
-                        .border(
-                            width = 1.dp,
-                            color = if (isSelected) LumenSky.copy(alpha = 0.72f) else cardBorder,
-                            shape = RoundedCornerShape(10.dp)
-                        )
+                        .background(tabBg)
+                        .border(width = 1.dp, color = tabBorder, shape = RoundedCornerShape(10.dp))
                         .clickable {
                             scope.launch { pagerState.animateScrollToPage(idx) }
                         }
@@ -547,9 +847,18 @@ fun LibraryScreen(
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             fontSize = 12.sp
                         ),
-                        color = if (isSelected) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (isSelected) tabAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1
                     )
+                    if (isShortTermTab && hasShortTermExpiringToday) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(LumenRose)
+                        )
+                    }
+                    // Only right-side Custom Groups can be deleted (⭐ Important, All, and ⏳ Short-Term are protected!)
                     if (isCustom && isSelected) {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -589,353 +898,573 @@ fun LibraryScreen(
             }
         }
 
-        // Bottom Dock: switches cleanly between Multi-Select Bulk Action Bar and Search + Scan/Import Dock
-        if (selectionMode) {
-            val allVisibleSelected = currentVisibleDocs.isNotEmpty() &&
-                currentVisibleDocs.all { it.id in selectedIds }
-            val hasSelection = selectedIds.isNotEmpty()
-            val canMerge = selectedIds.size >= 2
+        // Animated Bottom Dock: smooth crossfade between Multi-Select Bulk Action Bar and Search + Filter + Scan/Import Dock
+        AnimatedContent(
+            targetState = selectionMode,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+            label = "bottomDockSwitch"
+        ) { inSelection ->
+            if (inSelection) {
+                val allVisibleSelected = currentVisibleDocs.isNotEmpty() &&
+                    currentVisibleDocs.all { it.id in selectedIds }
+                val hasSelection = selectedIds.isNotEmpty()
+                val canMerge = selectedIds.size >= 2
 
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = cardBg,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.2.dp, LumenSky.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-            ) {
-                Column(
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = cardBg,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .border(1.2.dp, LumenSky.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
                 ) {
-                    // Selection count + Select All / Cancel row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "${selectedIds.size} selected",
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
-                            ),
-                            color = LumenSky
-                        )
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = if (allVisibleSelected) "Clear All" else "Select All (${currentVisibleDocs.size})",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = LumenEmerald,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .clickable {
-                                        if (allVisibleSelected) {
-                                            selectedIds.removeAll(currentVisibleDocs.map { it.id }.toSet())
-                                        } else {
-                                            currentVisibleDocs.forEach { d ->
-                                                if (!selectedIds.contains(d.id)) selectedIds.add(d.id)
+                                text = "${selectedIds.size} selected",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                ),
+                                color = LumenSky
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (allVisibleSelected) "Clear All" else "Select All (${currentVisibleDocs.size})",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = LumenEmerald,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .clickable {
+                                            if (allVisibleSelected) {
+                                                selectedIds.removeAll(currentVisibleDocs.map { it.id }.toSet())
+                                            } else {
+                                                currentVisibleDocs.forEach { d ->
+                                                    if (!selectedIds.contains(d.id)) selectedIds.add(d.id)
+                                                }
                                             }
                                         }
-                                    }
-                                    .padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                            Text(
-                                text = "Done",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .clickable {
-                                        selectionMode = false
-                                        selectedIds.clear()
-                                    }
-                                    .padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-
-                    // 4 Balanced Bulk Actions: Share (Individual or Single), Move, Merge, Delete
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        // 1. Bulk Share (opens Individual vs Single Combined PDF dialog when 2+ picked)
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (hasSelection) LumenSky.copy(alpha = 0.16f) else subtleFill)
-                                .clickable(enabled = hasSelection) {
-                                    val chosen = selectedIds.mapNotNull { id -> documents.firstOrNull { it.id == id } }
-                                    if (chosen.size == 1) {
-                                        onShareDocument(chosen.first())
-                                        selectionMode = false
-                                        selectedIds.clear()
-                                    } else if (chosen.size >= 2) {
-                                        showBulkShareChoice = true
-                                    }
-                                }
-                                .padding(vertical = 7.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Share,
-                                contentDescription = "Share selected",
-                                tint = if (hasSelection) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Share",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (hasSelection) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                            )
-                        }
-
-                        // 2. Bulk Move to Group
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (hasSelection) subtleFill else subtleFill.copy(alpha = 0.5f))
-                                .clickable(enabled = hasSelection) { showBulkMoveDialog = true }
-                                .padding(vertical = 7.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.CreateNewFolder,
-                                contentDescription = "Move selected",
-                                tint = if (hasSelection) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Move",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (hasSelection) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                            )
-                        }
-
-                        // 3. Merge into 1 Library Document
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (canMerge) LumenEmerald.copy(alpha = 0.16f) else subtleFill.copy(alpha = 0.5f))
-                                .clickable(enabled = canMerge) {
-                                    val chosen = selectedIds.mapNotNull { id -> documents.firstOrNull { it.id == id } }
-                                    selectionMode = false
-                                    selectedIds.clear()
-                                    if (chosen.size >= 2) onMergeDocuments(chosen)
-                                }
-                                .padding(vertical = 7.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.MergeType,
-                                contentDescription = "Merge selected",
-                                tint = if (canMerge) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Merge",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (canMerge) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                            )
-                        }
-
-                        // 4. Bulk Delete
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (hasSelection) LumenRose.copy(alpha = 0.15f) else subtleFill.copy(alpha = 0.5f))
-                                .clickable(enabled = hasSelection) { showBulkDeleteConfirm = true }
-                                .padding(vertical = 7.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Delete,
-                                contentDescription = "Delete selected",
-                                tint = if (hasSelection) LumenRose else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Delete",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (hasSelection) LumenRose else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                            )
-                        }
-                    }
-                }
-            }
-        } else {
-            // Sleek, low-height Bottom Dock combining Search bar + Scan / Import / Multi-Select right above NavigationBar
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = cardBg,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, cardBorder, RoundedCornerShape(14.dp))
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    // Compact 35dp Search field
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(35.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(subtleFill)
-                            .border(0.75.dp, cardBorder, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Box(
-                            modifier = Modifier.weight(1f),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            if (searchQuery.isEmpty()) {
+                                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
                                 Text(
-                                    text = if (currentGroup == "All") "Search documents…" else "Search in $currentGroup…",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                    text = "Done",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .clickable {
+                                            selectionMode = false
+                                            selectedIds.clear()
+                                        }
+                                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            // 1. Bulk Share
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (hasSelection) LumenSky.copy(alpha = 0.16f) else subtleFill)
+                                    .clickable(enabled = hasSelection) {
+                                        val chosen = selectedIds.mapNotNull { id -> documents.firstOrNull { it.id == id } }
+                                        if (chosen.size == 1) {
+                                            onShareDocument(chosen.first())
+                                            selectionMode = false
+                                            selectedIds.clear()
+                                        } else if (chosen.size >= 2) {
+                                            showBulkShareChoice = true
+                                        }
+                                    }
+                                    .padding(vertical = 7.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Share,
+                                    contentDescription = "Share selected",
+                                    tint = if (hasSelection) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Share",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (hasSelection) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                )
+                            }
+
+                            // 1b. Batch Rename with Date / Index Pattern
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (hasSelection) LumenAmber.copy(alpha = 0.16f) else subtleFill.copy(alpha = 0.5f))
+                                    .clickable(enabled = hasSelection) { showBulkRenameDialog = true }
+                                    .padding(vertical = 7.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.DriveFileRenameOutline,
+                                    contentDescription = "Batch rename selected",
+                                    tint = if (hasSelection) LumenAmber else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Rename",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (hasSelection) LumenAmber else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                                     maxLines = 1
                                 )
                             }
-                            BasicTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 13.sp,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                ),
-                                cursorBrush = SolidColor(LumenSky),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        if (searchQuery.isNotEmpty()) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Clear search",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+
+                            // 2. Bulk Move
+                            Column(
                                 modifier = Modifier
-                                    .size(16.dp)
-                                    .clickable { searchQuery = "" }
-                            )
-                        }
-                    }
-
-                    // Slim 37dp Scan / Import / Multi-Select row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1.1f)
-                                .height(37.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(LumenSkyDeep)
-                                .clickable { onStartNewScan(activeTargetFolder) },
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Default.CameraAlt,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Scan",
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 13.sp
-                                ),
-                                color = Color.White,
-                                maxLines = 1
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(37.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(subtleFill)
-                                .border(1.dp, cardBorder, RoundedCornerShape(10.dp))
-                                .clickable { onImportFiles(activeTargetFolder) },
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Default.PhotoLibrary,
-                                contentDescription = null,
-                                tint = LumenSky,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Import",
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 13.sp
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1
-                            )
-                        }
-
-                        if (documents.isNotEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .size(37.dp)
+                                    .weight(1f)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(subtleFill)
-                                    .border(1.dp, cardBorder, RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        selectionMode = true
-                                        selectedIds.clear()
-                                    },
-                                contentAlignment = Alignment.Center
+                                    .background(if (hasSelection) subtleFill else subtleFill.copy(alpha = 0.5f))
+                                    .clickable(enabled = hasSelection) { showBulkMoveDialog = true }
+                                    .padding(vertical = 7.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Icon(
-                                    Icons.Default.CheckBox,
-                                    contentDescription = "Select multiple documents",
-                                    tint = LumenSky,
+                                    Icons.Default.CreateNewFolder,
+                                    contentDescription = "Move selected",
+                                    tint = if (hasSelection) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                                     modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Move",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (hasSelection) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                )
+                            }
+
+                            // 3. Merge
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (canMerge) LumenEmerald.copy(alpha = 0.16f) else subtleFill.copy(alpha = 0.5f))
+                                    .clickable(enabled = canMerge) {
+                                        val chosen = selectedIds.mapNotNull { id -> documents.firstOrNull { it.id == id } }
+                                        selectionMode = false
+                                        selectedIds.clear()
+                                        if (chosen.size >= 2) onMergeDocuments(chosen)
+                                    }
+                                    .padding(vertical = 7.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.MergeType,
+                                    contentDescription = "Merge selected",
+                                    tint = if (canMerge) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Merge",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (canMerge) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                )
+                            }
+
+                            // 4. Bulk Delete (auto-protects ⭐ Important files!)
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (hasSelection) LumenRose.copy(alpha = 0.15f) else subtleFill.copy(alpha = 0.5f))
+                                    .clickable(enabled = hasSelection) { showBulkDeleteConfirm = true }
+                                    .padding(vertical = 7.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = "Delete selected",
+                                    tint = if (hasSelection) LumenRose else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Delete",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (hasSelection) LumenRose else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
                                 )
                             }
                         }
                     }
                 }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = cardBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, cardBorder, RoundedCornerShape(14.dp))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        // Compact 36dp Search field (searches Titles + Inside-Document OCR Text) + Filter/Date Icon
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(subtleFill)
+                                .border(
+                                    width = if (filterState.hasNonDefaultState) 1.dp else 0.75.dp,
+                                    color = if (filterState.hasNonDefaultState) LumenSky.copy(alpha = 0.6f) else cardBorder,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .padding(start = 10.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        text = "Search titles or text inside scans…",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    cursorBrush = SolidColor(LumenSky),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            if (searchQuery.isNotEmpty()) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Clear search",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable { searchQuery = "" }
+                                )
+                            }
+                            // Compact Filter / Date Range / Older-Files trigger button right inside Search Bar!
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        if (filterState.hasNonDefaultState) LumenSky.copy(alpha = 0.20f)
+                                        else Color.Transparent
+                                    )
+                                    .clickable { showFilterSheet = true }
+                                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = "Filter by date, age, size, sort",
+                                    tint = if (filterState.hasNonDefaultState) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                if (filterState.activeFilterCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(LumenSkyDeep)
+                                            .padding(horizontal = 4.dp, vertical = 0.5.dp)
+                                    ) {
+                                        Text(
+                                            text = "${filterState.activeFilterCount}",
+                                            color = Color.White,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Grid / List View Layout Toggle Button
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        if (isGridView) LumenSky.copy(alpha = 0.20f)
+                                        else Color.Transparent
+                                    )
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleGridView(!isGridView)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isGridView) Icons.Default.ViewAgenda else Icons.Default.GridView,
+                                    contentDescription = if (isGridView) "Switch to List View" else "Switch to Grid View",
+                                    tint = if (isGridView) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+
+                        // Slim 37dp Scan / Import / Multi-Select row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1.1f)
+                                    .height(37.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(LumenSkyDeep)
+                                    .clickable { onStartNewScan(activeTargetFolder) },
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.CameraAlt,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Scan",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp
+                                    ),
+                                    color = Color.White,
+                                    maxLines = 1
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(37.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(subtleFill)
+                                    .border(1.dp, cardBorder, RoundedCornerShape(10.dp))
+                                    .clickable { onImportFiles(activeTargetFolder) },
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.PhotoLibrary,
+                                    contentDescription = null,
+                                    tint = LumenSky,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Import",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 13.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                            }
+
+                            if (documents.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(37.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(subtleFill)
+                                        .border(1.dp, cardBorder, RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            selectionMode = true
+                                            selectedIds.clear()
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.CheckBox,
+                                        contentDescription = "Select multiple documents",
+                                        tint = LumenSky,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    // Bottom Sheet: Date Range / Older-Files / Smart Filters / Sort
+    if (showFilterSheet) {
+        LibraryFilterSheet(
+            allActiveDocs = documents,
+            filterState = filterState,
+            darkTheme = darkTheme,
+            onFilterChange = { filterState = it },
+            onDismiss = { showFilterSheet = false }
+        )
+    }
+
+    // Dialog: Confirm Un-Starring an Important Document (followed by 5-sec Undo snackbar!)
+    val unstarTarget = unstarringDoc
+    if (unstarTarget != null) {
+        AlertDialog(
+            onDismissRequest = { unstarringDoc = null },
+            title = { Text("Remove from ⭐ Important?") },
+            text = {
+                Text("\"${unstarTarget.title}\" will be removed from ⭐ Important protection, but stays safely in All.")
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = LumenAmber),
+                    onClick = {
+                        unstarringDoc = null
+                        onToggleImportant(unstarTarget, false)
+                    }
+                ) {
+                    Text("Remove Star", color = Color.Black, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { unstarringDoc = null }) { Text("Keep Important") }
+            }
+        )
+    }
+
+    // Dialog: Quick Short-Term / Permanent Retention Editor for any existing document
+    val expTarget = expiryEditingDoc
+    if (expTarget != null) {
+        AlertDialog(
+            onDismissRequest = { expiryEditingDoc = null },
+            title = { Text("Retention · ${expTarget.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (expTarget.isShortTerm) {
+                            val (lbl, _) = formatShortTermBadge(expTarget.expiresAt!!)
+                            "Currently Short-Term ($lbl). When it expires, it moves safely to Expiry Bin."
+                        } else {
+                            "Currently Permanent. Set a Short-Term timer to auto-move to Expiry Bin after use."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(1 to "24h", 3 to "3 Days", 7 to "7 Days", 15 to "15 Days", 30 to "30 Days").forEach { (d, lbl) ->
+                            OutlinedButton(
+                                onClick = {
+                                    onUpdateDocExpiry(expTarget, System.currentTimeMillis() + d.toLong() * DAY_MS_LIB)
+                                    expiryEditingDoc = null
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) { Text(lbl, maxLines = 1) }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            expiryEditingDoc = null
+                            customExpiryPickerDoc = expTarget
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Pick Custom Expiry Date…")
+                    }
+                    if (expTarget.isShortTerm) {
+                        Button(
+                            onClick = {
+                                onUpdateDocExpiry(expTarget, null)
+                                expiryEditingDoc = null
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = LumenEmerald),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.AllInclusive, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(" Keep Permanent", color = Color.White)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { expiryEditingDoc = null }) { Text("Close") }
+            }
+        )
+    }
+
+    val pickerDoc = customExpiryPickerDoc
+    if (pickerDoc != null) {
+        val dpState = rememberDatePickerState(
+            initialSelectedDateMillis = pickerDoc.expiresAt ?: (System.currentTimeMillis() + 7L * DAY_MS_LIB)
+        )
+        DatePickerDialog(
+            onDismissRequest = { customExpiryPickerDoc = null },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val picked = dpState.selectedDateMillis
+                        if (picked != null) {
+                            val targetMs = maxOf(picked + DAY_MS_LIB - 60_000L, System.currentTimeMillis() + 3_600_000L)
+                            onUpdateDocExpiry(pickerDoc, targetMs)
+                        }
+                        customExpiryPickerDoc = null
+                    }
+                ) { Text("Set Expiry") }
+            },
+            dismissButton = {
+                TextButton(onClick = { customExpiryPickerDoc = null }) { Text("Cancel") }
+            }
+        ) {
+            DatePicker(state = dpState)
         }
     }
 
@@ -955,15 +1484,14 @@ fun LibraryScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = newGroupName.trim().isNotEmpty(),
+                    enabled = newGroupName.trim().isNotEmpty() && !DocumentFolders.isSystemTab(newGroupName.trim()),
                     colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
                     onClick = {
                         val cleaned = newGroupName.trim()
-                        if (cleaned.isNotEmpty()) {
+                        if (cleaned.isNotEmpty() && !DocumentFolders.isSystemTab(cleaned)) {
                             onCreateCustomFolder(cleaned)
                             showCreateGroupDialog = false
-                            // Jump directly to the newly created group tab
-                            val targetIdx = (allGroups.indexOfFirst { it.equals(cleaned, ignoreCase = true) })
+                            val targetIdx = allGroups.indexOfFirst { it.equals(cleaned, ignoreCase = true) }
                                 .takeIf { it >= 0 } ?: allGroups.size
                             scope.launch {
                                 pagerState.animateScrollToPage(targetIdx.coerceAtMost(allGroups.size))
@@ -980,32 +1508,133 @@ fun LibraryScreen(
         )
     }
 
-    // Dialog 2: Delete Custom Group (moves any documents safely back to All)
+    // Dialog 2A: Delete Custom Group — 2 Clear Options (Delete Group Only vs Delete Group + Files)
     val delGrp = deletingGroup
     if (delGrp != null) {
+        val docsInGrp = documents.filter { it.folder.equals(delGrp, ignoreCase = true) }
+        val importantInGrp = docsInGrp.count { it.isImportant }
+        val normalInGrp = docsInGrp.size - importantInGrp
         AlertDialog(
             onDismissRequest = { deletingGroup = null },
             title = { Text("Delete group \"$delGrp\"?") },
-            text = { Text("Scans inside \"$delGrp\" will not be deleted — they will stay safely in All.") },
-            confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = LumenRose),
-                    onClick = {
-                        onDeleteCustomFolder(delGrp)
-                        deletingGroup = null
-                        scope.launch { pagerState.animateScrollToPage(0) }
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (docsInGrp.isEmpty()) {
+                            "This group is currently empty."
+                        } else {
+                            "This group contains ${docsInGrp.size} scan(s). Choose how you want to delete it:"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    // Option 1: Delete Group Only (files stay safe in All)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(LumenSky.copy(alpha = 0.14f))
+                            .border(1.dp, LumenSky.copy(alpha = 0.45f), RoundedCornerShape(11.dp))
+                            .clickable {
+                                onDeleteCustomFolder(delGrp, false)
+                                deletingGroup = null
+                                scope.launch { pagerState.animateScrollToPage(allTabIndex) }
+                            }
+                            .padding(11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, tint = LumenSky, modifier = Modifier.size(20.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Delete Group Only", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                            Text(
+                                text = "Removes tab only — all scans remain safely in All.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                ) {
-                    Text("Delete", color = Color.White)
+
+                    // Option 2: Delete Group + Files inside (asks Reconfirmation — no password needed; ⭐ Important files auto-protected!)
+                    if (docsInGrp.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(LumenRose.copy(alpha = 0.13f))
+                                .border(1.dp, LumenRose.copy(alpha = 0.45f), RoundedCornerShape(11.dp))
+                                .clickable {
+                                    deletingGroup = null
+                                    confirmingDeleteGroupWithFiles = delGrp
+                                }
+                                .padding(11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null, tint = LumenRose, modifier = Modifier.size(20.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Delete Group + Files ($normalInGrp)",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = LumenRose
+                                )
+                                Text(
+                                    text = if (importantInGrp > 0) {
+                                        "Moves $normalInGrp scan(s) to Expiry Bin · $importantInGrp ⭐ Important scan(s) auto-protected."
+                                    } else {
+                                        "Moves all ${docsInGrp.size} scan(s) in this group to Expiry Bin."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                 }
             },
-            dismissButton = {
+            confirmButton = {
                 TextButton(onClick = { deletingGroup = null }) { Text("Cancel") }
             }
         )
     }
 
-    // Dialog 3: Move Single Document to Any Group (or remove back to All / create New Group)
+    // Dialog 2B: Reconfirmation for Delete Group + Files (NO password needed for normal files!)
+    val delGrpWithFiles = confirmingDeleteGroupWithFiles
+    if (delGrpWithFiles != null) {
+        val docsInGrp = documents.filter { it.folder.equals(delGrpWithFiles, ignoreCase = true) }
+        val importantInGrp = docsInGrp.count { it.isImportant }
+        val normalInGrp = docsInGrp.size - importantInGrp
+        AlertDialog(
+            onDismissRequest = { confirmingDeleteGroupWithFiles = null },
+            title = { Text("Reconfirm Group & Files Delete") },
+            text = {
+                Text(
+                    if (importantInGrp > 0) {
+                        "Delete group \"$delGrpWithFiles\" and move $normalInGrp scan(s) to Expiry Bin?\n\n$importantInGrp ⭐ Important scan(s) will stay protected in All & ⭐ Important."
+                    } else {
+                        "Are you sure you want to delete \"$delGrpWithFiles\" and move all $normalInGrp scan(s) inside it to the Expiry Bin?"
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = LumenRose),
+                    onClick = {
+                        onDeleteCustomFolder(delGrpWithFiles, true)
+                        confirmingDeleteGroupWithFiles = null
+                        scope.launch { pagerState.animateScrollToPage(allTabIndex) }
+                    }
+                ) {
+                    Text("Confirm Delete", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingDeleteGroupWithFiles = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Dialog 3: Move Single Document to Any Group
     val docToMove = movingDoc
     if (docToMove != null) {
         AlertDialog(
@@ -1118,18 +1747,19 @@ fun LibraryScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (checked) LumenSky.copy(alpha = 0.12f) else Color.Transparent)
                                 .clickable {
                                     if (checked) pickedForGroup.remove(doc.id) else pickedForGroup.add(doc.id)
                                 }
-                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Checkbox(
                                 checked = checked,
-                                onCheckedChange = { isChk ->
-                                    if (isChk) {
+                                onCheckedChange = { nowChecked ->
+                                    if (nowChecked) {
                                         if (!pickedForGroup.contains(doc.id)) pickedForGroup.add(doc.id)
                                     } else {
                                         pickedForGroup.remove(doc.id)
@@ -1137,10 +1767,14 @@ fun LibraryScreen(
                                 }
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(doc.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val curLabel = if (assignableGroups.any { it.equals(doc.folder, ignoreCase = true) }) doc.folder else "All"
                                 Text(
-                                    text = "Currently: $curLabel · ${doc.pages.size} pg",
+                                    text = doc.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${doc.pages.size} pg · ${doc.folder}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1154,15 +1788,15 @@ fun LibraryScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
                     onClick = {
                         val toAdd = pickedForGroup.toList()
-                        val toRemove = documents
-                            .filter { it.folder.equals(targetGrpForAdd, ignoreCase = true) && !pickedForGroup.contains(it.id) }
+                        val toUnassign = documents
+                            .filter { it.folder.equals(targetGrpForAdd, ignoreCase = true) && it.id !in toAdd }
                             .map { it.id }
                         if (toAdd.isNotEmpty()) onMoveDocumentsToFolder(toAdd, targetGrpForAdd)
-                        if (toRemove.isNotEmpty()) onMoveDocumentsToFolder(toRemove, DocumentFolders.UNASSIGNED)
+                        if (toUnassign.isNotEmpty()) onMoveDocumentsToFolder(toUnassign, DocumentFolders.UNASSIGNED)
                         addingToGroup = null
                     }
                 ) {
-                    Text("Save Group", color = Color.White)
+                    Text("Save (${pickedForGroup.size})", color = Color.White)
                 }
             },
             dismissButton = {
@@ -1171,12 +1805,12 @@ fun LibraryScreen(
         )
     }
 
-    val viewing = previewingDoc
-    if (viewing != null) {
-        BuiltInPdfViewerDialog(
-            document = viewing,
+    val previewTarget = previewingDoc
+    if (previewTarget != null) {
+        PdfPreviewDialog(
+            doc = previewTarget,
             darkTheme = darkTheme,
-            initialQuality = defaultQuality,
+            defaultQuality = defaultQuality,
             pageSetup = pageSetup,
             onDismiss = { previewingDoc = null },
             onEditDocument = onOpenDocument,
@@ -1189,7 +1823,7 @@ fun LibraryScreen(
         )
     }
 
-    // Dialog 5: Bulk Share Choice (Individual Separate PDFs vs Combined Single PDF)
+    // Dialog 5: Bulk Share Choice
     if (showBulkShareChoice) {
         val chosenDocs = selectedIds.mapNotNull { id -> documents.firstOrNull { it.id == id } }
         AlertDialog(
@@ -1197,7 +1831,6 @@ fun LibraryScreen(
             title = { Text("Share ${chosenDocs.size} Documents") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    // Option A: Individual separate PDF files
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1229,7 +1862,6 @@ fun LibraryScreen(
                         }
                     }
 
-                    // Option B: Combine into 1 single PDF file
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1269,7 +1901,25 @@ fun LibraryScreen(
         )
     }
 
-    // Dialog 6: Bulk Move Selected Documents to Group
+    // Dialog 5b: Batch Rename Selected Documents (with Date & Index Suffix Pattern + Live Preview)
+    if (showBulkRenameDialog) {
+        val chosenDocs = selectedIds.mapNotNull { id -> documents.firstOrNull { it.id == id } }
+        BatchRenameDialog(
+            selectedDocs = chosenDocs,
+            darkTheme = darkTheme,
+            onDismiss = { showBulkRenameDialog = false },
+            onApplyRenames = { renameMap ->
+                showBulkRenameDialog = false
+                selectionMode = false
+                selectedIds.clear()
+                if (renameMap.isNotEmpty()) {
+                    onBatchRenameDocuments(renameMap)
+                }
+            }
+        )
+    }
+
+    // Dialog 6: Bulk Move
     if (showBulkMoveDialog) {
         val idsToMove = selectedIds.toList()
         AlertDialog(
@@ -1345,52 +1995,378 @@ fun LibraryScreen(
         )
     }
 
-    // Dialog 7: Bulk Delete Confirmation
+    // Dialog 7: Bulk Delete Confirmation (Auto-Protects ⭐ Important files from bulk deletion!)
     if (showBulkDeleteConfirm) {
-        val idsToDelete = selectedIds.toList()
+        val chosen = selectedIds.mapNotNull { id -> documents.firstOrNull { it.id == id } }
+        val protectedImportant = chosen.filter { it.isImportant }
+        val deletableNormal = chosen.filterNot { it.isImportant }
         AlertDialog(
             onDismissRequest = { showBulkDeleteConfirm = false },
-            title = { Text("Delete ${idsToDelete.size} selected scan(s)?") },
-            text = { Text("Remove all ${idsToDelete.size} selected documents from your device? Files already exported to Cloud Drive stay intact.") },
-            confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = LumenRose),
-                    onClick = {
-                        onDeleteDocuments(idsToDelete)
-                        showBulkDeleteConfirm = false
-                        selectionMode = false
-                        selectedIds.clear()
+            title = {
+                Text(
+                    if (deletableNormal.isEmpty()) "⭐ Important Scans Protected"
+                    else "Move ${deletableNormal.size} scan(s) to Expiry Bin?"
+                )
+            },
+            text = {
+                Text(
+                    when {
+                        deletableNormal.isEmpty() ->
+                            "All ${protectedImportant.size} selected scan(s) are marked ⭐ Important. Important files must be deleted individually with Android Screen Lock verification."
+                        protectedImportant.isNotEmpty() ->
+                            "Move ${deletableNormal.size} scan(s) to Expiry Bin?\n\n${protectedImportant.size} ⭐ Important scan(s) will be skipped and kept safe (delete them individually with screen lock)."
+                        else ->
+                            "Move ${deletableNormal.size} selected scan(s) to the Expiry Bin? You can restore them anytime before expiry."
                     }
-                ) {
-                    Text("Delete All", color = Color.White)
+                )
+            },
+            confirmButton = {
+                if (deletableNormal.isNotEmpty()) {
+                    Button(
+                        colors = ButtonDefaults.buttonColors(containerColor = LumenRose),
+                        onClick = {
+                            onDeleteDocuments(deletableNormal.map { it.id })
+                            showBulkDeleteConfirm = false
+                            selectionMode = false
+                            selectedIds.clear()
+                        }
+                    ) {
+                        Text("Move to Bin", color = Color.White)
+                    }
+                } else {
+                    TextButton(onClick = { showBulkDeleteConfirm = false }) { Text("Got It") }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showBulkDeleteConfirm = false }) { Text("Cancel") }
+                if (deletableNormal.isNotEmpty()) {
+                    TextButton(onClick = { showBulkDeleteConfirm = false }) { Text("Cancel") }
+                }
             }
         )
     }
 
+    // Dialog 8: Single Document Delete (⭐ Important requires Reconfirmation + Android Screen Lock!)
     val target = deletingDoc
     if (target != null) {
         AlertDialog(
             onDismissRequest = { deletingDoc = null },
-            title = { Text("Delete saved scan?") },
-            text = { Text("Remove \"${target.title}\" from your device? Files already exported to Cloud Drive stay intact.") },
+            title = {
+                Text(if (target.isImportant) "Delete ⭐ Important Scan?" else "Move scan to Expiry Bin?")
+            },
+            text = {
+                Text(
+                    if (target.isImportant) {
+                        "\"${target.title}\" is protected in ⭐ Important. Deleting it requires your Android Screen Lock (Fingerprint / PIN / Pattern) verification."
+                    } else {
+                        "Move \"${target.title}\" to the Expiry Bin? You can restore it anytime before bin expiry."
+                    }
+                )
+            },
             confirmButton = {
                 Button(
                     colors = ButtonDefaults.buttonColors(containerColor = LumenRose),
                     onClick = {
-                        onDeleteDocument(target.id)
                         deletingDoc = null
+                        if (target.isImportant) {
+                            onRequestImportantDelete(target)
+                        } else {
+                            onDeleteDocument(target.id)
+                        }
                     }
                 ) {
-                    Text("Delete", color = Color.White)
+                    Text(if (target.isImportant) "Verify & Delete" else "Move to Bin", color = Color.White)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { deletingDoc = null }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun ActiveFilterBadge(
+    label: String,
+    accent: Color,
+    onRemove: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(accent.copy(alpha = 0.16f))
+            .border(0.8.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+            .clickable(onClick = onRemove)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+            color = accent,
+            maxLines = 1
+        )
+        Icon(Icons.Default.Close, contentDescription = "Remove filter", tint = accent, modifier = Modifier.size(12.dp))
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LibraryDocCard(
+    doc: SavedDocument,
+    searchQuery: String,
+    assignableGroups: List<String>,
+    selectionMode: Boolean,
+    isPicked: Boolean,
+    darkTheme: Boolean,
+    cardBg: Color,
+    cardBorder: Color,
+    subtleFill: Color,
+    onCardClick: () -> Unit,
+    onCardLongClick: () -> Unit,
+    onStarClick: () -> Unit,
+    onExpiryBadgeClick: () -> Unit,
+    onMoveClick: () -> Unit,
+    onPreviewClick: () -> Unit,
+    onExportHubClick: () -> Unit,
+    onEditClick: () -> Unit,
+    onShareClick: () -> Unit,
+    onCompressClick: () -> Unit,
+    onDeleteClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cover = remember(doc.pages.firstOrNull()?.processedPath) {
+        doc.pages.firstOrNull()?.processedPath?.let { ScanStorage.decodeSampledBitmap(it, 320) }
+    }
+    val sizeBytes = remember(doc.id, doc.updatedAt, doc.pages.size) {
+        PdfUtils.scannedSizeBytes(doc.pages)
+    }
+    val sizeText = remember(sizeBytes) { PdfUtils.formatBytes(sizeBytes) }
+    val isLarge = sizeBytes >= 5L * 1024L * 1024L
+    val dateStr = remember(doc.updatedAt) {
+        DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(doc.updatedAt))
+    }
+    val q = searchQuery.trim()
+    val matchedInOcrOnly = q.isNotBlank() &&
+        !doc.title.contains(q, ignoreCase = true) &&
+        doc.ocrSearchText.contains(q, ignoreCase = true)
+
+    // Spring bounce animation when starring / unstarring
+    val starScale by animateFloatAsState(
+        targetValue = if (doc.isImportant) 1.15f else 1.0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "starBounce"
+    )
+    val animatedBorder by animateColorAsState(
+        targetValue = when {
+            isPicked -> LumenSky
+            doc.isImportant -> LumenAmber.copy(alpha = 0.55f)
+            else -> cardBorder
+        },
+        animationSpec = tween(180),
+        label = "docCardBorder"
+    )
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (isPicked) LumenSky.copy(alpha = if (darkTheme) 0.14f else 0.08f) else cardBg,
+        modifier = modifier
+            .fillMaxWidth()
+            .border(
+                width = if (isPicked || doc.isImportant) 1.35.dp else 1.dp,
+                color = animatedBorder,
+                shape = RoundedCornerShape(14.dp)
+            )
+            .clip(RoundedCornerShape(14.dp))
+            .combinedClickable(
+                onClick = onCardClick,
+                onLongClick = onCardLongClick
+            )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (selectionMode) {
+                Icon(
+                    imageVector = if (isPicked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                    contentDescription = if (isPicked) "Selected" else "Not selected",
+                    tint = if (isPicked) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .width(56.dp)
+                    .aspectRatio(0.75f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (darkTheme) Color(0xFF0A0F1A) else Color(0xFFE2E8F0))
+                    .border(0.75.dp, cardBorder, RoundedCornerShape(8.dp))
+            ) {
+                if (cover != null) {
+                    Image(
+                        bitmap = cover.asImageBitmap(),
+                        contentDescription = doc.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                if (doc.pages.size > 1) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(3.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Color(0xCC070A10))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = "${doc.pages.size}P",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = doc.title,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    // Animated ⭐ Important Star toggle right on every card!
+                    Icon(
+                        imageVector = if (doc.isImportant) Icons.Default.Star else Icons.Default.StarOutline,
+                        contentDescription = if (doc.isImportant) "Important scan" else "Mark Important",
+                        tint = if (doc.isImportant) LumenAmber else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier
+                            .size(20.dp)
+                            .scale(starScale)
+                            .clickable(onClick = onStarClick)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    val hasCustomGroup = assignableGroups.any { it.equals(doc.folder, ignoreCase = true) }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (hasCustomGroup) LumenSky.copy(alpha = 0.13f) else subtleFill)
+                            .clickable(onClick = onMoveClick)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = if (hasCustomGroup) "${doc.folder} ▾" else "+ Group",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = if (hasCustomGroup) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                // Metadata + Live Short-Term Countdown / OCR Match / Large-File Storage Saver badges
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    val pageLabel = if (doc.pages.size == 1) "1 pg" else "${doc.pages.size} pgs"
+                    Text(
+                        text = "$sizeText · $pageLabel · $dateStr",
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (doc.isShortTerm) {
+                        val (expText, urgent) = formatShortTermBadge(doc.expiresAt!!)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background((if (urgent) LumenRose else LumenSky).copy(alpha = 0.18f))
+                                .clickable(onClick = onExpiryBadgeClick)
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "⏳ $expText",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
+                                color = if (urgent) LumenRose else LumenSky,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    if (matchedInOcrOnly) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(LumenEmerald.copy(alpha = 0.18f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "OCR",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                color = LumenEmerald
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onPreviewClick, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.PictureAsPdf, contentDescription = "Preview PDF", tint = LumenSky, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onExportHubClick, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Outbox, contentDescription = "Export JPG / PDF Hub", tint = LumenEmerald, modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onEditClick, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Edit, contentDescription = "Edit Filters", modifier = Modifier.size(17.dp))
+                    }
+                    if (isLarge) {
+                        IconButton(onClick = onCompressClick, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Default.Compress, contentDescription = "Storage Saver Compress", tint = LumenAmber, modifier = Modifier.size(17.dp))
+                        }
+                    } else {
+                        IconButton(onClick = onExpiryBadgeClick, modifier = Modifier.size(30.dp)) {
+                            Icon(
+                                Icons.Default.AccessTime,
+                                contentDescription = "Set Short-Term / Permanent",
+                                tint = if (doc.isShortTerm) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                    IconButton(onClick = onShareClick, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Share, contentDescription = "Quick Share PDF", modifier = Modifier.size(17.dp))
+                    }
+                    IconButton(onClick = onDeleteClick, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = LumenRose, modifier = Modifier.size(17.dp))
+                    }
+                }
+            }
+        }
     }
 }

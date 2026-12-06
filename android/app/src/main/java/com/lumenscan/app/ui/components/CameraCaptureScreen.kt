@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.GridOff
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -78,10 +79,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -128,6 +131,7 @@ fun CameraCaptureScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -161,7 +165,25 @@ fun CameraCaptureScreen(
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
 
     val batchQueue = remember { mutableStateListOf<Bitmap>() }
+    val batchFilmstripScroll = rememberScrollState()
     var idFrontBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var shutterFlashNonce by remember { mutableIntStateOf(0) }
+    var showShutterFlash by remember { mutableStateOf(false) }
+
+    LaunchedEffect(shutterFlashNonce) {
+        if (shutterFlashNonce > 0) {
+            showShutterFlash = true
+            delay(115L)
+            showShutterFlash = false
+        }
+    }
+
+    LaunchedEffect(batchQueue.size) {
+        if (batchQueue.isNotEmpty()) {
+            delay(40L)
+            batchFilmstripScroll.animateScrollTo(batchFilmstripScroll.maxValue)
+        }
+    }
 
     // Live neural edge detection & auto-capture state
     var liveAnalysis by remember { mutableStateOf<LiveFrameAnalysis?>(null) }
@@ -215,6 +237,9 @@ fun CameraCaptureScreen(
                     } else {
                         decodedBitmap
                     }
+
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    shutterFlashNonce++
 
                     when (captureMode) {
                         CaptureMode.SINGLE -> onCapturedBitmap(finalBmp)
@@ -606,8 +631,8 @@ fun CameraCaptureScreen(
                         isCapturing -> "Capturing crisp scan…"
                         hasDoc && (activeLive?.sharpness ?: 0f) < 0.24f -> "Focusing… hold steady"
                         hasDoc && autoCaptureEnabled && stabilityCount >= 2 -> "Hold still · Locking…"
-                        captureMode == CaptureMode.BATCH -> "Batch: ${batchQueue.size} queued"
-                        captureMode == CaptureMode.ID_CARD -> if (idFrontBitmap == null) "ID 1/2: Front Side" else "ID 2/2: Back Side"
+                        captureMode == CaptureMode.BATCH -> if (batchQueue.isEmpty()) "Non-Stop Batch Ready" else "Batch: ${batchQueue.size} pages"
+                        captureMode == CaptureMode.ID_CARD -> if (idFrontBitmap == null) "ID 1/2: Front (85.6×54mm)" else "ID 2/2: Back (85.6×54mm)"
                         captureMode == CaptureMode.BOOK_SPLIT -> "Align book spine on line"
                         hasDoc -> "Document Ready"
                         else -> "Align sheet in frame"
@@ -637,6 +662,60 @@ fun CameraCaptureScreen(
                             }
                         )
                     }
+                }
+
+                // Captured ID Card Front mini-preview while waiting for Back capture
+                val capturedFront = idFrontBitmap
+                if (captureMode == CaptureMode.ID_CARD && capturedFront != null) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(12.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xCC070A10))
+                            .border(1.dp, LumenEmerald.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Image(
+                            bitmap = capturedFront.asImageBitmap(),
+                            contentDescription = "ID Front captured",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(width = 48.dp, height = 30.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+                        Column {
+                            Text(
+                                text = "Front Saved ✓",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = LumenEmerald
+                            )
+                            Text(
+                                text = "Now scan Back side",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.85f)
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                idFrontBitmap = null
+                            },
+                            modifier = Modifier.size(22.dp)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Retake Front", tint = Color.White, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                }
+
+                // Crisp shutter flash pulse when a scan snaps (instant feedback for Non-Stop Batch mode)
+                if (showShutterFlash) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.White.copy(alpha = 0.42f))
+                    )
                 }
 
                 // Animated Tap-to-Focus Ring
@@ -682,7 +761,7 @@ fun CameraCaptureScreen(
             }
         }
 
-        // Batch Queue Filmstrip when Batch Mode has captured pages
+        // Non-Stop Batch Queue Filmstrip with auto-scroll, 1-tap Undo Last Shot & instant Process button
         if (captureMode == CaptureMode.BATCH && batchQueue.isNotEmpty()) {
             GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -695,7 +774,7 @@ fun CameraCaptureScreen(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
+                            .horizontalScroll(batchFilmstripScroll),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         batchQueue.forEachIndexed { index, bmp ->
@@ -703,7 +782,11 @@ fun CameraCaptureScreen(
                                 modifier = Modifier
                                     .size(width = 46.dp, height = 60.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .border(1.dp, LumenSky.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                    .border(
+                                        width = if (index == batchQueue.lastIndex) 1.5.dp else 1.dp,
+                                        color = if (index == batchQueue.lastIndex) LumenEmerald else LumenSky.copy(alpha = 0.6f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
                             ) {
                                 Image(
                                     bitmap = bmp.asImageBitmap(),
@@ -735,6 +818,26 @@ fun CameraCaptureScreen(
                         }
                     }
 
+                    IconButton(
+                        onClick = {
+                            if (batchQueue.isNotEmpty()) {
+                                val last = batchQueue.removeAt(batchQueue.lastIndex)
+                                last.recycle()
+                            }
+                        },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                    ) {
+                        Icon(
+                            Icons.Default.Undo,
+                            contentDescription = "Undo last page",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
                     Button(
                         onClick = {
                             val pagesToProcess = batchQueue.toList()
@@ -744,7 +847,7 @@ fun CameraCaptureScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep)
                     ) {
                         Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text(" Process (${batchQueue.size})", color = Color.White, maxLines = 1)
+                        Text(" Done (${batchQueue.size})", color = Color.White, maxLines = 1)
                     }
                 }
             }
@@ -828,28 +931,45 @@ fun CameraCaptureScreen(
                         Text(" Photo / PDF", maxLines = 1)
                     }
 
-                    IconButton(
-                        onClick = { performHighResCapture() },
-                        enabled = !isCapturing,
-                        modifier = Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .border(
-                                3.dp,
-                                when (captureMode) {
-                                    CaptureMode.ID_CARD -> LumenEmerald
-                                    CaptureMode.BATCH -> LumenSky
-                                    else -> Color.White
-                                },
-                                CircleShape
+                    Box(contentAlignment = Alignment.Center) {
+                        IconButton(
+                            onClick = { performHighResCapture() },
+                            enabled = !isCapturing,
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .border(
+                                    3.dp,
+                                    when (captureMode) {
+                                        CaptureMode.ID_CARD -> LumenEmerald
+                                        CaptureMode.BATCH -> LumenSky
+                                        else -> Color.White
+                                    },
+                                    CircleShape
+                                )
+                        ) {
+                            Icon(
+                                Icons.Default.CameraAlt,
+                                contentDescription = "Capture Document",
+                                tint = LumenSky,
+                                modifier = Modifier.size(30.dp)
                             )
-                    ) {
-                        Icon(
-                            Icons.Default.CameraAlt,
-                            contentDescription = "Capture Document",
-                            tint = LumenSky,
-                            modifier = Modifier.size(30.dp)
-                        )
+                        }
+                        if (captureMode == CaptureMode.BATCH && batchQueue.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .clip(CircleShape)
+                                    .background(LumenEmerald)
+                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = "${batchQueue.size}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White
+                                )
+                            }
+                        }
                     }
 
                     IconButton(onClick = {

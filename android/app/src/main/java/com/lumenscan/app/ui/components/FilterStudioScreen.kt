@@ -40,8 +40,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
@@ -85,8 +86,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -118,9 +121,16 @@ fun FilterStudioScreen(
     pages: List<ScanPage>,
     activeIndex: Int,
     documentTitle: String,
+    isImportant: Boolean = false,
+    expiresAt: Long? = null,
     darkTheme: Boolean,
     processingFilter: Boolean,
+    canUndo: Boolean = false,
+    canRedo: Boolean = false,
+    onUndo: () -> Unit = {},
+    onRedo: () -> Unit = {},
     onTitleChange: (String) -> Unit,
+    onRetentionChange: (Boolean, Long?) -> Unit = { _, _ -> },
     onSelectPage: (Int) -> Unit,
     onMovePage: (Int, Int) -> Unit,
     onEditCrop: (Int) -> Unit,
@@ -138,6 +148,7 @@ fun FilterStudioScreen(
     onFinishToExportHub: () -> Unit
 ) {
     val activePage = pages.getOrNull(activeIndex) ?: return
+    val haptic = LocalHapticFeedback.current
     var activeOverlay by remember { mutableStateOf(StudioOverlayPanel.FILTERS) }
 
     // Interactive preview zoom/pan + Before/After original peek state
@@ -314,8 +325,40 @@ fun FilterStudioScreen(
                     }
 
                     IconButton(
+                        enabled = canUndo && !processingFilter,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onUndo()
+                        },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Undo,
+                            contentDescription = "Undo transformation",
+                            tint = if (canUndo && !processingFilter) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    IconButton(
+                        enabled = canRedo && !processingFilter,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onRedo()
+                        },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Redo,
+                            contentDescription = "Redo transformation",
+                            tint = if (canRedo && !processingFilter) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    IconButton(
                         onClick = { onEditCrop(activeIndex) },
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(30.dp)
                     ) {
                         Icon(Icons.Default.Crop, contentDescription = "Re-edit crop", tint = LumenSky, modifier = Modifier.size(19.dp))
                     }
@@ -607,6 +650,15 @@ fun FilterStudioScreen(
                 }
             }
         }
+
+        // Compact Retention Strip right before Done: Permanent | Short-Term (with expiry) | Important
+        DocumentRetentionStrip(
+            isImportant = isImportant,
+            expiresAt = expiresAt,
+            darkTheme = darkTheme,
+            onRetentionChange = onRetentionChange,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
 
         // Fixed Slim Bottom Dock Bar (normal crisp icons + text, never shifts preview)
         Surface(

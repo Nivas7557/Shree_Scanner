@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_scan"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_scan"
+        android:shortcutShortLabel="@string/shortcut_quick_scan_short"
+        android:shortcutLongLabel="@string/shortcut_quick_scan_long">
+        <intent
+            android:action="com.lumenscan.app.ACTION_QUICK_SCAN"
+            android:targetPackage="com.lumenscan.app"
+            android:targetClass="com.lumenscan.app.MainActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="open_important"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_important"
+        android:shortcutShortLabel="@string/shortcut_important_short"
+        android:shortcutLongLabel="@string/shortcut_important_long">
+        <intent
+            android:action="com.lumenscan.app.ACTION_OPEN_IMPORTANT"
+            android:targetPackage="com.lumenscan.app"
+            android:targetClass="com.lumenscan.app.MainActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="quick_import"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_import"
+        android:shortcutShortLabel="@string/shortcut_import_short"
+        android:shortcutLongLabel="@string/shortcut_import_long">
+        <intent
+            android:action="com.lumenscan.app.ACTION_QUICK_IMPORT"
+            android:targetPackage="com.lumenscan.app"
+            android:targetClass="com.lumenscan.app.MainActivity" />
+    </shortcut>
+</shortcuts>

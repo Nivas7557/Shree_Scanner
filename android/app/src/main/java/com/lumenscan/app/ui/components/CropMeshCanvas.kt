@@ -56,7 +56,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -120,8 +119,13 @@ fun CropMeshCanvas(
     magnetEnabled: Boolean,
     applying: Boolean,
     scanningEdges: Boolean = false,
+    canUndo: Boolean = false,
+    canRedo: Boolean = false,
     onMagnetToggle: (Boolean) -> Unit,
     onMeshChange: (EdgeMesh) -> Unit,
+    onRecordCheckpoint: (String) -> Unit = {},
+    onUndo: () -> Unit = {},
+    onRedo: () -> Unit = {},
     onAutoDetect: () -> Unit,
     onRotate: () -> Unit,
     onApply: () -> Unit
@@ -143,12 +147,10 @@ fun CropMeshCanvas(
     // Tracks which corners (0..3) are verified aligned on a true paper edge so they stay glowing green
     var alignedCorners by remember(sourceBitmap) { mutableStateOf<Set<Int>>(emptySet()) }
 
-    val undoStack = remember { mutableStateListOf<EdgeMesh>() }
-    val redoStack = remember { mutableStateListOf<EdgeMesh>() }
-
     // Keep latest state references inside pointerInput without interrupting active drag gestures
     val currentMesh by rememberUpdatedState(mesh)
     val currentOnMeshChange by rememberUpdatedState(onMeshChange)
+    val currentOnRecordCheckpoint by rememberUpdatedState(onRecordCheckpoint)
     val currentAddMode by rememberUpdatedState(addPointMode)
     val currentMagnetEnabled by rememberUpdatedState(magnetEnabled)
 
@@ -191,12 +193,6 @@ fun CropMeshCanvas(
         animVal
     } else {
         0f
-    }
-
-    fun pushUndoSnapshot(snapshot: EdgeMesh) {
-        undoStack.add(snapshot)
-        if (undoStack.size > 30) undoStack.removeAt(0)
-        redoStack.clear()
     }
 
     val imageRect = remember(canvasSize, sourceBitmap.width, sourceBitmap.height) {
@@ -287,7 +283,7 @@ fun CropMeshCanvas(
     // Inserts a new curve control point on the nearest edge side sorted along that edge
     fun insertPointOnNearestEdge(norm: Offset) {
         val m = currentMesh
-        pushUndoSnapshot(m)
+        currentOnRecordCheckpoint("Add Crop Point")
         val sides = EdgeSide.entries
         var bestSide = EdgeSide.TOP
         var bestDist = Float.MAX_VALUE
@@ -393,7 +389,7 @@ fun CropMeshCanvas(
                                     selectedNode = null
                                 }
                                 if (bestHandle != null) {
-                                    pushUndoSnapshot(m)
+                                    currentOnRecordCheckpoint("Adjust Crop")
                                     val norm = toNorm(start)
                                     loupeNorm = norm
                                     pointerScreenPos = start
@@ -767,10 +763,10 @@ fun CropMeshCanvas(
 
                     OutlinedButton(
                         onClick = {
-                            pushUndoSnapshot(currentMesh)
                             selectedNode = null
                             alignedCorners = emptySet()
                             if (!isFullFrame) {
+                                currentOnRecordCheckpoint("Full Frame Crop")
                                 isFullFrame = true
                                 currentOnMeshChange(EdgeMesh.fullFrame())
                             } else {
@@ -791,7 +787,6 @@ fun CropMeshCanvas(
                     OutlinedButton(
                         enabled = !isBusyScanning,
                         onClick = {
-                            pushUndoSnapshot(currentMesh)
                             selectedNode = null
                             alignedCorners = emptySet()
                             isFullFrame = false
@@ -808,12 +803,12 @@ fun CropMeshCanvas(
                         selected = isPure4Flat,
                         enabled = !isBusyScanning,
                         onClick = {
-                            pushUndoSnapshot(currentMesh)
                             selectedNode = null
                             if (isPure4Flat) {
                                 // Restore AI adaptive 8..20 contour detection
                                 onAutoDetect()
                             } else {
+                                currentOnRecordCheckpoint("Flatten Mesh")
                                 currentOnMeshChange(
                                     currentMesh.copy(
                                         topPoints = emptyList(),
@@ -838,7 +833,7 @@ fun CropMeshCanvas(
                         OutlinedButton(
                             onClick = {
                                 val (side, id) = selectedNode!!
-                                pushUndoSnapshot(currentMesh)
+                                currentOnRecordCheckpoint("Delete Crop Point")
                                 currentOnMeshChange(
                                     currentMesh.updateSide(
                                         side,
@@ -874,28 +869,24 @@ fun CropMeshCanvas(
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         IconButton(
-                            enabled = undoStack.isNotEmpty() && !steppingPoint,
+                            enabled = canUndo && !isBusyScanning && !steppingPoint,
                             onClick = {
-                                if (undoStack.isNotEmpty()) {
-                                    redoStack.add(currentMesh)
-                                    val prev = undoStack.removeAt(undoStack.lastIndex)
-                                    selectedNode = null
-                                    currentOnMeshChange(prev)
-                                }
+                                selectedNode = null
+                                alignedCorners = emptySet()
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onUndo()
                             },
                             modifier = Modifier.size(32.dp)
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", modifier = Modifier.size(18.dp))
                         }
                         IconButton(
-                            enabled = redoStack.isNotEmpty() && !steppingPoint,
+                            enabled = canRedo && !isBusyScanning && !steppingPoint,
                             onClick = {
-                                if (redoStack.isNotEmpty()) {
-                                    undoStack.add(currentMesh)
-                                    val next = redoStack.removeAt(redoStack.lastIndex)
-                                    selectedNode = null
-                                    currentOnMeshChange(next)
-                                }
+                                selectedNode = null
+                                alignedCorners = emptySet()
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onRedo()
                             },
                             modifier = Modifier.size(32.dp)
                         ) {
@@ -953,7 +944,7 @@ fun CropMeshCanvas(
                                 onClick = {
                                     val updated = NativeScannerEngine.removeLeastImportantEdgePoint(currentMesh)
                                     if (updated != currentMesh) {
-                                        pushUndoSnapshot(currentMesh)
+                                        currentOnRecordCheckpoint("Remove AI Point")
                                         selectedNode = null
                                         isFullFrame = false
                                         currentOnMeshChange(updated)
@@ -1000,7 +991,7 @@ fun CropMeshCanvas(
                                         }
                                         steppingPoint = false
                                         if (result != null) {
-                                            pushUndoSnapshot(snapshot)
+                                            currentOnRecordCheckpoint("Add AI Point")
                                             isFullFrame = false
                                             currentOnMeshChange(result.first)
                                             selectedNode = result.second

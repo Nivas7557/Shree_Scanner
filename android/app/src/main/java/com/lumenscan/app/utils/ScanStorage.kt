@@ -3,16 +3,35 @@ package com.lumenscan.app.utils
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import com.lumenscan.app.model.AppSettings
 import com.lumenscan.app.model.DocumentFolders
 import com.lumenscan.app.model.EdgeMesh
 import com.lumenscan.app.model.FilterMode
 import com.lumenscan.app.model.NormPoint
+import com.lumenscan.app.model.PageMarginOption
+import com.lumenscan.app.model.PageOrientationOption
+import com.lumenscan.app.model.PageSizeOption
+import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.model.SavedDocument
 import com.lumenscan.app.model.ScanPage
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+data class BackupResult(
+    val documentCount: Int,
+    val imageCount: Int,
+    val restoredSettings: AppSettings? = null
+)
 
 // Local JSON + file storage for scanned documents, auto-saved drafts, and reusable E-Signature
 object ScanStorage {
@@ -73,16 +92,132 @@ object ScanStorage {
         return updated
     }
 
-    fun deleteDocument(context: Context, docId: String): List<SavedDocument> {
-        val current = loadLibrary(context)
-        val removed = current.firstOrNull { it.id == docId }
-        removed?.pages?.forEach { page ->
-            File(page.sourcePath).delete()
-            File(page.processedPath).delete()
+    fun saveAllDocuments(context: Context, docs: List<SavedDocument>): List<SavedDocument> {
+        val sorted = docs.sortedByDescending { it.updatedAt }
+        writeLibrary(context, sorted)
+        return sorted
+    }
+
+    // Moves selected scans to Expiry Bin (Trash) without deleting image files so Restore is instant
+    fun moveDocumentsToTrash(context: Context, docIds: Collection<String>): List<SavedDocument> {
+        val idSet = docIds.toSet()
+        if (idSet.isEmpty()) return loadLibrary(context)
+        val now = System.currentTimeMillis()
+        val updated = loadLibrary(context).map { doc ->
+            if (doc.id in idSet && doc.deletedAt == null) doc.copy(deletedAt = now) else doc
         }
-        val remaining = current.filterNot { it.id == docId }
+        writeLibrary(context, updated)
+        return updated
+    }
+
+    // Restores trashed scans back to Library; if a restored Short-Term doc already expired, gives 7 fresh days
+    fun restoreDocumentsFromTrash(context: Context, docIds: Collection<String>): List<SavedDocument> {
+        val idSet = docIds.toSet()
+        if (idSet.isEmpty()) return loadLibrary(context)
+        val now = System.currentTimeMillis()
+        val updated = loadLibrary(context).map { doc ->
+            if (doc.id in idSet && doc.deletedAt != null) {
+                val safeExpiry = if (doc.expiresAt != null && doc.expiresAt <= now) {
+                    now + 7L * 86_400_000L
+                } else {
+                    doc.expiresAt
+                }
+                doc.copy(deletedAt = null, expiresAt = safeExpiry)
+            } else {
+                doc
+            }
+        }
+        writeLibrary(context, updated)
+        return updated
+    }
+
+    // Permanently deletes documents and their image files from disk
+    fun permanentlyDeleteDocuments(context: Context, docIds: Collection<String>): List<SavedDocument> {
+        val idSet = docIds.toSet()
+        if (idSet.isEmpty()) return loadLibrary(context)
+        val current = loadLibrary(context)
+        current.filter { it.id in idSet }.forEach { removed ->
+            removed.pages.forEach { page ->
+                File(page.sourcePath).delete()
+                File(page.processedPath).delete()
+            }
+        }
+        val remaining = current.filterNot { it.id in idSet }
         writeLibrary(context, remaining)
         return remaining
+    }
+
+    fun deleteDocument(context: Context, docId: String): List<SavedDocument> =
+        permanentlyDeleteDocuments(context, listOf(docId))
+
+    // Runs automatic lifecycle rules:
+    // 1. Expired Short-Term docs (non-important) move safely to Expiry Bin (Trash)
+    // 2. Trashed docs exceeding binValidityDays (> 0) are permanently purged from disk
+    fun runRetentionMaintenance(
+        context: Context,
+        binValidityDays: Int
+    ): Pair<List<SavedDocument>, Pair<Int, Int>> {
+        val now = System.currentTimeMillis()
+        val current = loadLibrary(context)
+        var movedToBin = 0
+        val toPurge = mutableListOf<SavedDocument>()
+        val kept = mutableListOf<SavedDocument>()
+        val binLimitMs = if (binValidityDays > 0) binValidityDays.toLong() * 86_400_000L else Long.MAX_VALUE
+
+        for (doc in current) {
+            when {
+                doc.deletedAt != null -> {
+                    if (binValidityDays > 0 && (now - doc.deletedAt) >= binLimitMs) {
+                        toPurge.add(doc)
+                    } else {
+                        kept.add(doc)
+                    }
+                }
+                !doc.isImportant && doc.expiresAt != null && doc.expiresAt <= now -> {
+                    movedToBin++
+                    kept.add(doc.copy(deletedAt = now))
+                }
+                else -> kept.add(doc)
+            }
+        }
+
+        if (movedToBin > 0 || toPurge.isNotEmpty()) {
+            toPurge.forEach { removed ->
+                removed.pages.forEach { page ->
+                    File(page.sourcePath).delete()
+                    File(page.processedPath).delete()
+                }
+            }
+            writeLibrary(context, kept)
+        }
+        return kept to (movedToBin to toPurge.size)
+    }
+
+    // Re-compresses processed page JPEGs in place for 1-tap Storage Saver without losing readability
+    fun recompressDocumentStorage(doc: SavedDocument, jpegQuality: Int = 66): Long {
+        var bytesSaved = 0L
+        for (page in doc.pages) {
+            val file = File(page.processedPath)
+            if (!file.exists()) continue
+            val before = file.length()
+            if (before < 180_000L) continue
+            val bmp = decodeSampledBitmap(file.absolutePath, 1650) ?: continue
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            val ok = runCatching {
+                FileOutputStream(tmp).use { fos ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(52, 85), fos)
+                }
+                true
+            }.getOrDefault(false)
+            bmp.recycle()
+            if (ok && tmp.exists() && tmp.length() in 10_000L until before) {
+                bytesSaved += (before - tmp.length())
+                tmp.renameTo(file)
+            } else {
+                tmp.delete()
+            }
+        }
+        return bytesSaved
     }
 
     // Persists the current in-progress working scan so unsaved pages survive background process death
@@ -139,6 +274,231 @@ object ScanStorage {
         return freed
     }
 
+    // 1-Tap Offline Full Backup (.zip): bundles library.json (including ⭐ Important, ⏳ Short-Term, Expiry Bin & OCR index),
+    // settings_backup.json (custom groups, bin validity, defaults), saved_signature.png, and all scan images!
+    fun exportBackupZip(
+        context: Context,
+        outputStream: OutputStream,
+        settings: AppSettings
+    ): BackupResult {
+        val docs = loadLibrary(context)
+        val writtenImages = HashSet<String>()
+        var imageCount = 0
+
+        ZipOutputStream(BufferedOutputStream(outputStream)).use { zos ->
+            // 1. Write library.json
+            val libArr = JSONArray()
+            docs.forEach { libArr.put(serializeDocument(it)) }
+            zos.putNextEntry(ZipEntry("library.json"))
+            zos.write(libArr.toString().toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            // 2. Write settings_backup.json
+            val settingsJson = JSONObject().apply {
+                put("darkTheme", settings.darkTheme)
+                put("defaultFilter", settings.defaultFilter.name)
+                put("defaultQuality", settings.defaultQuality.name)
+                put("flatbedDewarp", settings.flatbedDewarp)
+                put("autoDetectEdges", settings.autoDetectEdges)
+                put("magnetSnapEnabled", settings.magnetSnapEnabled)
+                put("defaultDocPrefix", settings.defaultDocPrefix)
+                put("defaultWatermark", settings.defaultWatermark)
+                put("binValidityDays", settings.binValidityDays)
+                put("libraryGridView", settings.libraryGridView)
+                put("pageSize", settings.pageSetup.pageSize.name)
+                put("orientation", settings.pageSetup.orientation.name)
+                put("margin", settings.pageSetup.margin.name)
+                put("customFolders", JSONArray().apply {
+                    settings.customFolders.forEach { put(it) }
+                })
+            }
+            zos.putNextEntry(ZipEntry("settings_backup.json"))
+            zos.write(settingsJson.toString().toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            // 3. Write saved E-Signature PNG if present
+            val sigFile = signatureFile(context)
+            if (sigFile.exists()) {
+                zos.putNextEntry(ZipEntry("saved_signature.png"))
+                FileInputStream(sigFile).use { it.copyTo(zos) }
+                zos.closeEntry()
+            }
+
+            // 4. Write all referenced scan images (source & processed) cleanly under images/<name>
+            val candidateFiles = LinkedHashSet<File>()
+            docs.forEach { doc ->
+                doc.pages.forEach { p ->
+                    val s = File(p.sourcePath)
+                    val o = File(p.processedPath)
+                    if (s.exists() && s.isFile) candidateFiles.add(s)
+                    if (o.exists() && o.isFile) candidateFiles.add(o)
+                }
+            }
+            for (imgFile in candidateFiles) {
+                val entryName = imgFile.name
+                if (writtenImages.add(entryName)) {
+                    zos.putNextEntry(ZipEntry("images/$entryName"))
+                    FileInputStream(imgFile).use { it.copyTo(zos) }
+                    zos.closeEntry()
+                    imageCount++
+                }
+            }
+        }
+        return BackupResult(documentCount = docs.size, imageCount = imageCount)
+    }
+
+    // 1-Tap Offline Full Restore (.zip): validates every zip entry against Zip-Slip path traversal,
+    // remaps file paths to this device's internal storage, and merges documents & custom groups safely!
+    fun restoreBackupZip(
+        context: Context,
+        inputStream: InputStream,
+        currentSettings: AppSettings
+    ): BackupResult {
+        val stageDir = File(context.cacheDir, "restore_stage_${System.currentTimeMillis()}").apply { mkdirs() }
+        val stageCanonical = stageDir.canonicalPath + File.separator
+        val imagesTargetDir = File(scansRoot(context), "images").apply { mkdirs() }
+        val buffer = ByteArray(16 * 1024)
+
+        try {
+            var entryCount = 0
+            ZipInputStream(BufferedInputStream(inputStream)).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    entryCount++
+                    if (entryCount > 20_000) break
+                    val rawName = entry.name.replace('\\', '/')
+                    if (entry.isDirectory || rawName.isBlank()) {
+                        zis.closeEntry()
+                        continue
+                    }
+                    val target = File(stageDir, rawName)
+                    // Zip-Slip path traversal guard
+                    if (!target.canonicalPath.startsWith(stageCanonical)) {
+                        zis.closeEntry()
+                        continue
+                    }
+                    target.parentFile?.mkdirs()
+                    FileOutputStream(target).use { fos ->
+                        while (true) {
+                            val read = zis.read(buffer)
+                            if (read <= 0) break
+                            fos.write(buffer, 0, read)
+                        }
+                    }
+                    zis.closeEntry()
+                }
+            }
+
+            val stagedLib = File(stageDir, "library.json")
+            if (!stagedLib.exists()) {
+                throw IllegalArgumentException("Invalid backup archive: library.json not found")
+            }
+
+            // Copy extracted images into local scans/images directory
+            var copiedImages = 0
+            val stagedImagesDir = File(stageDir, "images")
+            if (stagedImagesDir.exists() && stagedImagesDir.isDirectory) {
+                stagedImagesDir.listFiles()?.forEach { img ->
+                    if (img.isFile) {
+                        val dest = File(imagesTargetDir, img.name)
+                        img.copyTo(dest, overwrite = true)
+                        copiedImages++
+                    }
+                }
+            }
+
+            // Restore E-Signature PNG if included
+            val stagedSig = File(stageDir, "saved_signature.png")
+            if (stagedSig.exists() && stagedSig.isFile) {
+                stagedSig.copyTo(signatureFile(context), overwrite = true)
+            }
+
+            // Parse restored library and remap sourcePath / processedPath to this device's filesDir
+            val libArr = JSONArray(stagedLib.readText())
+            val restoredDocs = (0 until libArr.length()).mapNotNull { idx ->
+                runCatching {
+                    val parsed = parseDocument(libArr.getJSONObject(idx))
+                    val remappedPages = parsed.pages.map { p ->
+                        val srcName = File(p.sourcePath).name
+                        val procName = File(p.processedPath).name
+                        p.copy(
+                            sourcePath = File(imagesTargetDir, srcName).absolutePath,
+                            processedPath = File(imagesTargetDir, procName).absolutePath
+                        )
+                    }.filter { File(it.processedPath).exists() || File(it.sourcePath).exists() }
+                    if (remappedPages.isEmpty()) null else parsed.copy(pages = remappedPages)
+                }.getOrNull()
+            }
+
+            // Merge with any existing local scans (restored docs update matching IDs; non-conflicting local docs are preserved)
+            val existingById = loadLibrary(context).associateBy { it.id }.toMutableMap()
+            restoredDocs.forEach { existingById[it.id] = it }
+            val mergedLibrary = existingById.values.sortedByDescending { it.updatedAt }
+            writeLibrary(context, mergedLibrary)
+
+            // Parse & merge settings_backup.json if present
+            val stagedSettings = File(stageDir, "settings_backup.json")
+            val mergedSettings = if (stagedSettings.exists()) {
+                runCatching {
+                    val o = JSONObject(stagedSettings.readText())
+                    val restoredFolders = mutableListOf<String>()
+                    val fArr = o.optJSONArray("customFolders")
+                    if (fArr != null) {
+                        for (i in 0 until fArr.length()) {
+                            val name = fArr.optString(i).trim()
+                            if (name.isNotEmpty() && !DocumentFolders.isSystemTab(name)) {
+                                restoredFolders.add(name)
+                            }
+                        }
+                    }
+                    val combinedFolders = (currentSettings.customFolders + restoredFolders)
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() && !DocumentFolders.isSystemTab(it) }
+                        .distinctBy { it.lowercase() }
+
+                    currentSettings.copy(
+                        darkTheme = o.optBoolean("darkTheme", currentSettings.darkTheme),
+                        defaultFilter = runCatching {
+                            FilterMode.valueOf(o.optString("defaultFilter", currentSettings.defaultFilter.name))
+                        }.getOrDefault(currentSettings.defaultFilter),
+                        defaultQuality = runCatching {
+                            PdfQuality.valueOf(o.optString("defaultQuality", currentSettings.defaultQuality.name))
+                        }.getOrDefault(currentSettings.defaultQuality),
+                        flatbedDewarp = o.optBoolean("flatbedDewarp", currentSettings.flatbedDewarp),
+                        autoDetectEdges = o.optBoolean("autoDetectEdges", currentSettings.autoDetectEdges),
+                        magnetSnapEnabled = o.optBoolean("magnetSnapEnabled", currentSettings.magnetSnapEnabled),
+                        defaultDocPrefix = o.optString("defaultDocPrefix", currentSettings.defaultDocPrefix),
+                        defaultWatermark = o.optString("defaultWatermark", currentSettings.defaultWatermark),
+                        binValidityDays = o.optInt("binValidityDays", currentSettings.binValidityDays),
+                        libraryGridView = o.optBoolean("libraryGridView", currentSettings.libraryGridView),
+                        pageSetup = currentSettings.pageSetup.copy(
+                            pageSize = runCatching {
+                                PageSizeOption.valueOf(o.optString("pageSize", currentSettings.pageSetup.pageSize.name))
+                            }.getOrDefault(currentSettings.pageSetup.pageSize),
+                            orientation = runCatching {
+                                PageOrientationOption.valueOf(o.optString("orientation", currentSettings.pageSetup.orientation.name))
+                            }.getOrDefault(currentSettings.pageSetup.orientation),
+                            margin = runCatching {
+                                PageMarginOption.valueOf(o.optString("margin", currentSettings.pageSetup.margin.name))
+                            }.getOrDefault(currentSettings.pageSetup.margin)
+                        ),
+                        customFolders = combinedFolders
+                    )
+                }.getOrDefault(currentSettings)
+            } else {
+                currentSettings
+            }
+
+            return BackupResult(
+                documentCount = restoredDocs.size,
+                imageCount = copiedImages,
+                restoredSettings = mergedSettings
+            )
+        } finally {
+            stageDir.deleteRecursively()
+        }
+    }
+
     private fun writeLibrary(context: Context, docs: List<SavedDocument>) {
         val arr = JSONArray()
         docs.forEach { arr.put(serializeDocument(it)) }
@@ -171,6 +531,10 @@ object ScanStorage {
         put("updatedAt", doc.updatedAt)
         put("driveFileId", doc.driveFileId ?: "")
         put("folder", doc.folder)
+        put("isImportant", doc.isImportant)
+        put("expiresAt", doc.expiresAt ?: -1L)
+        put("deletedAt", doc.deletedAt ?: -1L)
+        put("ocrSearchText", doc.ocrSearchText.take(4000))
         put("pages", JSONArray().apply {
             doc.pages.forEach { p ->
                 put(JSONObject().apply {
@@ -222,13 +586,19 @@ object ScanStorage {
                 )
             )
         }
+        val rawExpires = obj.optLong("expiresAt", -1L)
+        val rawDeleted = obj.optLong("deletedAt", -1L)
         return SavedDocument(
             id = obj.getString("id"),
             title = obj.getString("title"),
             pages = pages,
             updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
             driveFileId = obj.optString("driveFileId").ifBlank { null },
-            folder = obj.optString("folder", DocumentFolders.UNASSIGNED).ifBlank { DocumentFolders.UNASSIGNED }
+            folder = obj.optString("folder", DocumentFolders.UNASSIGNED).ifBlank { DocumentFolders.UNASSIGNED },
+            isImportant = obj.optBoolean("isImportant", false),
+            expiresAt = rawExpires.takeIf { it > 0L },
+            deletedAt = rawDeleted.takeIf { it > 0L },
+            ocrSearchText = obj.optString("ocrSearchText", "")
         )
     }
 }

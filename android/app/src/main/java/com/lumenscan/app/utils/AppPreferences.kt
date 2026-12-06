@@ -2,6 +2,7 @@ package com.lumenscan.app.utils
 
 import android.content.Context
 import com.lumenscan.app.model.AppSettings
+import com.lumenscan.app.model.DocumentFolders
 import com.lumenscan.app.model.FilterMode
 import com.lumenscan.app.model.LinkedImportFolder
 import com.lumenscan.app.model.PageMarginOption
@@ -44,7 +45,7 @@ object AppPreferences {
                 val raw = prefs.getString("customFolders", "[]") ?: "[]"
                 val arr = org.json.JSONArray(raw)
                 (0 until arr.length()).mapNotNull { i ->
-                    arr.optString(i).trim().takeIf { it.isNotEmpty() && !it.equals("All", ignoreCase = true) }
+                    arr.optString(i).trim().takeIf { it.isNotEmpty() && !DocumentFolders.isSystemTab(it) }
                 }
             }.getOrDefault(emptyList())
         }
@@ -94,7 +95,9 @@ object AppPreferences {
             customFolders = customFolders,
             linkedFolders = linkedFolders,
             hiddenAutoFolders = hiddenAutoFolders,
-            importedSourceKeys = importedSourceKeys
+            importedSourceKeys = importedSourceKeys,
+            binValidityDays = prefs.getInt("binValidityDays", 30),
+            libraryGridView = prefs.getBoolean("libraryGridView", false)
         )
     }
 
@@ -137,6 +140,8 @@ object AppPreferences {
             .putString("linkedFolders", linkedJson)
             .putString("hiddenAutoFolders", hiddenJson)
             .putString("importedSourceKeys", importedJson)
+            .putInt("binValidityDays", settings.binValidityDays)
+            .putBoolean("libraryGridView", settings.libraryGridView)
             .apply()
     }
 }

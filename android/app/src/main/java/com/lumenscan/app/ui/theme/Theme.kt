@@ -20,6 +20,7 @@ val LumenSkyDeep = Color(0xFF0284C7)
 val LumenCyan = Color(0xFF22D3EE)
 val LumenRose = Color(0xFFF43F5E)
 val LumenEmerald = Color(0xFF10B981)
+val LumenAmber = Color(0xFFF59E0B)
 
 private val DarkColors = darkColorScheme(
     primary = LumenSky,

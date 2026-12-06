@@ -382,7 +382,8 @@ object PdfUtils {
             budgetPerPage = initialBudgetPerPage,
             pageSetup = pageSetup,
             watermarkText = options.watermarkText,
-            searchablePdf = options.searchablePdf
+            searchablePdf = options.searchablePdf,
+            includePageNumbers = options.includePageNumbers
         )
 
         // Exact verification pass: if PDF container wrapper pushed slightly over targetMaxBytes, tighten 12% and rebuild
@@ -397,8 +398,14 @@ object PdfUtils {
                 budgetPerPage = tightenedBudget,
                 pageSetup = pageSetup,
                 watermarkText = options.watermarkText,
-                searchablePdf = options.searchablePdf
+                searchablePdf = options.searchablePdf,
+                includePageNumbers = options.includePageNumbers
             )
+        }
+
+        // Export-time Standard PDF 1.4 RC4-128 password encryption (zero external libraries)
+        if (options.pdfPassword.isNotBlank()) {
+            PdfEncryptor.encryptPdfFile(file, options.pdfPassword)
         }
         return file
     }
@@ -440,7 +447,8 @@ object PdfUtils {
         budgetPerPage: Long,
         pageSetup: PageSetupConfig,
         watermarkText: String,
-        searchablePdf: Boolean
+        searchablePdf: Boolean,
+        includePageNumbers: Boolean = false
     ): File {
         val ocrPerPage = if (searchablePdf) {
             pages.map { page ->
@@ -462,7 +470,8 @@ object PdfUtils {
             budgetPerPage = budgetPerPage,
             pageSetup = pageSetup,
             watermarkText = watermarkText,
-            ocrBoxesPerPage = ocrPerPage
+            ocrBoxesPerPage = ocrPerPage,
+            includePageNumbers = includePageNumbers
         )
     }
 
@@ -474,11 +483,14 @@ object PdfUtils {
         budgetPerPage: Long,
         pageSetup: PageSetupConfig,
         watermarkText: String,
-        ocrBoxesPerPage: List<List<OcrUtils.OcrWordBox>>
+        ocrBoxesPerPage: List<List<OcrUtils.OcrWordBox>>,
+        includePageNumbers: Boolean = false
     ): File {
         val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val safeName = sanitizeFilename(title, "LumenScan-Document")
         val outFile = File(outDir, "$safeName.pdf")
+        val footerDateLabel = java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.getDefault())
+            .format(java.util.Date())
 
         val pdf = PdfDocument()
         try {
@@ -508,17 +520,18 @@ object PdfUtils {
                 }
 
                 val margin = pageSetup.margin.marginPts
+                val footerReserve = if (includePageNumbers) 18f else 0f
                 val availW = max(40f, pageW - margin * 2f)
-                val availH = max(40f, pageH - margin * 2f)
+                val availH = max(40f, pageH - margin * 2f - footerReserve)
 
-                val destRect = if (pageSetup.pageSize == PageSizeOption.AUTO && margin == 0f) {
+                val destRect = if (pageSetup.pageSize == PageSizeOption.AUTO && margin == 0f && !includePageNumbers) {
                     RectF(0f, 0f, pageW.toFloat(), pageH.toFloat())
                 } else {
                     val fitScale = min(availW / decoded.width, availH / decoded.height)
                     val drawW = decoded.width * fitScale
                     val drawH = decoded.height * fitScale
                     val left = (pageW - drawW) * 0.5f
-                    val top = (pageH - drawH) * 0.5f
+                    val top = margin + (availH - drawH) * 0.5f
                     RectF(left, top, left + drawW, top + drawH)
                 }
 
@@ -557,6 +570,15 @@ object PdfUtils {
                 )
                 if (watermarkText.isNotBlank()) {
                     drawDiagonalWatermark(pdfPage.canvas, pageW.toFloat(), pageH.toFloat(), watermarkText)
+                }
+                if (includePageNumbers) {
+                    val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.parseColor("#64748B")
+                        textSize = 9f
+                        textAlign = Paint.Align.CENTER
+                    }
+                    val footerText = "Page ${index + 1} of ${pages.size}  ·  $footerDateLabel"
+                    pdfPage.canvas.drawText(footerText, pageW * 0.5f, pageH - 7f, footerPaint)
                 }
                 pdf.finishPage(pdfPage)
                 decoded.recycle()
@@ -785,34 +807,105 @@ object PdfUtils {
         }
     }
 
-    // Places front and back ID card scans centered on a clean portrait A4 sheet
+    // Real-Size ISO/IEC 7810 ID-1 Print Sheet (Aadhaar / PAN / Driving Licence):
+    // Renders Front & Back at exact physical 85.6 x 54.0 mm proportions on a crisp 250-DPI A4 sheet
+    // (210 x 297 mm -> 2067 x 2923 px) with dashed scissor cut-guides & corner crop marks for 100% scale printing!
     fun mergeIdCardBitmaps(front: Bitmap, back: Bitmap): Bitmap {
-        val pageW = 1240
-        val pageH = 1754
+        val pageW = 2067 // 210 mm @ 250 DPI
+        val pageH = 2923 // 297 mm @ 250 DPI
+        val cardW = (85.60f / 210.0f) * pageW // 842.5 px = exact 85.6 mm
+        val cardH = (53.98f / 297.0f) * pageH // 531.2 px = exact 54.0 mm
+        val cornerR = (3.18f / 210.0f) * pageW // standard ID-1 corner radius
+
         val out = Bitmap.createBitmap(pageW, pageH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         canvas.drawColor(Color.WHITE)
 
-        val borderPaint = Paint().apply {
-            color = Color.parseColor("#CBD5E1")
+        val cutGuidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#94A3B8")
             style = Paint.Style.STROKE
-            strokeWidth = 2f
+            strokeWidth = 2.4f
+            pathEffect = android.graphics.DashPathEffect(floatArrayOf(14f, 10f), 0f)
         }
-        val imgPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+        val cropMarkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#64748B")
+            style = Paint.Style.STROKE
+            strokeWidth = 2.2f
+        }
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#64748B")
+            textSize = 26f
+            textAlign = Paint.Align.CENTER
+            letterSpacing = 0.08f
+        }
+        val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#94A3B8")
+            textSize = 24f
+            textAlign = Paint.Align.CENTER
+        }
+        val imgPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
 
-        fun drawCentered(bmp: Bitmap, centerY: Float) {
-            val scale = min(860f / bmp.width, 560f / bmp.height)
-            val dw = bmp.width * scale
-            val dh = bmp.height * scale
-            val left = (pageW - dw) * 0.5f
-            val top = centerY - dh * 0.5f
-            val rect = RectF(left, top, left + dw, top + dh)
-            canvas.drawBitmap(bmp, null, rect, imgPaint)
-            canvas.drawRect(rect, borderPaint)
+        fun normalizeLandscape(src: Bitmap): Pair<Bitmap, Boolean> {
+            if (src.height <= src.width) return src to false
+            val m = android.graphics.Matrix().apply { postRotate(90f) }
+            return Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true) to true
         }
 
-        drawCentered(front, pageH * 0.31f)
-        drawCentered(back, pageH * 0.69f)
+        fun drawRealSizeCard(rawBmp: Bitmap, centerY: Float, caption: String) {
+            val (bmp, shouldRecycle) = normalizeLandscape(rawBmp)
+            try {
+                val left = (pageW - cardW) * 0.5f
+                val top = centerY - cardH * 0.5f
+                val cardRect = RectF(left, top, left + cardW, top + cardH)
+
+                // Draw card cleanly clipped to ISO ID-1 rounded corners, preserving full readability
+                val clipPath = android.graphics.Path().apply {
+                    addRoundRect(cardRect, cornerR, cornerR, android.graphics.Path.Direction.CW)
+                }
+                canvas.save()
+                canvas.clipPath(clipPath)
+                canvas.drawBitmap(bmp, null, cardRect, imgPaint)
+                canvas.restore()
+
+                // Subtle dashed scissor cut guide right along card outline
+                canvas.drawRoundRect(cardRect, cornerR, cornerR, cutGuidePaint)
+
+                // Crisp L-shaped print-shop corner crop ticks (outside the cut line)
+                val gap = 14f
+                val tick = 28f
+                val l = cardRect.left
+                val t = cardRect.top
+                val r = cardRect.right
+                val b = cardRect.bottom
+                // Top-left
+                canvas.drawLine(l - gap - tick, t, l - gap, t, cropMarkPaint)
+                canvas.drawLine(l, t - gap - tick, l, t - gap, cropMarkPaint)
+                // Top-right
+                canvas.drawLine(r + gap, t, r + gap + tick, t, cropMarkPaint)
+                canvas.drawLine(r, t - gap - tick, r, t - gap, cropMarkPaint)
+                // Bottom-left
+                canvas.drawLine(l - gap - tick, b, l - gap, b, cropMarkPaint)
+                canvas.drawLine(l, b + gap, l, b + gap + tick, cropMarkPaint)
+                // Bottom-right
+                canvas.drawLine(r + gap, b, r + gap + tick, b, cropMarkPaint)
+                canvas.drawLine(r, b + gap, r, b + gap + tick, cropMarkPaint)
+
+                canvas.drawText(caption, pageW * 0.5f, t - 36f, labelPaint)
+            } finally {
+                if (shouldRecycle) bmp.recycle()
+            }
+        }
+
+        // Spacious centered layout: Front in upper third, Back below with generous cutting room
+        drawRealSizeCard(front, pageH * 0.30f, "FRONT  ·  85.6 × 54 mm")
+        drawRealSizeCard(back, pageH * 0.58f, "BACK  ·  85.6 × 54 mm")
+
+        canvas.drawText(
+            "ISO ID-1 Actual Size (85.6 × 54 mm)  ·  Print on A4 at 100% Scale",
+            pageW * 0.5f,
+            pageH - 72f,
+            footerPaint
+        )
         return out
     }
 

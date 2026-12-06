@@ -12,13 +12,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.SettingsSuggest
 import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -54,7 +60,10 @@ import com.lumenscan.app.utils.ScanStorage
 fun SettingsScreen(
     settings: AppSettings,
     onSettingsChange: (AppSettings) -> Unit,
-    onClearCacheFeedback: (String) -> Unit
+    onClearCacheFeedback: (String) -> Unit,
+    backupBusy: Boolean = false,
+    onExportBackupZip: () -> Unit = {},
+    onRestoreBackupZip: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var storageBytes by remember { mutableLongStateOf(ScanStorage.calculateStorageBytes(context)) }
@@ -330,6 +339,100 @@ fun SettingsScreen(
                             text = "Storage & App Info",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                         )
+                    }
+
+                    // Expiry Bin (Trash) Validity Selector
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = LumenSky, modifier = Modifier.size(17.dp))
+                            Text(
+                                text = "Expiry Bin Validity",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        }
+                        Text(
+                            text = if (settings.binValidityDays > 0) {
+                                "Deleted & expired Short-Term scans stay in Bin for ${settings.binValidityDays} days. Files expiring today glow on the Bin icon."
+                            } else {
+                                "Manual mode: trashed scans stay in Bin until you permanently empty them."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val binOptions = listOf(
+                                7 to "7 Days",
+                                15 to "15 Days",
+                                30 to "30 Days",
+                                60 to "60 Days",
+                                90 to "90 Days",
+                                0 to "Manual"
+                            )
+                            binOptions.forEach { (days, label) ->
+                                FilterChip(
+                                    selected = settings.binValidityDays == days,
+                                    onClick = { onSettingsChange(settings.copy(binValidityDays = days)) },
+                                    label = { Text(label, maxLines = 1) }
+                                )
+                            }
+                        }
+                    }
+
+                    // 1-Tap Offline Full Backup & Restore (.zip) for effortless phone transfers
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.Archive, contentDescription = null, tint = LumenSky, modifier = Modifier.size(17.dp))
+                            Text(
+                                text = "Local Full Backup & Restore (.zip)",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        }
+                        Text(
+                            text = "Saves all scans, ⭐ Important, groups, signature & settings into one offline ZIP file for transfer to any phone.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onExportBackupZip,
+                                enabled = !backupBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                if (backupBusy) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                } else {
+                                    Icon(Icons.Default.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                                Text(" Backup ZIP", color = Color.White, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onRestoreBackupZip,
+                                enabled = !backupBusy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.SettingsBackupRestore, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text(" Restore ZIP", maxLines = 1)
+                            }
+                        }
                     }
 
                     Text(

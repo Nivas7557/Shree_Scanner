@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">LumenScan</string>
+    <string name="shortcut_quick_scan_short">Quick Scan</string>
+    <string name="shortcut_quick_scan_long">Open Camera Scanner</string>
+    <string name="shortcut_important_short">Important</string>
+    <string name="shortcut_important_long">Open ⭐ Important Scans</string>
+    <string name="shortcut_import_short">Import Files</string>
+    <string name="shortcut_import_long">Import PDFs &amp; Photos</string>
 </resources>

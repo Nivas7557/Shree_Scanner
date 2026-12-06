@@ -1,6 +1,8 @@
 package com.lumenscan.app
 
 import android.app.Activity
+import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -23,7 +25,9 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -41,9 +45,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -77,13 +84,16 @@ import com.lumenscan.app.model.SavedDocument
 import com.lumenscan.app.model.ScanPage
 import com.lumenscan.app.model.TargetPdfSize
 import com.lumenscan.app.nativebridge.NativeScannerEngine
+import com.lumenscan.app.state.rememberDocumentEditStateManager
 import com.lumenscan.app.ui.components.CameraCaptureScreen
 import com.lumenscan.app.ui.components.CropMeshCanvas
 import com.lumenscan.app.ui.components.DocumentExportHubScreen
 import com.lumenscan.app.ui.components.DriveBrowserScreen
 import com.lumenscan.app.ui.components.DriveConnectPanel
+import com.lumenscan.app.ui.components.ExpiryBinSheet
 import com.lumenscan.app.ui.components.FilterStudioScreen
 import com.lumenscan.app.ui.components.FolderImportHubDialog
+import com.lumenscan.app.ui.components.GlowingExpiryBinAction
 import com.lumenscan.app.ui.components.ImportEntryDialog
 import com.lumenscan.app.ui.components.LibraryScreen
 import com.lumenscan.app.ui.components.OcrTextResultDialog
@@ -92,6 +102,8 @@ import com.lumenscan.app.ui.components.ShareInImportDialog
 import com.lumenscan.app.ui.components.SignatureStampDialog
 import com.lumenscan.app.ui.components.WhiteoutRedactDialog
 import com.lumenscan.app.ui.components.WordViewDialog
+import com.lumenscan.app.ui.components.isBinDocExpiringToday
+import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenScanTheme
 import com.lumenscan.app.ui.theme.LumenSkyDeep
 import com.lumenscan.app.utils.AppPreferences
@@ -103,6 +115,7 @@ import com.lumenscan.app.utils.StructuredWordDocument
 import com.lumenscan.app.utils.WordDocumentConverter
 import com.lumenscan.app.utils.WordPageInput
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -117,6 +130,16 @@ class MainActivity : ComponentActivity() {
     // Holds image/PDF URIs shared into LumenScan from external apps via ACTION_SEND / ACTION_SEND_MULTIPLE
     private val incomingSharedUris = mutableStateOf<List<Uri>>(emptyList())
 
+    // Holds launcher long-press shortcut actions (Quick Scan, ⭐ Important, Import Files)
+    private val pendingShortcutAction = mutableStateOf<String?>(null)
+
+    private fun extractShortcutAction(intent: Intent?): String? = when (intent?.action) {
+        "com.lumenscan.app.ACTION_QUICK_SCAN",
+        "com.lumenscan.app.ACTION_OPEN_IMPORTANT",
+        "com.lumenscan.app.ACTION_QUICK_IMPORT" -> intent.action
+        else -> null
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -124,6 +147,7 @@ class MainActivity : ComponentActivity() {
         if (uris.isNotEmpty()) {
             incomingSharedUris.value = uris
         }
+        extractShortcutAction(intent)?.let { pendingShortcutAction.value = it }
     }
 
     // Extracts shared image or PDF URIs safely across Android API levels
@@ -161,6 +185,7 @@ class MainActivity : ComponentActivity() {
         if (initialShared.isNotEmpty()) {
             incomingSharedUris.value = initialShared
         }
+        extractShortcutAction(intent)?.let { pendingShortcutAction.value = it }
 
         setContent {
             var appSettings by remember { mutableStateOf(AppPreferences.load(this)) }
@@ -178,9 +203,26 @@ class MainActivity : ComponentActivity() {
                 mutableStateOf(appSettings.defaultDocPrefix.ifBlank { "Scanned Document" })
             }
             var documentFolder by remember { mutableStateOf(DocumentFolders.UNASSIGNED) }
-            var pages by remember { mutableStateOf<List<ScanPage>>(emptyList()) }
-            var activePageIndex by remember { mutableIntStateOf(0) }
+            var documentImportant by remember { mutableStateOf(false) }
+            var documentExpiresAt by remember { mutableStateOf<Long?>(null) }
+            val editState = rememberDocumentEditStateManager(maxHistory = 40)
+            val pages = editState.pages
+            val activePageIndex = editState.activePageIndex
             var libraryDocs by remember { mutableStateOf(ScanStorage.loadLibrary(this)) }
+
+            // Expiry Bin (Trash) + Built-in Android Screen Lock verification state for ⭐ Important docs
+            var showExpiryBinSheet by remember { mutableStateOf(false) }
+            var pendingCredentialAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+            var fallbackDeletePrompt by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+            var fallbackDeleteInput by remember { mutableStateOf("") }
+            var requestedLibraryTab by remember { mutableStateOf<String?>(null) }
+            var backupBusy by remember { mutableStateOf(false) }
+
+            val activeLibraryDocs = remember(libraryDocs) { libraryDocs.filter { !it.isTrashed } }
+            val trashedLibraryDocs = remember(libraryDocs) { libraryDocs.filter { it.isTrashed } }
+            val hasBinExpiringToday = remember(trashedLibraryDocs, appSettings.binValidityDays) {
+                trashedLibraryDocs.any { isBinDocExpiringToday(it, appSettings.binValidityDays) }
+            }
 
             // Auto-draft recovery prompt state
             var recoverableDraft by remember { mutableStateOf<SavedDocument?>(null) }
@@ -229,6 +271,90 @@ class MainActivity : ComponentActivity() {
                 scope.launch { snackbarHostState.showSnackbar(msg) }
             }
 
+            fun performEditUndo() {
+                editState.undo()?.let { label ->
+                    showToast("Undid $label")
+                }
+            }
+
+            fun performEditRedo() {
+                editState.redo()?.let { label ->
+                    showToast("Redid $label")
+                }
+            }
+
+            // Native Android Screen Lock (Fingerprint / PIN / Pattern) launcher for deleting ⭐ Important files
+            val deviceCredentialLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartActivityForResult()
+            ) { result ->
+                val action = pendingCredentialAction
+                pendingCredentialAction = null
+                if (result.resultCode == Activity.RESULT_OK) {
+                    action?.invoke()
+                } else {
+                    showToast("Verification cancelled — ⭐ Important scan kept safe")
+                }
+            }
+
+            fun requestDeviceCredential(title: String, desc: String, onVerified: () -> Unit) {
+                val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                @Suppress("DEPRECATION")
+                val credIntent = if (km?.isDeviceSecure == true) {
+                    km.createConfirmDeviceCredentialIntent(title, desc)
+                } else null
+                if (credIntent != null) {
+                    pendingCredentialAction = onVerified
+                    deviceCredentialLauncher.launch(credIntent)
+                } else {
+                    // Graceful fallback if phone has no screen lock configured
+                    fallbackDeleteInput = ""
+                    fallbackDeletePrompt = title to onVerified
+                }
+            }
+
+            // Quietly indexes inside-document OCR text in background so Full-Text Search works across saved scans
+            fun indexDocumentOcrInBackground(docId: String, firstPagePath: String?) {
+                if (firstPagePath.isNullOrBlank()) return
+                scope.launch(Dispatchers.IO) {
+                    val bmp = ScanStorage.decodeSampledBitmap(firstPagePath, 1100) ?: return@launch
+                    val extracted = try {
+                        OcrUtils.extractText(bmp).getOrNull().orEmpty()
+                            .replace(Regex("\\s+"), " ")
+                            .trim()
+                            .take(3000)
+                    } finally {
+                        bmp.recycle()
+                    }
+                    if (extracted.isNotBlank()) {
+                        val current = ScanStorage.loadLibrary(this@MainActivity)
+                        val match = current.firstOrNull { it.id == docId }
+                        if (match != null && match.ocrSearchText != extracted) {
+                            val updated = ScanStorage.saveDocument(
+                                this@MainActivity,
+                                match.copy(ocrSearchText = extracted)
+                            )
+                            withContext(Dispatchers.Main) {
+                                libraryDocs = updated
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Automatic retention maintenance: moves expired Short-Term scans to Expiry Bin & purges Bin past validity
+            LaunchedEffect(appSettings.binValidityDays) {
+                val (updated, counts) = withContext(Dispatchers.IO) {
+                    ScanStorage.runRetentionMaintenance(this@MainActivity, appSettings.binValidityDays)
+                }
+                libraryDocs = updated
+                val (movedToBin, purged) = counts
+                if (movedToBin > 0) {
+                    showToast("$movedToBin expired Short-Term scan(s) moved to Expiry Bin")
+                } else if (purged > 0) {
+                    showToast("Cleared $purged expired scan(s) from Expiry Bin")
+                }
+            }
+
             // Check for an unsaved scan draft once on startup
             LaunchedEffect(Unit) {
                 val draft = withContext(Dispatchers.IO) { ScanStorage.loadDraft(this@MainActivity) }
@@ -238,13 +364,18 @@ class MainActivity : ComponentActivity() {
             }
 
             // Auto-save active working pages as a draft so background process death never loses scans
-            LaunchedEffect(pages, documentTitle, documentFolder, activeTab) {
+            LaunchedEffect(pages, documentTitle, documentFolder, documentImportant, documentExpiresAt, activeTab) {
                 if (pages.isNotEmpty() && activeTab == AppTab.SCANNER) {
+                    val existing = libraryDocs.firstOrNull { it.id == activeDocId }
                     val draft = SavedDocument(
                         id = activeDocId,
                         title = documentTitle,
                         pages = pages,
-                        folder = documentFolder
+                        folder = documentFolder,
+                        isImportant = documentImportant,
+                        expiresAt = documentExpiresAt,
+                        driveFileId = existing?.driveFileId,
+                        ocrSearchText = existing?.ocrSearchText.orEmpty()
                     )
                     withContext(Dispatchers.IO) { ScanStorage.saveDraft(this@MainActivity, draft) }
                 }
@@ -602,20 +733,22 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    if (pages.isEmpty()) {
+                    if (editState.pages.isEmpty()) {
                         documentTitle = titleHint?.takeIf { it.isNotBlank() }
                             ?: currentSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
                         // Preserve any pre-selected group (e.g., when scanning/importing from a specific Home group)
                         documentFolder = folderHint ?: documentFolder.ifBlank { DocumentFolders.UNASSIGNED }
                         activeDocId = UUID.randomUUID().toString()
                         openedFromLibrary = false
-                    } else if (folderHint != null) {
-                        documentFolder = folderHint
+                        editState.resetSession(created, 0)
+                    } else {
+                        if (folderHint != null) {
+                            documentFolder = folderHint
+                        }
+                        val nextIdx = editState.pages.size
+                        val label = if (created.size == 1) "Add Page" else "Add ${created.size} Pages"
+                        editState.commitTransformation(label, editState.pages + created, nextIdx)
                     }
-
-                    val nextIdx = pages.size
-                    pages = pages + created
-                    activePageIndex = nextIdx
                     activeTab = AppTab.SCANNER
                     if (goLiveAiCrop) {
                         pendingAiScanPageId = if (currentSettings.autoDetectEdges) created.first().id else null
@@ -814,6 +947,80 @@ class MainActivity : ComponentActivity() {
                     }
                     if (resolved.isNotEmpty()) {
                         pendingShareInItems = resolved
+                    }
+                }
+            }
+
+            // Handle Android App Icon Long-Press Shortcuts (Quick Scan, ⭐ Important, Import Files)
+            val shortcutAction = pendingShortcutAction.value
+            LaunchedEffect(shortcutAction) {
+                val action = shortcutAction ?: return@LaunchedEffect
+                pendingShortcutAction.value = null
+                when (action) {
+                    "com.lumenscan.app.ACTION_QUICK_SCAN" -> {
+                        editState.resetSession(emptyList())
+                        activeDocId = UUID.randomUUID().toString()
+                        documentTitle = appSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
+                        documentFolder = DocumentFolders.UNASSIGNED
+                        documentImportant = false
+                        documentExpiresAt = null
+                        openedFromLibrary = false
+                        activeTab = AppTab.SCANNER
+                        scannerStage = ScannerStage.CAPTURE
+                    }
+                    "com.lumenscan.app.ACTION_OPEN_IMPORTANT" -> {
+                        activeTab = AppTab.LIBRARY
+                        requestedLibraryTab = DocumentFolders.IMPORTANT
+                    }
+                    "com.lumenscan.app.ACTION_QUICK_IMPORT" -> {
+                        activeTab = AppTab.LIBRARY
+                        showImportEntryDialog = true
+                    }
+                }
+            }
+
+            // 1-Tap Local Full Backup (.zip) exporter via Android Storage Access Framework
+            val exportBackupLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.CreateDocument("application/zip")
+            ) { destUri: Uri? ->
+                if (destUri == null) return@rememberLauncherForActivityResult
+                scope.launch {
+                    backupBusy = true
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            contentResolver.openOutputStream(destUri)?.use { out ->
+                                ScanStorage.exportBackupZip(this@MainActivity, out, appSettings)
+                            } ?: throw IllegalStateException("Unable to open backup destination")
+                        }
+                        showToast("Backup saved: ${result.documentCount} scans (${result.imageCount} images)")
+                    } catch (e: Exception) {
+                        showToast("Backup failed: ${e.message ?: "Unknown error"}")
+                    } finally {
+                        backupBusy = false
+                    }
+                }
+            }
+
+            // 1-Tap Local Full Restore (.zip) importer via Android Storage Access Framework
+            val restoreBackupLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { srcUri: Uri? ->
+                if (srcUri == null) return@rememberLauncherForActivityResult
+                scope.launch {
+                    backupBusy = true
+                    try {
+                        val result = withContext(Dispatchers.IO) {
+                            contentResolver.openInputStream(srcUri)?.use { input ->
+                                ScanStorage.restoreBackupZip(this@MainActivity, input, appSettings)
+                            } ?: throw IllegalStateException("Unable to read backup archive")
+                        }
+                        result.restoredSettings?.let { updateSettings(it) }
+                        libraryDocs = withContext(Dispatchers.IO) { ScanStorage.loadLibrary(this@MainActivity) }
+                        showToast("Restored ${result.documentCount} scans (${result.imageCount} images)")
+                    } catch (e: Exception) {
+                        showToast("Restore failed: ${e.message ?: "Invalid ZIP backup"}")
+                    } finally {
+                        backupBusy = false
                     }
                 }
             }
@@ -1140,6 +1347,13 @@ class MainActivity : ComponentActivity() {
                                 )
                             },
                             actions = {
+                                if (activeTab == AppTab.LIBRARY) {
+                                    GlowingExpiryBinAction(
+                                        trashedCount = trashedLibraryDocs.size,
+                                        hasExpiringToday = hasBinExpiringToday,
+                                        onClick = { showExpiryBinSheet = true }
+                                    )
+                                }
                                 IconButton(onClick = {
                                     updateSettings(appSettings.copy(darkTheme = !appSettings.darkTheme))
                                 }) {
@@ -1294,9 +1508,11 @@ class MainActivity : ComponentActivity() {
                                                         if (elapsed < 680L) {
                                                             kotlinx.coroutines.delay(680L - elapsed)
                                                         }
-                                                        pages = pages.map { p ->
-                                                            if (p.id == page.id) p.copy(mesh = detected) else p
-                                                        }
+                                                        editState.updateLivePages(
+                                                            editState.pages.map { p ->
+                                                                if (p.id == page.id) p.copy(mesh = detected) else p
+                                                            }
+                                                        )
                                                     } finally {
                                                         scanningCropEdges = false
                                                     }
@@ -1310,13 +1526,23 @@ class MainActivity : ComponentActivity() {
                                                 magnetEnabled = appSettings.magnetSnapEnabled,
                                                 applying = processing,
                                                 scanningEdges = scanningCropEdges,
+                                                canUndo = editState.canUndo,
+                                                canRedo = editState.canRedo,
+                                                onRecordCheckpoint = { actionLabel ->
+                                                    editState.recordCheckpoint(actionLabel)
+                                                },
+                                                onUndo = { performEditUndo() },
+                                                onRedo = { performEditRedo() },
                                                 onMagnetToggle = { enabled ->
                                                     updateSettings(appSettings.copy(magnetSnapEnabled = enabled))
                                                 },
                                                 onMeshChange = { newMesh ->
-                                                    pages = pages.mapIndexed { idx, p ->
-                                                        if (idx == activePageIndex) p.copy(mesh = newMesh) else p
-                                                    }
+                                                    val curIdx = editState.activePageIndex
+                                                    editState.updateLivePages(
+                                                        editState.pages.mapIndexed { idx, p ->
+                                                            if (idx == curIdx) p.copy(mesh = newMesh) else p
+                                                        }
+                                                    )
                                                 },
                                                 onAutoDetect = {
                                                     scope.launch {
@@ -1328,9 +1554,12 @@ class MainActivity : ComponentActivity() {
                                                             if (elapsed < 620L) {
                                                                 kotlinx.coroutines.delay(620L - elapsed)
                                                             }
-                                                            pages = pages.map { p ->
-                                                                if (p.id == page.id) p.copy(mesh = detected) else p
-                                                            }
+                                                            editState.commitTransformation(
+                                                                actionLabel = "AI Auto-Detect",
+                                                                nextPages = editState.pages.map { p ->
+                                                                    if (p.id == page.id) p.copy(mesh = detected) else p
+                                                                }
+                                                            )
                                                         } finally {
                                                             scanningCropEdges = false
                                                         }
@@ -1351,9 +1580,12 @@ class MainActivity : ComponentActivity() {
                                                                         detected
                                                                     } ?: page.mesh
                                                             }
-                                                            pages = pages.map { p ->
-                                                                if (p.id == page.id) p.copy(rotation = nextRot, mesh = nextMesh) else p
-                                                            }
+                                                            editState.commitTransformation(
+                                                                actionLabel = "Rotate 90°",
+                                                                nextPages = editState.pages.map { p ->
+                                                                    if (p.id == page.id) p.copy(rotation = nextRot, mesh = nextMesh) else p
+                                                                }
+                                                            )
                                                         } finally {
                                                             scanningCropEdges = false
                                                         }
@@ -1391,11 +1623,15 @@ class MainActivity : ComponentActivity() {
                                                                 ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
                                                             }
                                                             outBmp.recycle()
-                                                            pages = pages.mapIndexed { idx, p ->
-                                                                if (idx == activePageIndex) {
-                                                                    p.copy(processedPath = outPath, filter = effectiveFilter)
-                                                                } else p
-                                                            }
+                                                            val curIdx = editState.activePageIndex
+                                                            editState.commitTransformation(
+                                                                actionLabel = "Apply Crop",
+                                                                nextPages = editState.pages.mapIndexed { idx, p ->
+                                                                    if (idx == curIdx) {
+                                                                        p.copy(processedPath = outPath, filter = effectiveFilter)
+                                                                    } else p
+                                                                }
+                                                            )
                                                             scannerStage = ScannerStage.ENHANCE
 
                                                             // Non-blocking Offline AI Smart Title suggestion for generic filenames
@@ -1435,25 +1671,39 @@ class MainActivity : ComponentActivity() {
                                         pages = pages,
                                         activeIndex = activePageIndex,
                                         documentTitle = documentTitle,
+                                        isImportant = documentImportant,
+                                        expiresAt = documentExpiresAt,
                                         darkTheme = appSettings.darkTheme,
                                         processingFilter = processing,
+                                        canUndo = editState.canUndo,
+                                        canRedo = editState.canRedo,
+                                        onUndo = { performEditUndo() },
+                                        onRedo = { performEditRedo() },
                                         onTitleChange = { documentTitle = it },
-                                        onSelectPage = { activePageIndex = it },
+                                        onRetentionChange = { imp, exp ->
+                                            documentImportant = imp
+                                            documentExpiresAt = exp
+                                        },
+                                        onSelectPage = { editState.selectPage(it) },
                                         onMovePage = { fromIdx, toIdx ->
-                                            if (fromIdx in pages.indices && toIdx in pages.indices && fromIdx != toIdx) {
-                                                val mutable = pages.toMutableList()
+                                            val curPages = editState.pages
+                                            if (fromIdx in curPages.indices && toIdx in curPages.indices && fromIdx != toIdx) {
+                                                val mutable = curPages.toMutableList()
                                                 val item = mutable.removeAt(fromIdx)
                                                 mutable.add(toIdx, item)
-                                                pages = mutable
-                                                activePageIndex = toIdx
+                                                editState.commitTransformation(
+                                                    actionLabel = "Reorder Pages",
+                                                    nextPages = mutable,
+                                                    nextActiveIndex = toIdx
+                                                )
                                             }
                                         },
                                         onEditCrop = { idx ->
-                                            activePageIndex = idx
+                                            editState.selectPage(idx)
                                             scannerStage = ScannerStage.CROP
                                         },
                                         onRotatePage = { idx ->
-                                            val target = pages.getOrNull(idx) ?: return@FilterStudioScreen
+                                            val target = editState.pages.getOrNull(idx) ?: return@FilterStudioScreen
                                             scope.launch {
                                                 processing = true
                                                 try {
@@ -1480,41 +1730,69 @@ class MainActivity : ComponentActivity() {
                                                     outBmp.recycle()
                                                     if (rotated !== raw) rotated.recycle()
                                                     raw.recycle()
-                                                    pages = pages.mapIndexed { i, p ->
-                                                        if (i == idx) {
-                                                            p.copy(rotation = nextRot, mesh = nextMesh, processedPath = outPath)
-                                                        } else p
-                                                    }
+                                                    editState.commitTransformation(
+                                                        actionLabel = "Rotate 90°",
+                                                        nextPages = editState.pages.mapIndexed { i, p ->
+                                                            if (i == idx) {
+                                                                p.copy(rotation = nextRot, mesh = nextMesh, processedPath = outPath)
+                                                            } else p
+                                                        }
+                                                    )
                                                 } finally {
                                                     processing = false
                                                 }
                                             }
                                         },
                                         onDeletePage = { idx ->
-                                            val next = pages.filterIndexed { i, _ -> i != idx }
-                                            pages = next
+                                            val next = editState.pages.filterIndexed { i, _ -> i != idx }
+                                            val nextIdx = when {
+                                                next.isEmpty() -> 0
+                                                editState.activePageIndex >= next.size -> next.lastIndex
+                                                else -> editState.activePageIndex
+                                            }
+                                            editState.commitTransformation("Delete Page", next, nextIdx)
                                             if (next.isEmpty()) {
                                                 scannerStage = ScannerStage.CAPTURE
-                                                activePageIndex = 0
-                                            } else if (activePageIndex >= next.size) {
-                                                activePageIndex = next.lastIndex
                                             }
                                         },
                                         onAddPage = { scannerStage = ScannerStage.CAPTURE },
                                         onMergeIdCards = {
-                                            if (pages.size == 2) {
+                                            val curPages = editState.pages
+                                            if (curPages.size == 2) {
                                                 scope.launch {
                                                     processing = true
                                                     try {
-                                                        val merged = withContext(Dispatchers.Default) {
-                                                            val b1 = BitmapFactory.decodeFile(pages[0].processedPath)
-                                                            val b2 = BitmapFactory.decodeFile(pages[1].processedPath)
-                                                            val m = PdfUtils.mergeIdCardBitmaps(b1, b2)
-                                                            b1.recycle(); b2.recycle()
-                                                            m
+                                                        val mergedPage = withContext(Dispatchers.Default) {
+                                                            val b1 = BitmapFactory.decodeFile(curPages[0].processedPath)
+                                                                ?: return@withContext null
+                                                            val b2 = BitmapFactory.decodeFile(curPages[1].processedPath)
+                                                            if (b2 == null) {
+                                                                b1.recycle()
+                                                                return@withContext null
+                                                            }
+                                                            val merged = PdfUtils.mergeIdCardBitmaps(b1, b2)
+                                                            b1.recycle()
+                                                            b2.recycle()
+                                                            val srcPath = ScanStorage.saveBitmapFile(this@MainActivity, "src", merged, 95)
+                                                            val outPath = ScanStorage.saveBitmapFile(this@MainActivity, "out", merged, 95)
+                                                            merged.recycle()
+                                                            ScanPage(
+                                                                sourcePath = srcPath,
+                                                                processedPath = outPath,
+                                                                mesh = EdgeMesh.fullFrame(),
+                                                                filter = FilterMode.ORIGINAL,
+                                                                sharpness = 0f,
+                                                                flatbedDewarp = false
+                                                            )
                                                         }
-                                                        pages = emptyList()
-                                                        ingestBitmaps(listOf(merged), "$documentTitle — ID Merged", false)
+                                                        if (mergedPage != null) {
+                                                            editState.commitTransformation(
+                                                                actionLabel = "Merge ID Cards",
+                                                                nextPages = listOf(mergedPage),
+                                                                nextActiveIndex = 0
+                                                            )
+                                                            showToast("Merged Front & Back ID onto 1 sheet")
+                                                        }
                                                     } finally {
                                                         processing = false
                                                     }
@@ -1522,7 +1800,8 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         onSplitCurrentPage = {
-                                            val target = pages.getOrNull(activePageIndex) ?: return@FilterStudioScreen
+                                            val splitIdx = editState.activePageIndex
+                                            val target = editState.pages.getOrNull(splitIdx) ?: return@FilterStudioScreen
                                             scope.launch {
                                                 processing = true
                                                 try {
@@ -1546,11 +1825,15 @@ class MainActivity : ComponentActivity() {
                                                             )
                                                         }
                                                     }
-                                                    if (newPages.size == 2) {
-                                                        val mutable = pages.toMutableList()
-                                                        mutable.removeAt(activePageIndex)
-                                                        mutable.addAll(activePageIndex, newPages)
-                                                        pages = mutable
+                                                    if (newPages.size == 2 && splitIdx in editState.pages.indices) {
+                                                        val mutable = editState.pages.toMutableList()
+                                                        mutable.removeAt(splitIdx)
+                                                        mutable.addAll(splitIdx, newPages)
+                                                        editState.commitTransformation(
+                                                            actionLabel = "Split Page",
+                                                            nextPages = mutable,
+                                                            nextActiveIndex = splitIdx
+                                                        )
                                                         showToast("Split page into Left & Right pages")
                                                     }
                                                 } finally {
@@ -1615,7 +1898,8 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         onApplyFilter = { mode, b, c, s, dewarp, fineDeg ->
-                                            val target = pages.getOrNull(activePageIndex) ?: return@FilterStudioScreen
+                                            val targetIdx = editState.activePageIndex
+                                            val target = editState.pages.getOrNull(targetIdx) ?: return@FilterStudioScreen
                                             scope.launch {
                                                 processing = true
                                                 try {
@@ -1639,31 +1923,35 @@ class MainActivity : ComponentActivity() {
                                                     outBmp.recycle()
                                                     if (rotated !== raw) rotated.recycle()
                                                     raw.recycle()
-                                                    pages = pages.mapIndexed { idx, p ->
-                                                        if (idx == activePageIndex) {
-                                                            p.copy(
-                                                                filter = mode,
-                                                                brightness = b,
-                                                                contrast = c,
-                                                                sharpness = s,
-                                                                flatbedDewarp = dewarp,
-                                                                fineStraightenDeg = fineDeg,
-                                                                processedPath = outPath
-                                                            )
-                                                        } else p
-                                                    }
+                                                    editState.commitTransformation(
+                                                        actionLabel = "Filter: ${mode.label}",
+                                                        nextPages = editState.pages.mapIndexed { idx, p ->
+                                                            if (idx == targetIdx) {
+                                                                p.copy(
+                                                                    filter = mode,
+                                                                    brightness = b,
+                                                                    contrast = c,
+                                                                    sharpness = s,
+                                                                    flatbedDewarp = dewarp,
+                                                                    fineStraightenDeg = fineDeg,
+                                                                    processedPath = outPath
+                                                                )
+                                                            } else p
+                                                        }
+                                                    )
                                                 } finally {
                                                     processing = false
                                                 }
                                             }
                                         },
                                         onApplyFilterToAll = { mode, b, c, s, dewarp, fineDeg ->
-                                            if (pages.isEmpty()) return@FilterStudioScreen
+                                            val curPages = editState.pages
+                                            if (curPages.isEmpty()) return@FilterStudioScreen
                                             scope.launch {
                                                 processing = true
                                                 try {
                                                     val updated = mutableListOf<ScanPage>()
-                                                    for (p in pages) {
+                                                    for (p in curPages) {
                                                         val raw = withContext(Dispatchers.IO) {
                                                             ScanStorage.decodeSampledBitmap(p.sourcePath, 2600)
                                                         }
@@ -1700,7 +1988,10 @@ class MainActivity : ComponentActivity() {
                                                             )
                                                         )
                                                     }
-                                                    pages = updated
+                                                    editState.commitTransformation(
+                                                        actionLabel = "Apply ${mode.label} to All",
+                                                        nextPages = updated
+                                                    )
                                                     showToast("Applied ${mode.label} to all ${updated.size} pages")
                                                 } finally {
                                                     processing = false
@@ -1708,16 +1999,22 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         onFinishToExportHub = {
-                                            // Auto-save document into Library on Done so scans are always safely persisted
+                                            // Auto-save document into Library on Done (with Permanent/Short-Term/Important + OCR index)
                                             if (pages.isNotEmpty()) {
+                                                val existing = libraryDocs.firstOrNull { it.id == activeDocId }
                                                 val saved = SavedDocument(
                                                     id = activeDocId,
                                                     title = documentTitle.trim().ifEmpty { "Scanned Document" },
                                                     pages = pages,
-                                                    folder = documentFolder
+                                                    folder = documentFolder,
+                                                    isImportant = documentImportant,
+                                                    expiresAt = documentExpiresAt,
+                                                    driveFileId = existing?.driveFileId,
+                                                    ocrSearchText = existing?.ocrSearchText.orEmpty()
                                                 )
                                                 libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
                                                 ScanStorage.saveDraft(this@MainActivity, null)
+                                                indexDocumentOcrInBackground(saved.id, saved.pages.firstOrNull()?.processedPath)
                                                 scannerStage = ScannerStage.EXPORT_HUB
                                             }
                                         }
@@ -1732,6 +2029,8 @@ class MainActivity : ComponentActivity() {
                                             documentTitle = documentTitle,
                                             documentFolder = documentFolder,
                                             customFolders = appSettings.customFolders,
+                                            isImportant = documentImportant,
+                                            expiresAt = documentExpiresAt,
                                             darkTheme = appSettings.darkTheme,
                                             defaultQuality = appSettings.defaultQuality,
                                             defaultWatermark = appSettings.defaultWatermark,
@@ -1740,21 +2039,47 @@ class MainActivity : ComponentActivity() {
                                             isDriveConnected = driveToken != null,
                                             onTitleChange = { newTitle ->
                                                 documentTitle = newTitle
+                                                val existing = libraryDocs.firstOrNull { it.id == activeDocId }
                                                 val saved = SavedDocument(
                                                     id = activeDocId,
                                                     title = newTitle.trim().ifEmpty { "Scanned Document" },
                                                     pages = pages,
-                                                    folder = documentFolder
+                                                    folder = documentFolder,
+                                                    isImportant = documentImportant,
+                                                    expiresAt = documentExpiresAt,
+                                                    driveFileId = existing?.driveFileId,
+                                                    ocrSearchText = existing?.ocrSearchText.orEmpty()
                                                 )
                                                 libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
                                             },
                                             onFolderChange = { newFolder ->
                                                 documentFolder = newFolder
+                                                val existing = libraryDocs.firstOrNull { it.id == activeDocId }
                                                 val saved = SavedDocument(
                                                     id = activeDocId,
                                                     title = documentTitle.trim().ifEmpty { "Scanned Document" },
                                                     pages = pages,
-                                                    folder = newFolder
+                                                    folder = newFolder,
+                                                    isImportant = documentImportant,
+                                                    expiresAt = documentExpiresAt,
+                                                    driveFileId = existing?.driveFileId,
+                                                    ocrSearchText = existing?.ocrSearchText.orEmpty()
+                                                )
+                                                libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
+                                            },
+                                            onRetentionChange = { imp, exp ->
+                                                documentImportant = imp
+                                                documentExpiresAt = exp
+                                                val existing = libraryDocs.firstOrNull { it.id == activeDocId }
+                                                val saved = SavedDocument(
+                                                    id = activeDocId,
+                                                    title = documentTitle.trim().ifEmpty { "Scanned Document" },
+                                                    pages = pages,
+                                                    folder = documentFolder,
+                                                    isImportant = imp,
+                                                    expiresAt = exp,
+                                                    driveFileId = existing?.driveFileId,
+                                                    ocrSearchText = existing?.ocrSearchText.orEmpty()
                                                 )
                                                 libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
                                             },
@@ -1762,7 +2087,7 @@ class MainActivity : ComponentActivity() {
                                                 updateSettings(appSettings.copy(pageSetup = setup))
                                             },
                                             onEditPageInStudio = { idx ->
-                                                activePageIndex = idx
+                                                editState.selectPage(idx)
                                                 scannerStage = ScannerStage.ENHANCE
                                             },
                                             onAddMorePages = {
@@ -1801,8 +2126,9 @@ class MainActivity : ComponentActivity() {
                                                         )
                                                         ok to pdf.length()
                                                     }
+                                                    val lockTag = if (options.pdfPassword.isNotBlank()) "🔒 Protected " else ""
                                                     showToast(
-                                                        if (result.first) "Saved PDF (${PdfUtils.formatBytes(result.second)}) to Downloads → LumenScan"
+                                                        if (result.first) "Saved ${lockTag}PDF (${PdfUtils.formatBytes(result.second)}) to Downloads → LumenScan"
                                                         else "Could not save PDF to Downloads"
                                                     )
                                                 }
@@ -1860,7 +2186,7 @@ class MainActivity : ComponentActivity() {
                                                             context = this@MainActivity,
                                                             pages = pages,
                                                             title = documentTitle,
-                                                            options = options,
+                                                            options = options.copy(pdfPassword = ""),
                                                             pageSetup = appSettings.pageSetup
                                                         )
                                                     }
@@ -1873,7 +2199,7 @@ class MainActivity : ComponentActivity() {
                             }
 
                             AppTab.LIBRARY -> LibraryScreen(
-                                documents = libraryDocs,
+                                documents = activeLibraryDocs,
                                 customFolders = appSettings.customFolders,
                                 darkTheme = appSettings.darkTheme,
                                 defaultQuality = appSettings.defaultQuality,
@@ -1882,8 +2208,9 @@ class MainActivity : ComponentActivity() {
                                     activeDocId = doc.id
                                     documentTitle = doc.title
                                     documentFolder = doc.folder
-                                    pages = doc.pages
-                                    activePageIndex = 0
+                                    documentImportant = doc.isImportant
+                                    documentExpiresAt = doc.expiresAt
+                                    editState.resetSession(doc.pages, 0)
                                     openedFromLibrary = true
                                     activeTab = AppTab.SCANNER
                                     scannerStage = ScannerStage.ENHANCE
@@ -1892,8 +2219,9 @@ class MainActivity : ComponentActivity() {
                                     activeDocId = doc.id
                                     documentTitle = doc.title
                                     documentFolder = doc.folder
-                                    pages = doc.pages
-                                    activePageIndex = 0
+                                    documentImportant = doc.isImportant
+                                    documentExpiresAt = doc.expiresAt
+                                    editState.resetSession(doc.pages, 0)
                                     openedFromLibrary = true
                                     activeTab = AppTab.SCANNER
                                     scannerStage = ScannerStage.EXPORT_HUB
@@ -1986,8 +2314,7 @@ class MainActivity : ComponentActivity() {
                                         activeDocId = mergedDoc.id
                                         documentTitle = mergedDoc.title
                                         documentFolder = mergedDoc.folder
-                                        pages = mergedDoc.pages
-                                        activePageIndex = 0
+                                        editState.resetSession(mergedDoc.pages, 0)
                                         openedFromLibrary = true
                                         activeTab = AppTab.SCANNER
                                         scannerStage = ScannerStage.EXPORT_HUB
@@ -1995,20 +2322,21 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onDeleteDocument = { docId ->
-                                    libraryDocs = ScanStorage.deleteDocument(this@MainActivity, docId)
-                                    showToast("Deleted scan from library")
+                                    libraryDocs = ScanStorage.moveDocumentsToTrash(this@MainActivity, listOf(docId))
+                                    showToast("Moved scan to Expiry Bin")
                                 },
                                 onDeleteDocuments = { docIds ->
-                                    var updated = libraryDocs
-                                    for (id in docIds) {
-                                        updated = ScanStorage.deleteDocument(this@MainActivity, id)
+                                    // Safety double-guard: never bulk-trash ⭐ Important docs
+                                    val safeIds = docIds.filter { id ->
+                                        libraryDocs.firstOrNull { it.id == id }?.isImportant != true
                                     }
-                                    libraryDocs = updated
-                                    val label = if (docIds.size == 1) "1 scan" else "${docIds.size} scans"
-                                    showToast("Deleted $label from library")
+                                    if (safeIds.isNotEmpty()) {
+                                        libraryDocs = ScanStorage.moveDocumentsToTrash(this@MainActivity, safeIds)
+                                        val label = if (safeIds.size == 1) "1 scan" else "${safeIds.size} scans"
+                                        showToast("Moved $label to Expiry Bin")
+                                    }
                                 },
                                 onMoveDocumentsToFolder = { docIds, targetFolder ->
-                                    // Re-assign one or more existing scans into the chosen custom group or back to All
                                     val idSet = docIds.toSet()
                                     var updatedDocs = libraryDocs
                                     var movedCount = 0
@@ -2030,7 +2358,9 @@ class MainActivity : ComponentActivity() {
                                 onCreateCustomFolder = { rawName ->
                                     val cleanName = rawName.trim()
                                     val existing = DocumentFolders.allFilterGroups(appSettings.customFolders)
-                                    if (cleanName.isNotEmpty() && existing.none { it.equals(cleanName, ignoreCase = true) }) {
+                                    if (cleanName.isNotEmpty() && !DocumentFolders.isSystemTab(cleanName) &&
+                                        existing.none { it.equals(cleanName, ignoreCase = true) }
+                                    ) {
                                         updateSettings(
                                             appSettings.copy(customFolders = appSettings.customFolders + cleanName)
                                         )
@@ -2039,18 +2369,24 @@ class MainActivity : ComponentActivity() {
                                         showToast("Group \"$cleanName\" already exists")
                                     }
                                 },
-                                onDeleteCustomFolder = { folderName ->
-                                    // Safely move any scans inside the deleted group back to All
-                                    var updatedDocs = libraryDocs
-                                    for (doc in libraryDocs) {
-                                        if (doc.folder.equals(folderName, ignoreCase = true)) {
-                                            updatedDocs = ScanStorage.saveDocument(
-                                                this@MainActivity,
+                                onDeleteCustomFolder = { folderName, includeFiles ->
+                                    val nowMs = System.currentTimeMillis()
+                                    var trashedCount = 0
+                                    var protectedCount = 0
+                                    val updatedList = libraryDocs.map { doc ->
+                                        if (!doc.isTrashed && doc.folder.equals(folderName, ignoreCase = true)) {
+                                            if (includeFiles && !doc.isImportant) {
+                                                trashedCount++
+                                                doc.copy(folder = DocumentFolders.UNASSIGNED, deletedAt = nowMs)
+                                            } else {
+                                                if (includeFiles && doc.isImportant) protectedCount++
                                                 doc.copy(folder = DocumentFolders.UNASSIGNED)
-                                            )
+                                            }
+                                        } else {
+                                            doc
                                         }
                                     }
-                                    libraryDocs = updatedDocs
+                                    libraryDocs = ScanStorage.saveAllDocuments(this@MainActivity, updatedList)
                                     if (documentFolder.equals(folderName, ignoreCase = true)) {
                                         documentFolder = DocumentFolders.UNASSIGNED
                                     }
@@ -2059,14 +2395,20 @@ class MainActivity : ComponentActivity() {
                                             customFolders = appSettings.customFolders.filterNot { it.equals(folderName, ignoreCase = true) }
                                         )
                                     )
-                                    showToast("Removed group \"$folderName\" (scans kept in All)")
+                                    val msg = when {
+                                        !includeFiles -> "Removed group \"$folderName\" (scans kept in All)"
+                                        protectedCount > 0 -> "Deleted \"$folderName\" ($trashedCount moved to Bin · $protectedCount ⭐ Important protected)"
+                                        else -> "Deleted \"$folderName\" ($trashedCount scan(s) moved to Expiry Bin)"
+                                    }
+                                    showToast(msg)
                                 },
                                 onStartNewScan = { targetFolder ->
-                                    pages = emptyList()
-                                    activePageIndex = 0
+                                    editState.resetSession(emptyList())
                                     activeDocId = UUID.randomUUID().toString()
                                     documentTitle = appSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
                                     documentFolder = targetFolder.ifBlank { DocumentFolders.UNASSIGNED }
+                                    documentImportant = false
+                                    documentExpiresAt = null
                                     openedFromLibrary = false
                                     activeTab = AppTab.SCANNER
                                     scannerStage = ScannerStage.CAPTURE
@@ -2080,7 +2422,93 @@ class MainActivity : ComponentActivity() {
                                         cleanTarget
                                     }
                                     showImportEntryDialog = true
-                                }
+                                },
+                                onToggleImportant = { doc, makeImportant ->
+                                    val updatedDoc = doc.copy(
+                                        isImportant = makeImportant,
+                                        expiresAt = if (makeImportant) null else doc.expiresAt
+                                    )
+                                    libraryDocs = ScanStorage.saveDocument(this@MainActivity, updatedDoc)
+                                    if (makeImportant) {
+                                        showToast("Added \"${doc.title}\" to ⭐ Important")
+                                    } else {
+                                        // 5-second Undo snackbar after un-starring confirmation!
+                                        scope.launch {
+                                            snackbarHostState.currentSnackbarData?.dismiss()
+                                            val result = withTimeoutOrNull(5000L) {
+                                                snackbarHostState.showSnackbar(
+                                                    message = "Removed \"${doc.title}\" from ⭐ Important",
+                                                    actionLabel = "UNDO",
+                                                    duration = SnackbarDuration.Indefinite
+                                                )
+                                            }
+                                            if (result == SnackbarResult.ActionPerformed) {
+                                                val restored = libraryDocs.firstOrNull { it.id == doc.id }?.copy(
+                                                    isImportant = true,
+                                                    expiresAt = null
+                                                )
+                                                if (restored != null) {
+                                                    libraryDocs = ScanStorage.saveDocument(this@MainActivity, restored)
+                                                    showToast("Restored \"${doc.title}\" to ⭐ Important")
+                                                }
+                                            } else {
+                                                snackbarHostState.currentSnackbarData?.dismiss()
+                                            }
+                                        }
+                                    }
+                                },
+                                onUpdateDocExpiry = { doc, newExpiresAt ->
+                                    val updatedDoc = doc.copy(
+                                        expiresAt = newExpiresAt,
+                                        isImportant = if (newExpiresAt != null) false else doc.isImportant
+                                    )
+                                    libraryDocs = ScanStorage.saveDocument(this@MainActivity, updatedDoc)
+                                    showToast(
+                                        if (newExpiresAt == null) "Kept \"${doc.title}\" Permanent"
+                                        else "Moved \"${doc.title}\" to ⏳ Short-Term"
+                                    )
+                                },
+                                onRequestImportantDelete = { doc ->
+                                    requestDeviceCredential(
+                                        title = "Delete ⭐ Important Scan",
+                                        desc = "Verify screen lock to move \"${doc.title}\" to Expiry Bin"
+                                    ) {
+                                        libraryDocs = ScanStorage.moveDocumentsToTrash(this@MainActivity, listOf(doc.id))
+                                        showToast("Verified · Moved \"${doc.title}\" to Expiry Bin")
+                                    }
+                                },
+                                onCompressLargeDoc = { doc ->
+                                    scope.launch {
+                                        processing = true
+                                        val savedBytes = withContext(Dispatchers.IO) {
+                                            ScanStorage.recompressDocumentStorage(doc, 66)
+                                        }
+                                        processing = false
+                                        // Refresh list timestamp slightly or trigger recomposition
+                                        libraryDocs = ScanStorage.loadLibrary(this@MainActivity)
+                                        showToast(
+                                            if (savedBytes > 0L) "Storage Saver freed ${PdfUtils.formatBytes(savedBytes)} on \"${doc.title}\""
+                                            else "\"${doc.title}\" is already compact"
+                                        )
+                                    }
+                                },
+                                isGridView = appSettings.libraryGridView,
+                                onToggleGridView = { gridEnabled ->
+                                    updateSettings(appSettings.copy(libraryGridView = gridEnabled))
+                                },
+                                onBatchRenameDocuments = { renameMap ->
+                                    if (renameMap.isNotEmpty()) {
+                                        val updated = libraryDocs.map { doc ->
+                                            val nextTitle = renameMap[doc.id]?.trim()
+                                            if (!nextTitle.isNullOrEmpty()) doc.copy(title = nextTitle) else doc
+                                        }
+                                        libraryDocs = ScanStorage.saveAllDocuments(this@MainActivity, updated)
+                                        renameMap[activeDocId]?.takeIf { it.isNotBlank() }?.let { documentTitle = it }
+                                        showToast("Renamed ${renameMap.size} document(s)")
+                                    }
+                                },
+                                requestedTabTarget = requestedLibraryTab,
+                                onTabTargetConsumed = { requestedLibraryTab = null }
                             )
 
                             AppTab.DRIVE -> DriveBrowserScreen(
@@ -2094,8 +2522,7 @@ class MainActivity : ComponentActivity() {
                                 onConnectManualToken = { token -> requestManualTokenDriveAuth(token) },
                                 onAddDeviceAccount = { openAddDeviceAccountSettings() },
                                 onOpenSystemDrivePicker = {
-                                    pages = emptyList()
-                                    activePageIndex = 0
+                                    editState.resetSession(emptyList())
                                     activeDocId = UUID.randomUUID().toString()
                                     documentTitle = appSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
                                     documentFolder = DocumentFolders.UNASSIGNED
@@ -2116,8 +2543,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onImportBitmaps = { title, bmps ->
                                     scope.launch {
-                                        pages = emptyList()
-                                        activePageIndex = 0
+                                        editState.resetSession(emptyList())
                                         activeDocId = UUID.randomUUID().toString()
                                         ingestBitmaps(bmps, title, bmps.size == 1)
                                     }
@@ -2127,11 +2553,112 @@ class MainActivity : ComponentActivity() {
                             AppTab.SETTINGS -> SettingsScreen(
                                 settings = appSettings,
                                 onSettingsChange = { next -> updateSettings(next) },
-                                onClearCacheFeedback = { msg -> showToast(msg) }
+                                onClearCacheFeedback = { msg -> showToast(msg) },
+                                backupBusy = backupBusy,
+                                onExportBackupZip = {
+                                    val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmm", java.util.Locale.US)
+                                        .format(java.util.Date())
+                                    exportBackupLauncher.launch("LumenScan_Backup_$stamp.zip")
+                                },
+                                onRestoreBackupZip = {
+                                    restoreBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+                                }
                             )
                             }
                         }
                     }
+                }
+
+                // Expiry Bin (Recycle Bin) Modal Sheet
+                if (showExpiryBinSheet) {
+                    ExpiryBinSheet(
+                        trashedDocs = trashedLibraryDocs,
+                        binValidityDays = appSettings.binValidityDays,
+                        darkTheme = appSettings.darkTheme,
+                        onRestoreDoc = { docId ->
+                            libraryDocs = ScanStorage.restoreDocumentsFromTrash(this@MainActivity, listOf(docId))
+                            showToast("Restored scan to Library")
+                        },
+                        onRestoreAll = {
+                            val ids = trashedLibraryDocs.map { it.id }
+                            if (ids.isNotEmpty()) {
+                                libraryDocs = ScanStorage.restoreDocumentsFromTrash(this@MainActivity, ids)
+                                showToast("Restored ${ids.size} scan(s) to Library")
+                            }
+                        },
+                        onPermanentlyDeleteDoc = { doc ->
+                            if (doc.isImportant) {
+                                requestDeviceCredential(
+                                    title = "Permanently Delete ⭐ Important",
+                                    desc = "Verify screen lock to permanently erase \"${doc.title}\""
+                                ) {
+                                    libraryDocs = ScanStorage.permanentlyDeleteDocuments(this@MainActivity, listOf(doc.id))
+                                    showToast("Permanently deleted \"${doc.title}\"")
+                                }
+                            } else {
+                                libraryDocs = ScanStorage.permanentlyDeleteDocuments(this@MainActivity, listOf(doc.id))
+                                showToast("Permanently deleted \"${doc.title}\"")
+                            }
+                        },
+                        onEmptyBin = {
+                            val allTrashIds = trashedLibraryDocs.map { it.id }
+                            val hasImp = trashedLibraryDocs.any { it.isImportant }
+                            if (allTrashIds.isNotEmpty()) {
+                                if (hasImp) {
+                                    requestDeviceCredential(
+                                        title = "Empty Bin (Contains ⭐ Important)",
+                                        desc = "Verify screen lock to permanently delete all ${allTrashIds.size} trashed scans"
+                                    ) {
+                                        libraryDocs = ScanStorage.permanentlyDeleteDocuments(this@MainActivity, allTrashIds)
+                                        showExpiryBinSheet = false
+                                        showToast("Emptied Expiry Bin")
+                                    }
+                                } else {
+                                    libraryDocs = ScanStorage.permanentlyDeleteDocuments(this@MainActivity, allTrashIds)
+                                    showExpiryBinSheet = false
+                                    showToast("Emptied Expiry Bin")
+                                }
+                            }
+                        },
+                        onDismiss = { showExpiryBinSheet = false }
+                    )
+                }
+
+                // Fallback verification dialog when device has no Android Screen Lock configured
+                val fallbackCred = fallbackDeletePrompt
+                if (fallbackCred != null) {
+                    AlertDialog(
+                        onDismissRequest = { fallbackDeletePrompt = null },
+                        title = { Text(fallbackCred.first) },
+                        text = {
+                            Column {
+                                Text("No Android screen lock is set on this device. Type DELETE to confirm.")
+                                OutlinedTextField(
+                                    value = fallbackDeleteInput,
+                                    onValueChange = { fallbackDeleteInput = it },
+                                    placeholder = { Text("Type DELETE") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                enabled = fallbackDeleteInput.trim().equals("DELETE", ignoreCase = true),
+                                colors = ButtonDefaults.buttonColors(containerColor = LumenRose),
+                                onClick = {
+                                    val action = fallbackCred.second
+                                    fallbackDeletePrompt = null
+                                    action()
+                                }
+                            ) {
+                                Text("Confirm Delete", color = Color.White)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { fallbackDeletePrompt = null }) { Text("Cancel") }
+                        }
+                    )
                 }
 
                 // Unsaved Scan Draft Recovery Dialog
@@ -2149,8 +2676,9 @@ class MainActivity : ComponentActivity() {
                                     activeDocId = draft.id
                                     documentTitle = draft.title
                                     documentFolder = draft.folder
-                                    pages = draft.pages
-                                    activePageIndex = 0
+                                    documentImportant = draft.isImportant
+                                    documentExpiresAt = draft.expiresAt
+                                    editState.resetSession(draft.pages, 0)
                                     openedFromLibrary = false
                                     recoverableDraft = null
                                     activeTab = AppTab.SCANNER
@@ -2214,10 +2742,14 @@ class MainActivity : ComponentActivity() {
                                     ScanStorage.saveBitmapFile(this@MainActivity, "out", stamped, 94)
                                 }
                                 stamped.recycle()
-                                pages = pages.mapIndexed { idx, p ->
-                                    if (idx == activePageIndex) p.copy(processedPath = outPath) else p
-                                }
-                                showToast("Applied E-Signature to page ${activePageIndex + 1}")
+                                val targetIdx = editState.activePageIndex
+                                editState.commitTransformation(
+                                    actionLabel = "Add Signature",
+                                    nextPages = editState.pages.mapIndexed { idx, p ->
+                                        if (idx == targetIdx) p.copy(processedPath = outPath) else p
+                                    }
+                                )
+                                showToast("Applied E-Signature to page ${targetIdx + 1}")
                             }
                         }
                     )
@@ -2241,10 +2773,14 @@ class MainActivity : ComponentActivity() {
                                     ScanStorage.saveBitmapFile(this@MainActivity, "out", cleaned, 94)
                                 }
                                 cleaned.recycle()
-                                pages = pages.mapIndexed { idx, p ->
-                                    if (idx == activePageIndex) p.copy(processedPath = outPath) else p
-                                }
-                                showToast("Applied cleanup to page ${activePageIndex + 1}")
+                                val targetIdx = editState.activePageIndex
+                                editState.commitTransformation(
+                                    actionLabel = "Whiteout Cleanup",
+                                    nextPages = editState.pages.mapIndexed { idx, p ->
+                                        if (idx == targetIdx) p.copy(processedPath = outPath) else p
+                                    }
+                                )
+                                showToast("Applied cleanup to page ${targetIdx + 1}")
                             }
                         }
                     )
@@ -2298,8 +2834,7 @@ class MainActivity : ComponentActivity() {
                         darkTheme = appSettings.darkTheme,
                         onDismiss = { showImportEntryDialog = false },
                         onQuickFilePicker = {
-                            pages = emptyList()
-                            activePageIndex = 0
+                            editState.resetSession(emptyList())
                             activeDocId = UUID.randomUUID().toString()
                             documentTitle = appSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
                             documentFolder = importTargetGroup.ifBlank { DocumentFolders.UNASSIGNED }
@@ -2414,8 +2949,7 @@ class MainActivity : ComponentActivity() {
                                 val uris = itemsToEdit.mapNotNull { it.contentUriString?.let(Uri::parse) }
                                 val bitmaps = decodeUrisToBitmaps(uris)
                                 if (bitmaps.isNotEmpty()) {
-                                    pages = emptyList()
-                                    activePageIndex = 0
+                                    editState.resetSession(emptyList())
                                     val titleHint = FolderImportUtils.cleanTitleFromFilename(
                                         itemsToEdit.first().displayName,
                                         "Shared Scan"

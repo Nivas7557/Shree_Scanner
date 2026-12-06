@@ -107,7 +107,9 @@ data class ExportOptions(
     val targetMaxBytes: Long = 0L,
     val targetLabel: String = "No Limit",
     val watermarkText: String = "",
-    val searchablePdf: Boolean = false
+    val searchablePdf: Boolean = false,
+    val includePageNumbers: Boolean = false,
+    val pdfPassword: String = ""
 )
 
 enum class PageSizeOption(val label: String, val shortPts: Int, val longPts: Int) {
@@ -183,7 +185,10 @@ data class AppSettings(
     val customFolders: List<String> = emptyList(),
     val linkedFolders: List<LinkedImportFolder> = emptyList(),
     val hiddenAutoFolders: List<String> = emptyList(),
-    val importedSourceKeys: Set<String> = emptySet()
+    val importedSourceKeys: Set<String> = emptySet(),
+    // 0 = Never Auto-Delete (Manual); otherwise days before trashed scans permanently expire
+    val binValidityDays: Int = 30,
+    val libraryGridView: Boolean = false
 )
 
 data class ScanPage(
@@ -206,8 +211,15 @@ data class SavedDocument(
     val pages: List<ScanPage>,
     val updatedAt: Long = System.currentTimeMillis(),
     val driveFileId: String? = null,
-    val folder: String = DocumentFolders.UNASSIGNED
-)
+    val folder: String = DocumentFolders.UNASSIGNED,
+    val isImportant: Boolean = false,
+    val expiresAt: Long? = null,
+    val deletedAt: Long? = null,
+    val ocrSearchText: String = ""
+) {
+    val isShortTerm: Boolean get() = expiresAt != null
+    val isTrashed: Boolean get() = deletedAt != null
+}
 
 data class DriveFileItem(
     val id: String,
@@ -218,16 +230,67 @@ data class DriveFileItem(
     val webViewLink: String? = null
 )
 
+enum class DateFilterPreset(val label: String) {
+    ALL("All Time"),
+    TODAY("Today"),
+    LAST_7_DAYS("Last 7 Days"),
+    THIS_MONTH("This Month"),
+    OLDER_1M("Older > 1 Month"),
+    OLDER_3M("Older > 3 Months"),
+    OLDER_6M("Older > 6 Months"),
+    OLDER_1Y("Older > 1 Year"),
+    CUSTOM("Custom Range")
+}
+
+enum class LibrarySortMode(val label: String) {
+    NEWEST("Newest"),
+    OLDEST("Oldest"),
+    NAME_AZ("Name A–Z"),
+    LARGEST("Largest"),
+    MOST_PAGES("Most Pages")
+}
+
+data class LibraryFilterState(
+    val datePreset: DateFilterPreset = DateFilterPreset.ALL,
+    val customStartMillis: Long? = null,
+    val customEndMillis: Long? = null,
+    val sortMode: LibrarySortMode = LibrarySortMode.NEWEST,
+    val onlyNotOnDrive: Boolean = false,
+    val onlyLargeFiles: Boolean = false,
+    val onlyExpiringSoon: Boolean = false,
+    val onlyDuplicates: Boolean = false
+) {
+    val activeFilterCount: Int
+        get() = (if (datePreset != DateFilterPreset.ALL) 1 else 0) +
+            (if (onlyNotOnDrive) 1 else 0) +
+            (if (onlyLargeFiles) 1 else 0) +
+            (if (onlyExpiringSoon) 1 else 0) +
+            (if (onlyDuplicates) 1 else 0)
+
+    val hasNonDefaultState: Boolean
+        get() = activeFilterCount > 0 || sortMode != LibrarySortMode.NEWEST
+}
+
 object DocumentFolders {
-    val PRESETS = listOf("All")
-    const val UNASSIGNED = "All"
+    const val IMPORTANT = "⭐ Important"
+    const val ALL = "All"
+    const val SHORT_TERM = "⏳ Short-Term"
+    const val UNASSIGNED = ALL
+
+    // Tab Order: [ ⭐ Important ]  [ All (Default) ]  [ ⏳ Short-Term ]  [ Custom Groups... ]
+    val PRESETS = listOf(IMPORTANT, ALL, SHORT_TERM)
+
+    fun isSystemTab(name: String): Boolean =
+        PRESETS.any { it.equals(name.trim(), ignoreCase = true) } ||
+            name.trim().equals("Important", ignoreCase = true) ||
+            name.trim().equals("Short-Term", ignoreCase = true)
 
     fun allFilterGroups(customFolders: List<String>): List<String> =
-        (PRESETS + customFolders.map { it.trim() }.filter { it.isNotEmpty() && !it.equals("All", ignoreCase = true) })
+        (PRESETS + customFolders.map { it.trim() }.filter { it.isNotEmpty() && !isSystemTab(it) })
             .distinctBy { it.lowercase() }
 
     fun allAssignableGroups(customFolders: List<String>): List<String> =
         customFolders.map { it.trim() }
-            .filter { it.isNotEmpty() && !it.equals("All", ignoreCase = true) }
+            .filter { it.isNotEmpty() && !isSystemTab(it) }
             .distinctBy { it.lowercase() }
 }
