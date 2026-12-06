@@ -15,6 +15,7 @@ val hasCustomReleaseKeystore = !releaseKeystorePath.isNullOrBlank() &&
     !releaseKeystorePassword.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
+val buildAllAbis = System.getenv("BUILD_ALL_ABIS")?.equals("true", ignoreCase = true) == true
 
 android {
     namespace = "com.lumenscan.app"
@@ -35,7 +36,11 @@ android {
         }
 
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            if (buildAllAbis) {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            } else {
+                abiFilters += listOf("arm64-v8a")
+            }
         }
     }
 
@@ -71,10 +76,12 @@ android {
 
     splits {
         abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "armeabi-v7a")
-            isUniversalApk = true
+            isEnable = buildAllAbis
+            if (buildAllAbis) {
+                reset()
+                include("arm64-v8a", "armeabi-v7a")
+                isUniversalApk = true
+            }
         }
     }
 

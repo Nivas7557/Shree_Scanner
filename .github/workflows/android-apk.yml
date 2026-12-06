@@ -4,10 +4,19 @@ on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      build_all_abis:
+        description: 'Build 32-bit (armeabi-v7a) + Universal APKs too (slower)'
+        type: boolean
+        default: false
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
-    name: Compile Incremental Release APK
+    name: Compile Fast Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -20,15 +29,41 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Configure Android SDK, NDK & CMake
+      - name: Cache Android NDK & CMake
+        id: cache-ndk
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/lib/android/sdk/ndk/26.3.11579264
+            /usr/local/lib/android/sdk/cmake/3.22.1
+            /usr/local/lib/android/sdk/platforms/android-35
+            /usr/local/lib/android/sdk/build-tools/35.0.0
+          key: android-sdk-ndk26.3-api35-v1
+
+      - name: Configure Android SDK, NDK & CMake (only if missing)
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           SDK_MGR="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          set +o pipefail
-          yes | "$SDK_MGR" --licenses >/dev/null 2>&1 || true
-          "$SDK_MGR" --install "ndk;26.3.11579264" "cmake;3.22.1" "platforms;android-35" "build-tools;35.0.0"
+          MISSING=""
+          [ ! -d "$SDK_ROOT/ndk/26.3.11579264" ] && MISSING="$MISSING ndk;26.3.11579264"
+          [ ! -d "$SDK_ROOT/cmake/3.22.1" ] && MISSING="$MISSING cmake;3.22.1"
+          [ ! -d "$SDK_ROOT/platforms/android-35" ] && MISSING="$MISSING platforms;android-35"
+          [ ! -d "$SDK_ROOT/build-tools/35.0.0" ] && MISSING="$MISSING build-tools;35.0.0"
+          if [ -n "$MISSING" ]; then
+            set +o pipefail
+            yes | "$SDK_MGR" --licenses >/dev/null 2>&1 || true
+            "$SDK_MGR" --install $MISSING
+          else
+            echo "All required Android SDK/NDK/CMake components already present!"
+          fi
+
+      - name: Cache Native C++ Build (.cxx)
+        uses: actions/cache@v4
+        with:
+          path: android/app/.cxx
+          key: lumenscan-cxx-${{ inputs.build_all_abis || 'false' }}-${{ hashFiles('android/app/src/main/cpp/**') }}
 
       - name: Cache CI Signing Keystore for Direct In-Place Updates
         id: cache-keystore
@@ -82,10 +117,11 @@ jobs:
           echo "Signing Certificate SHA-1 (for Google Drive Android OAuth):"
           keytool -list -v -keystore "$KS_FILE" -storepass "$KS_PASS" -alias "$KEY_ALIAS" | grep -E "SHA1:|SHA256:" || true
 
-      - name: Setup Gradle
+      - name: Setup Gradle (with Build Cache)
         uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.10.2'
+          cache-read-only: false
 
       - name: Compute Version from Build Run
         run: |
@@ -96,12 +132,15 @@ jobs:
           echo "APP_VERSION_NAME=${MAJOR}.${MINOR}.${PATCH}" >> "$GITHUB_ENV"
           echo "Building LumenScan v${MAJOR}.${MINOR}.${PATCH} (versionCode=${RUN_NUM})"
 
-      - name: Build Incremental Release APKs
+      - name: Build Fast Release APK
         working-directory: android
-        run: gradle assembleRelease --stacktrace
+        env:
+          BUILD_ALL_ABIS: ${{ inputs.build_all_abis || 'false' }}
+        run: gradle assembleRelease --build-cache --parallel --no-daemon --stacktrace
 
-      - name: Upload Release APKs
+      - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
           name: LumenScan-release-apk-v${{ env.APP_VERSION_NAME }}
           path: android/app/build/outputs/apk/release/*.apk
+          compression-level: 0
