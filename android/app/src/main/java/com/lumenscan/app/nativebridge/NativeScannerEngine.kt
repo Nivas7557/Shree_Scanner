@@ -98,10 +98,10 @@ object NativeScannerEngine {
         }
         return LiveFrameAnalysis(
             corners = listOf(
-                NormPoint(raw[0], raw[1]),
-                NormPoint(raw[2], raw[3]),
-                NormPoint(raw[4], raw[5]),
-                NormPoint(raw[6], raw[7])
+                NormPoint(x = raw[0], y = raw[1]),
+                NormPoint(x = raw[2], y = raw[3]),
+                NormPoint(x = raw[4], y = raw[5]),
+                NormPoint(x = raw[6], y = raw[7])
             ),
             confidence = raw[8],
             sharpness = raw[9],
