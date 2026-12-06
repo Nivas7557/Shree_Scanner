@@ -320,7 +320,7 @@ fun FilterStudioScreen(
             }
 
             // Floating Semi-Transparent Overlay Panel with smooth slide+fade (floats ABOVE preview without shifting it!)
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = activeOverlay != StudioOverlayPanel.NONE,
                 enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 },
                 exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { it / 2 },

@@ -495,7 +495,7 @@ fun CropMeshCanvas(
             }
 
             // Live Top Status Pill: confirms green edge alignment in BOTH Magnet ON & Manual OFF modes
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = edgeAlignedNow || alignedCorners.size == 4,
                 enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.9f),
                 exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.9f),
