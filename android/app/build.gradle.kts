@@ -125,8 +125,14 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraXVersion")
     implementation("androidx.camera:camera-view:$cameraXVersion")
 
-    // Lightweight Google OAuth token client for Google Drive REST API v3
+    // Lightweight Google OAuth token client for cloud Drive REST API v3
     implementation("com.google.android.gms:play-services-auth:21.2.0")
+
+    // EXIF auto-rotation for gallery and shared photo imports
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
+
+    // Thin Play-Services-hosted OCR client for text copy and line-angle deskew assist
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

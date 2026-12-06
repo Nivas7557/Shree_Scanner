@@ -5,9 +5,11 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.DarkMode
@@ -25,6 +28,8 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -37,6 +42,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,37 +59,88 @@ import com.lumenscan.app.drive.DriveAccountInfo
 import com.lumenscan.app.drive.GoogleDriveService
 import com.lumenscan.app.model.AppSettings
 import com.lumenscan.app.model.EdgeMesh
+import com.lumenscan.app.model.FilterMode
 import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.model.SavedDocument
 import com.lumenscan.app.model.ScanPage
+import com.lumenscan.app.model.TargetPdfSize
 import com.lumenscan.app.nativebridge.NativeScannerEngine
 import com.lumenscan.app.ui.components.CameraCaptureScreen
 import com.lumenscan.app.ui.components.CropMeshCanvas
+import com.lumenscan.app.ui.components.DocumentExportHubScreen
 import com.lumenscan.app.ui.components.DriveBrowserScreen
 import com.lumenscan.app.ui.components.DriveConnectPanel
 import com.lumenscan.app.ui.components.FilterStudioScreen
 import com.lumenscan.app.ui.components.LibraryScreen
+import com.lumenscan.app.ui.components.OcrTextResultDialog
 import com.lumenscan.app.ui.components.SettingsScreen
+import com.lumenscan.app.ui.components.SignatureStampDialog
+import com.lumenscan.app.ui.components.WhiteoutRedactDialog
 import com.lumenscan.app.ui.theme.LumenScanTheme
 import com.lumenscan.app.ui.theme.LumenSkyDeep
 import com.lumenscan.app.utils.AppPreferences
+import com.lumenscan.app.utils.OcrUtils
 import com.lumenscan.app.utils.PdfUtils
 import com.lumenscan.app.utils.ScanStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.util.UUID
 
 private enum class AppTab { LIBRARY, SCANNER, DRIVE, SETTINGS }
-private enum class ScannerStage { CAPTURE, CROP, ENHANCE }
+private enum class ScannerStage { CAPTURE, CROP, ENHANCE, EXPORT_HUB }
 
 class MainActivity : ComponentActivity() {
+
+    // Holds image/PDF URIs shared into LumenScan from external apps via ACTION_SEND / ACTION_SEND_MULTIPLE
+    private val incomingSharedUris = mutableStateOf<List<Uri>>(emptyList())
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val uris = extractSharedUris(intent)
+        if (uris.isNotEmpty()) {
+            incomingSharedUris.value = uris
+        }
+    }
+
+    // Extracts shared image or PDF URIs safely across Android API levels
+    private fun extractSharedUris(intent: Intent?): List<Uri> {
+        if (intent == null) return emptyList()
+        return when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                listOfNotNull(uri)
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                list?.filterNotNull() ?: emptyList()
+            }
+            else -> emptyList()
+        }
+    }
 
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        val initialShared = extractSharedUris(intent)
+        if (initialShared.isNotEmpty()) {
+            incomingSharedUris.value = initialShared
+        }
 
         setContent {
             var appSettings by remember { mutableStateOf(AppPreferences.load(this)) }
@@ -94,15 +151,21 @@ class MainActivity : ComponentActivity() {
 
             var activeTab by remember { mutableStateOf(AppTab.LIBRARY) }
             var scannerStage by remember { mutableStateOf(ScannerStage.CAPTURE) }
+            var openedFromLibrary by remember { mutableStateOf(false) }
 
             var activeDocId by remember { mutableStateOf(UUID.randomUUID().toString()) }
             var documentTitle by remember {
                 mutableStateOf(appSettings.defaultDocPrefix.ifBlank { "Scanned Document" })
             }
+            var documentFolder by remember { mutableStateOf("General") }
             var pages by remember { mutableStateOf<List<ScanPage>>(emptyList()) }
             var activePageIndex by remember { mutableIntStateOf(0) }
             var libraryDocs by remember { mutableStateOf(ScanStorage.loadLibrary(this)) }
 
+            // Auto-draft recovery prompt state
+            var recoverableDraft by remember { mutableStateOf<SavedDocument?>(null) }
+
+            // Drive authentication & upload state
             var driveToken by remember { mutableStateOf<String?>(null) }
             var driveAccountInfo by remember { mutableStateOf<DriveAccountInfo?>(null) }
             var driveAuthBusy by remember { mutableStateOf(false) }
@@ -113,11 +176,82 @@ class MainActivity : ComponentActivity() {
             var processing by remember { mutableStateOf(false) }
             var pendingDriveAction by remember { mutableStateOf<((String) -> Unit)?>(null) }
 
+            // Temporary compiled PDF waiting for System Drive/Files CreateDocument picker URI
+            var pendingSystemSavePdf by remember { mutableStateOf<File?>(null) }
+
+            // Filter Studio tool dialogs (OCR, E-Signature, Whiteout/Redact)
+            var showOcrDialog by remember { mutableStateOf(false) }
+            var ocrLoading by remember { mutableStateOf(false) }
+            var ocrResultText by remember { mutableStateOf<String?>(null) }
+            var signaturePageBitmap by remember { mutableStateOf<Bitmap?>(null) }
+            var redactPageBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
             val snackbarHostState = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
 
             fun showToast(msg: String) {
                 scope.launch { snackbarHostState.showSnackbar(msg) }
+            }
+
+            // Check for an unsaved scan draft once on startup
+            LaunchedEffect(Unit) {
+                val draft = withContext(Dispatchers.IO) { ScanStorage.loadDraft(this@MainActivity) }
+                if (draft != null && incomingSharedUris.value.isEmpty() && pages.isEmpty()) {
+                    recoverableDraft = draft
+                }
+            }
+
+            // Auto-save active working pages as a draft so background process death never loses scans
+            LaunchedEffect(pages, documentTitle, documentFolder, activeTab) {
+                if (pages.isNotEmpty() && activeTab == AppTab.SCANNER) {
+                    val draft = SavedDocument(
+                        id = activeDocId,
+                        title = documentTitle,
+                        pages = pages,
+                        folder = documentFolder
+                    )
+                    withContext(Dispatchers.IO) { ScanStorage.saveDraft(this@MainActivity, draft) }
+                }
+            }
+
+            // Core optical pipeline: combines on-device OCR skew angle assist with C++ Printer Pro v2 flatbed processing
+            suspend fun processPageBitmap(
+                source: Bitmap,
+                mesh: EdgeMesh,
+                filter: FilterMode,
+                brightness: Float,
+                contrast: Float,
+                sharpness: Float,
+                flatbedDewarp: Boolean
+            ): Bitmap = withContext(Dispatchers.Default) {
+                var ocrSkewHint = 0f
+                if (filter == FilterMode.PRINTER && flatbedDewarp) {
+                    // Run a fast low-res warp to let on-device OCR measure printed line slant precisely
+                    val probeBmp = NativeScannerEngine.warpAndFilter(
+                        source = source,
+                        mesh = mesh,
+                        filter = FilterMode.ORIGINAL,
+                        brightness = 0f,
+                        contrast = 0f,
+                        sharpness = 0f,
+                        flatbedDewarp = false,
+                        maxOutputDim = 900,
+                        ocrSkewHintDeg = 0f
+                    )
+                    ocrSkewHint = OcrUtils.estimateSkewAngleDegrees(probeBmp)
+                    probeBmp.recycle()
+                }
+                NativeScannerEngine.warpAndFilter(
+                    source = source,
+                    mesh = mesh,
+                    filter = filter,
+                    brightness = brightness,
+                    contrast = contrast,
+                    sharpness = sharpness,
+                    flatbedDewarp = flatbedDewarp,
+                    maxOutputDim = 2000,
+                    ocrSkewHintDeg = ocrSkewHint
+                )
             }
 
             fun completeDriveSignIn(token: String, knownInfo: DriveAccountInfo? = null) {
@@ -136,20 +270,24 @@ class MainActivity : ComponentActivity() {
                 val action = pendingDriveAction
                 pendingDriveAction = null
                 action?.invoke(token)
-                showToast("Connected to Google Drive")
+                showToast("Connected to Cloud Drive")
             }
 
+            // Maps Play Services ApiException codes (including Error 8 UNREGISTERED_ON_API_CONSOLE) into actionable guidance
             fun formatAuthError(t: Throwable): String {
+                val raw = t.localizedMessage.orEmpty()
                 if (t is ApiException) {
-                    return when (t.statusCode) {
-                        10, 28444 ->
-                            "Google OAuth client not configured for this APK's SHA-1 (Error ${t.statusCode}: DEVELOPER_ERROR). Add the SHA-1 below in Google Cloud Console, or switch to Manual → Access Token."
-                        16 -> "Google Drive sign-in was cancelled."
-                        7 -> "Network error while signing in. Check your internet connection."
-                        else -> "Google sign-in failed (Error ${t.statusCode}): ${t.localizedMessage ?: "Unknown error"}"
+                    return when {
+                        t.statusCode == 8 || raw.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ->
+                            "Direct Drive Sign-In requires registering this APK's SHA-1 (Error 8: UNREGISTERED_ON_API_CONSOLE). Copy the SHA-1 below, or use the green Instant Drive/Files button."
+                        t.statusCode == 10 || t.statusCode == 28444 ->
+                            "OAuth client not configured for this APK's SHA-1 (Error ${t.statusCode}: DEVELOPER_ERROR). Copy the SHA-1 below, or use the green Instant Drive/Files button."
+                        t.statusCode == 16 -> "Cloud Drive sign-in was cancelled."
+                        t.statusCode == 7 -> "Network error while signing in. Check your internet connection."
+                        else -> "Cloud sign-in failed (Error ${t.statusCode}): ${raw.ifBlank { "Unknown error" }}"
                     }
                 }
-                return t.localizedMessage ?: "Google Drive sign-in failed"
+                return raw.ifBlank { "Cloud Drive sign-in failed" }
             }
 
             val authIntentLauncher = rememberLauncherForActivityResult(
@@ -159,8 +297,8 @@ class MainActivity : ComponentActivity() {
                 val data = result.data
                 if (data == null) {
                     pendingDriveAction = null
-                    driveAuthError = "Google Drive sign-in was cancelled."
-                    showToast("Google Drive sign-in cancelled")
+                    driveAuthError = "Cloud Drive sign-in was cancelled."
+                    showToast("Cloud Drive sign-in cancelled")
                     return@rememberLauncherForActivityResult
                 }
                 try {
@@ -172,11 +310,11 @@ class MainActivity : ComponentActivity() {
                     } else {
                         pendingDriveAction = null
                         driveAuthError = if (result.resultCode != Activity.RESULT_OK) {
-                            "Google Drive sign-in was cancelled."
+                            "Cloud Drive sign-in was cancelled."
                         } else {
-                            "No access token returned by Google Play Services."
+                            "No access token returned by device services."
                         }
-                        showToast(driveAuthError ?: "Google Drive sign-in failed")
+                        showToast(driveAuthError ?: "Cloud Drive sign-in failed")
                     }
                 } catch (e: ApiException) {
                     pendingDriveAction = null
@@ -219,6 +357,26 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Zero-Setup System Drive / Files Saver via Android Storage Access Framework
+            val createSystemPdfLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.CreateDocument("application/pdf")
+            ) { uri: Uri? ->
+                val srcPdf = pendingSystemSavePdf
+                pendingSystemSavePdf = null
+                if (uri == null || srcPdf == null || !srcPdf.exists()) return@rememberLauncherForActivityResult
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching {
+                            contentResolver.openOutputStream(uri)?.use { out ->
+                                FileInputStream(srcPdf).use { input -> input.copyTo(out) }
+                            }
+                            true
+                        }.getOrDefault(false)
+                    }
+                    showToast(if (ok) "Saved PDF to selected Drive / folder" else "Could not write PDF to selected location")
+                }
+            }
+
             fun requestAutomaticDriveAuth() {
                 driveAuthBusy = true
                 driveAuthError = null
@@ -235,7 +393,7 @@ class MainActivity : ComponentActivity() {
                                     completeDriveSignIn(res.accessToken!!)
                                 } else {
                                     driveAuthBusy = false
-                                    driveAuthError = "Google Play Services did not return a sign-in prompt or token."
+                                    driveAuthError = "Device services did not return a sign-in prompt or token."
                                 }
                             } catch (t: Throwable) {
                                 driveAuthBusy = false
@@ -264,7 +422,7 @@ class MainActivity : ComponentActivity() {
             fun requestManualEmailDriveAuth(email: String) {
                 val trimmed = email.trim()
                 if (!trimmed.contains("@")) {
-                    driveAuthError = "Enter a valid Google email address."
+                    driveAuthError = "Enter a valid email address."
                     return
                 }
                 driveAuthBusy = true
@@ -288,7 +446,7 @@ class MainActivity : ComponentActivity() {
                             }
                         } else {
                             driveAuthBusy = false
-                            driveAuthError = "Unable to open Google consent screen for $trimmed."
+                            driveAuthError = "Unable to open consent screen for $trimmed."
                         }
                     } catch (t: Throwable) {
                         driveAuthBusy = false
@@ -297,7 +455,7 @@ class MainActivity : ComponentActivity() {
                         driveAuthError = if (rawMsg.contains("Unknown", ignoreCase = true) ||
                             rawMsg.contains("account", ignoreCase = true)
                         ) {
-                            "Account \"$trimmed\" is not signed in on this device yet. Tap the Add Account button (+) or use Manual Access Token below."
+                            "Account \"$trimmed\" is not signed in on this device yet. Tap (+) to add it or paste an OAuth Access Token."
                         } else {
                             formatAuthError(t)
                         }
@@ -319,7 +477,7 @@ class MainActivity : ComponentActivity() {
                         completeDriveSignIn(cleanToken, info)
                     } catch (_: GoogleDriveService.AuthExpiredException) {
                         driveAuthBusy = false
-                        driveAuthError = "Access token is invalid or expired. Generate a fresh Drive OAuth 2.0 token."
+                        driveAuthError = "Access token is invalid or expired. Generate a fresh OAuth 2.0 token."
                     } catch (t: Throwable) {
                         driveAuthBusy = false
                         driveAuthError = t.localizedMessage ?: "Could not verify access token."
@@ -327,7 +485,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            fun openAddGoogleAccountSettings() {
+            fun openAddDeviceAccountSettings() {
                 try {
                     val intent = Intent(Settings.ACTION_ADD_ACCOUNT).apply {
                         putExtra(Settings.EXTRA_ACCOUNT_TYPES, arrayOf("com.google"))
@@ -337,7 +495,7 @@ class MainActivity : ComponentActivity() {
                     try {
                         startActivity(Intent(Settings.ACTION_SYNC_SETTINGS))
                     } catch (_: Throwable) {
-                        showToast("Open Android Settings → Accounts to add a Google account")
+                        showToast("Open Android Settings → Accounts to add an account")
                     }
                 }
             }
@@ -348,30 +506,43 @@ class MainActivity : ComponentActivity() {
                 showDriveConnectDialog = true
             }
 
-            suspend fun ingestBitmaps(bitmaps: List<Bitmap>, titleHint: String?, openCropIfSingle: Boolean) {
+            // Ingests newly captured or imported bitmaps, running native C++ edge detection & Printer Pro v2 processing
+            suspend fun ingestBitmaps(
+                bitmaps: List<Bitmap>,
+                titleHint: String?,
+                openCropIfSingle: Boolean,
+                folderHint: String? = null
+            ) {
                 if (bitmaps.isEmpty()) return
                 val currentSettings = appSettings
                 processing = true
                 try {
-                    val created = withContext(Dispatchers.Default) {
-                        bitmaps.map { bmp ->
-                            val srcPath = ScanStorage.saveBitmapFile(this@MainActivity, "src", bmp, 94)
-                            val mesh = if (currentSettings.autoDetectEdges) {
+                    val created = mutableListOf<ScanPage>()
+                    for (bmp in bitmaps) {
+                        val srcPath = withContext(Dispatchers.IO) {
+                            ScanStorage.saveBitmapFile(this@MainActivity, "src", bmp, 94)
+                        }
+                        val mesh = withContext(Dispatchers.Default) {
+                            if (currentSettings.autoDetectEdges) {
                                 NativeScannerEngine.detectEdges(bmp)
                             } else {
                                 EdgeMesh.default8Point()
                             }
-                            val processedBmp = NativeScannerEngine.warpAndFilter(
-                                source = bmp,
-                                mesh = mesh,
-                                filter = currentSettings.defaultFilter,
-                                brightness = 0f,
-                                contrast = 0f,
-                                sharpness = 28f,
-                                flatbedDewarp = currentSettings.flatbedDewarp
-                            )
-                            val outPath = ScanStorage.saveBitmapFile(this@MainActivity, "out", processedBmp, 92)
-                            processedBmp.recycle()
+                        }
+                        val processedBmp = processPageBitmap(
+                            source = bmp,
+                            mesh = mesh,
+                            filter = currentSettings.defaultFilter,
+                            brightness = 0f,
+                            contrast = 0f,
+                            sharpness = 28f,
+                            flatbedDewarp = currentSettings.flatbedDewarp
+                        )
+                        val outPath = withContext(Dispatchers.IO) {
+                            ScanStorage.saveBitmapFile(this@MainActivity, "out", processedBmp, 93)
+                        }
+                        processedBmp.recycle()
+                        created.add(
                             ScanPage(
                                 sourcePath = srcPath,
                                 processedPath = outPath,
@@ -380,22 +551,58 @@ class MainActivity : ComponentActivity() {
                                 sharpness = 28f,
                                 flatbedDewarp = currentSettings.flatbedDewarp
                             )
-                        }
+                        )
                     }
 
                     if (pages.isEmpty()) {
                         documentTitle = titleHint?.takeIf { it.isNotBlank() }
                             ?: currentSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
+                        documentFolder = folderHint ?: "General"
                         activeDocId = UUID.randomUUID().toString()
+                        openedFromLibrary = false
+                    } else if (folderHint != null) {
+                        documentFolder = folderHint
                     }
 
                     val nextIdx = pages.size
                     pages = pages + created
                     activePageIndex = nextIdx
                     activeTab = AppTab.SCANNER
-                    scannerStage = if (openCropIfSingle && created.size == 1) ScannerStage.CROP else ScannerStage.ENHANCE
+                    scannerStage = if (openCropIfSingle && created.size == 1) {
+                        ScannerStage.CROP
+                    } else {
+                        ScannerStage.ENHANCE
+                    }
                 } finally {
                     processing = false
+                }
+            }
+
+            // Decodes multiple image/PDF URIs with full EXIF auto-rotation
+            suspend fun decodeUrisToBitmaps(uris: List<Uri>): List<Bitmap> = withContext(Dispatchers.IO) {
+                val list = mutableListOf<Bitmap>()
+                for (uri in uris) {
+                    val mime = contentResolver.getType(uri) ?: ""
+                    if (mime == "application/pdf") {
+                        list.addAll(PdfUtils.renderPdfUriToBitmaps(this@MainActivity, uri, 14))
+                    } else {
+                        PdfUtils.decodeUriWithExif(this@MainActivity, uri, 2200)?.let { list.add(it) }
+                    }
+                }
+                list
+            }
+
+            // Handle incoming Share-In intents (images/PDFs shared from Gallery, WhatsApp, or Files)
+            val sharedUris = incomingSharedUris.value
+            LaunchedEffect(sharedUris) {
+                if (sharedUris.isNotEmpty()) {
+                    incomingSharedUris.value = emptyList()
+                    val bitmaps = decodeUrisToBitmaps(sharedUris)
+                    if (bitmaps.isNotEmpty()) {
+                        pages = emptyList()
+                        activePageIndex = 0
+                        ingestBitmaps(bitmaps, "Shared Scan", bitmaps.size == 1)
+                    }
                 }
             }
 
@@ -404,20 +611,7 @@ class MainActivity : ComponentActivity() {
             ) { uris: List<Uri> ->
                 if (uris.isEmpty()) return@rememberLauncherForActivityResult
                 scope.launch {
-                    val bitmaps = withContext(Dispatchers.IO) {
-                        val list = mutableListOf<Bitmap>()
-                        for (uri in uris) {
-                            val mime = contentResolver.getType(uri) ?: ""
-                            if (mime == "application/pdf") {
-                                list.addAll(PdfUtils.renderPdfUriToBitmaps(this@MainActivity, uri, 12))
-                            } else {
-                                contentResolver.openInputStream(uri)?.use { stream ->
-                                    BitmapFactory.decodeStream(stream)?.let { list.add(it) }
-                                }
-                            }
-                        }
-                        list
-                    }
+                    val bitmaps = decodeUrisToBitmaps(uris)
                     ingestBitmaps(bitmaps, null, bitmaps.size == 1)
                 }
             }
@@ -436,7 +630,34 @@ class MainActivity : ComponentActivity() {
                 startActivity(Intent.createChooser(shareIntent, "Share Scanned PDF"))
             }
 
-            fun exportDocToDrive(docPages: List<ScanPage>, title: String, quality: PdfQuality) {
+            fun shareImageFiles(imageFiles: List<File>) {
+                if (imageFiles.isEmpty()) return
+                val uris = ArrayList<Uri>(imageFiles.map { file ->
+                    FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+                })
+                val shareIntent = if (uris.size == 1) {
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = "image/jpeg"
+                        putExtra(Intent.EXTRA_STREAM, uris.first())
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                } else {
+                    Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                        type = "image/jpeg"
+                        putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                }
+                startActivity(Intent.createChooser(shareIntent, "Share Scanned Images"))
+            }
+
+            fun exportDocToDrive(
+                docPages: List<ScanPage>,
+                title: String,
+                quality: PdfQuality,
+                targetSize: TargetPdfSize = TargetPdfSize.NONE,
+                watermark: String = ""
+            ) {
                 val action: (String) -> Unit = { token ->
                     scope.launch {
                         driveUploading = true
@@ -447,7 +668,9 @@ class MainActivity : ComponentActivity() {
                                     pages = docPages,
                                     title = title,
                                     quality = quality,
-                                    pageSetup = appSettings.pageSetup
+                                    pageSetup = appSettings.pageSetup,
+                                    targetSize = targetSize,
+                                    watermarkText = watermark
                                 )
                             }
                             val folderId = GoogleDriveService.ensureLumenScanFolder(token)
@@ -461,15 +684,17 @@ class MainActivity : ComponentActivity() {
                                 id = activeDocId,
                                 title = title.trim().ifEmpty { "Scanned Document" },
                                 pages = docPages,
-                                driveFileId = uploaded.id
+                                driveFileId = uploaded.id,
+                                folder = documentFolder
                             )
                             libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
-                            showToast("Exported ${uploaded.name} to Google Drive")
+                            ScanStorage.saveDraft(this@MainActivity, null)
+                            showToast("Uploaded ${uploaded.name} to Cloud Drive")
                         } catch (_: GoogleDriveService.AuthExpiredException) {
                             driveToken = null
-                            showToast("Google Drive session expired. Please sign in again.")
+                            showToast("Cloud Drive session expired. Please sign in again.")
                         } catch (e: Exception) {
-                            showToast(e.message ?: "Google Drive export failed")
+                            showToast(e.message ?: "Cloud Drive upload failed")
                         } finally {
                             driveUploading = false
                         }
@@ -479,12 +704,69 @@ class MainActivity : ComponentActivity() {
                 if (currentToken != null) action(currentToken) else promptDriveAuth(action)
             }
 
+            // Full-screen work stages hide bottom navigation bar so Crop & Filter Studio maximize vertical space
+            val isFullScreenWork = activeTab == AppTab.SCANNER &&
+                (scannerStage == ScannerStage.CROP ||
+                    scannerStage == ScannerStage.ENHANCE ||
+                    scannerStage == ScannerStage.EXPORT_HUB)
+
+            fun handleStepBack() {
+                when (activeTab) {
+                    AppTab.SCANNER -> when (scannerStage) {
+                        ScannerStage.EXPORT_HUB -> scannerStage = ScannerStage.ENHANCE
+                        ScannerStage.ENHANCE -> {
+                            if (openedFromLibrary) {
+                                activeTab = AppTab.LIBRARY
+                            } else if (pages.isNotEmpty()) {
+                                scannerStage = ScannerStage.CROP
+                            } else {
+                                scannerStage = ScannerStage.CAPTURE
+                            }
+                        }
+                        ScannerStage.CROP -> {
+                            if (openedFromLibrary) {
+                                scannerStage = ScannerStage.ENHANCE
+                            } else {
+                                scannerStage = ScannerStage.CAPTURE
+                            }
+                        }
+                        ScannerStage.CAPTURE -> activeTab = AppTab.LIBRARY
+                    }
+                    AppTab.DRIVE, AppTab.SETTINGS -> activeTab = AppTab.LIBRARY
+                    AppTab.LIBRARY -> {}
+                }
+            }
+
+            // Hardware / gesture Back button follows the natural studio flow instead of exiting the app
+            BackHandler(enabled = activeTab != AppTab.LIBRARY) {
+                handleStepBack()
+            }
+
             LumenScanTheme(darkTheme = appSettings.darkTheme) {
                 Scaffold(
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     topBar = {
                         TopAppBar(
-                            title = { Text("LumenScan") },
+                            navigationIcon = {
+                                if (isFullScreenWork) {
+                                    IconButton(onClick = { handleStepBack() }) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = "Back"
+                                        )
+                                    }
+                                }
+                            },
+                            title = {
+                                Text(
+                                    text = when {
+                                        activeTab == AppTab.SCANNER && scannerStage == ScannerStage.CROP -> "Adjust Crop"
+                                        activeTab == AppTab.SCANNER && scannerStage == ScannerStage.ENHANCE -> "Filter Studio"
+                                        activeTab == AppTab.SCANNER && scannerStage == ScannerStage.EXPORT_HUB -> "Export Document"
+                                        else -> "LumenScan"
+                                    }
+                                )
+                            },
                             actions = {
                                 IconButton(onClick = {
                                     updateSettings(appSettings.copy(darkTheme = !appSettings.darkTheme))
@@ -505,6 +787,8 @@ class MainActivity : ComponentActivity() {
                                     activePageIndex = 0
                                     activeDocId = UUID.randomUUID().toString()
                                     documentTitle = appSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
+                                    documentFolder = "General"
+                                    openedFromLibrary = false
                                     activeTab = AppTab.SCANNER
                                     scannerStage = ScannerStage.CAPTURE
                                 },
@@ -516,31 +800,33 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     bottomBar = {
-                        NavigationBar {
-                            NavigationBarItem(
-                                selected = activeTab == AppTab.LIBRARY,
-                                onClick = { activeTab = AppTab.LIBRARY },
-                                icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
-                                label = { Text("Library") }
-                            )
-                            NavigationBarItem(
-                                selected = activeTab == AppTab.SCANNER,
-                                onClick = { activeTab = AppTab.SCANNER },
-                                icon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
-                                label = { Text("Scanner") }
-                            )
-                            NavigationBarItem(
-                                selected = activeTab == AppTab.DRIVE,
-                                onClick = { activeTab = AppTab.DRIVE },
-                                icon = { Icon(Icons.Default.Cloud, contentDescription = null) },
-                                label = { Text("Drive") }
-                            )
-                            NavigationBarItem(
-                                selected = activeTab == AppTab.SETTINGS,
-                                onClick = { activeTab = AppTab.SETTINGS },
-                                icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                                label = { Text("Settings") }
-                            )
+                        if (!isFullScreenWork) {
+                            NavigationBar {
+                                NavigationBarItem(
+                                    selected = activeTab == AppTab.LIBRARY,
+                                    onClick = { activeTab = AppTab.LIBRARY },
+                                    icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+                                    label = { Text("Library") }
+                                )
+                                NavigationBarItem(
+                                    selected = activeTab == AppTab.SCANNER,
+                                    onClick = { activeTab = AppTab.SCANNER },
+                                    icon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
+                                    label = { Text("Scanner") }
+                                )
+                                NavigationBarItem(
+                                    selected = activeTab == AppTab.DRIVE,
+                                    onClick = { activeTab = AppTab.DRIVE },
+                                    icon = { Icon(Icons.Default.Cloud, contentDescription = null) },
+                                    label = { Text("Drive") }
+                                )
+                                NavigationBarItem(
+                                    selected = activeTab == AppTab.SETTINGS,
+                                    onClick = { activeTab = AppTab.SETTINGS },
+                                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                                    label = { Text("Settings") }
+                                )
+                            }
                         }
                     }
                 ) { innerPadding ->
@@ -566,6 +852,59 @@ class MainActivity : ComponentActivity() {
                                                 )
                                             }
                                         },
+                                        onIdCardCaptured = { frontBmp, backBmp ->
+                                            scope.launch {
+                                                processing = true
+                                                try {
+                                                    val merged = withContext(Dispatchers.Default) {
+                                                        val frontMesh = NativeScannerEngine.detectEdges(frontBmp)
+                                                        val backMesh = NativeScannerEngine.detectEdges(backBmp)
+                                                        val pFront = NativeScannerEngine.warpAndFilter(
+                                                            source = frontBmp,
+                                                            mesh = frontMesh,
+                                                            filter = FilterMode.MAGIC_COLOR,
+                                                            brightness = 0f,
+                                                            contrast = 6f,
+                                                            sharpness = 26f,
+                                                            flatbedDewarp = true
+                                                        )
+                                                        val pBack = NativeScannerEngine.warpAndFilter(
+                                                            source = backBmp,
+                                                            mesh = backMesh,
+                                                            filter = FilterMode.MAGIC_COLOR,
+                                                            brightness = 0f,
+                                                            contrast = 6f,
+                                                            sharpness = 26f,
+                                                            flatbedDewarp = true
+                                                        )
+                                                        frontBmp.recycle()
+                                                        backBmp.recycle()
+                                                        val sheet = PdfUtils.mergeIdCardBitmaps(pFront, pBack)
+                                                        pFront.recycle()
+                                                        pBack.recycle()
+                                                        sheet
+                                                    }
+                                                    ingestBitmaps(
+                                                        bitmaps = listOf(merged),
+                                                        titleHint = "ID Card (Front & Back)",
+                                                        openCropIfSingle = false,
+                                                        folderHint = "IDs"
+                                                    )
+                                                } finally {
+                                                    processing = false
+                                                }
+                                            }
+                                        },
+                                        onBookSpreadCaptured = { splitPages ->
+                                            scope.launch {
+                                                ingestBitmaps(
+                                                    bitmaps = splitPages,
+                                                    titleHint = "Book Scan (${splitPages.size} pages)",
+                                                    openCropIfSingle = false,
+                                                    folderHint = "Notes"
+                                                )
+                                            }
+                                        },
                                         onPickFilesClick = {
                                             filePickerLauncher.launch(arrayOf("image/*", "application/pdf"))
                                         }
@@ -575,7 +914,7 @@ class MainActivity : ComponentActivity() {
                                         val page = pages.getOrNull(activePageIndex)
                                         val srcBmp = remember(page?.sourcePath, page?.rotation) {
                                             page?.let {
-                                                ScanStorage.decodeSampledBitmap(it.sourcePath, 1600)
+                                                ScanStorage.decodeSampledBitmap(it.sourcePath, 1800)
                                                     ?.let { b -> NativeScannerEngine.rotateBitmap(b, it.rotation) }
                                             }
                                         }
@@ -584,7 +923,11 @@ class MainActivity : ComponentActivity() {
                                                 sourceBitmap = srcBmp,
                                                 mesh = page.mesh,
                                                 darkTheme = appSettings.darkTheme,
+                                                magnetEnabled = appSettings.magnetSnapEnabled,
                                                 applying = processing,
+                                                onMagnetToggle = { enabled ->
+                                                    updateSettings(appSettings.copy(magnetSnapEnabled = enabled))
+                                                },
                                                 onMeshChange = { newMesh ->
                                                     pages = pages.mapIndexed { idx, p ->
                                                         if (idx == activePageIndex) p.copy(mesh = newMesh) else p
@@ -614,20 +957,19 @@ class MainActivity : ComponentActivity() {
                                                     scope.launch {
                                                         processing = true
                                                         try {
-                                                            val outPath = withContext(Dispatchers.Default) {
-                                                                val outBmp = NativeScannerEngine.warpAndFilter(
-                                                                    source = srcBmp,
-                                                                    mesh = page.mesh,
-                                                                    filter = page.filter,
-                                                                    brightness = page.brightness,
-                                                                    contrast = page.contrast,
-                                                                    sharpness = page.sharpness,
-                                                                    flatbedDewarp = page.flatbedDewarp
-                                                                )
-                                                                val p = ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 92)
-                                                                outBmp.recycle()
-                                                                p
+                                                            val outBmp = processPageBitmap(
+                                                                source = srcBmp,
+                                                                mesh = page.mesh,
+                                                                filter = page.filter,
+                                                                brightness = page.brightness,
+                                                                contrast = page.contrast,
+                                                                sharpness = page.sharpness,
+                                                                flatbedDewarp = page.flatbedDewarp
+                                                            )
+                                                            val outPath = withContext(Dispatchers.IO) {
+                                                                ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 93)
                                                             }
+                                                            outBmp.recycle()
                                                             pages = pages.mapIndexed { idx, p ->
                                                                 if (idx == activePageIndex) p.copy(processedPath = outPath) else p
                                                             }
@@ -646,18 +988,59 @@ class MainActivity : ComponentActivity() {
                                         activeIndex = activePageIndex,
                                         documentTitle = documentTitle,
                                         darkTheme = appSettings.darkTheme,
-                                        driveUploading = driveUploading,
-                                        isDriveConnected = driveToken != null,
-                                        defaultQuality = appSettings.defaultQuality,
-                                        pageSetup = appSettings.pageSetup,
-                                        onPageSetupChange = { setup ->
-                                            updateSettings(appSettings.copy(pageSetup = setup))
-                                        },
+                                        processingFilter = processing,
                                         onTitleChange = { documentTitle = it },
                                         onSelectPage = { activePageIndex = it },
+                                        onMovePage = { fromIdx, toIdx ->
+                                            if (fromIdx in pages.indices && toIdx in pages.indices && fromIdx != toIdx) {
+                                                val mutable = pages.toMutableList()
+                                                val item = mutable.removeAt(fromIdx)
+                                                mutable.add(toIdx, item)
+                                                pages = mutable
+                                                activePageIndex = toIdx
+                                            }
+                                        },
                                         onEditCrop = { idx ->
                                             activePageIndex = idx
                                             scannerStage = ScannerStage.CROP
+                                        },
+                                        onRotatePage = { idx ->
+                                            val target = pages.getOrNull(idx) ?: return@FilterStudioScreen
+                                            scope.launch {
+                                                processing = true
+                                                try {
+                                                    val nextRot = (target.rotation + 90) % 360
+                                                    val raw = withContext(Dispatchers.IO) {
+                                                        ScanStorage.decodeSampledBitmap(target.sourcePath, 1800)
+                                                    } ?: return@launch
+                                                    val rotated = NativeScannerEngine.rotateBitmap(raw, nextRot)
+                                                    val nextMesh = withContext(Dispatchers.Default) {
+                                                        NativeScannerEngine.detectEdges(rotated)
+                                                    }
+                                                    val outBmp = processPageBitmap(
+                                                        source = rotated,
+                                                        mesh = nextMesh,
+                                                        filter = target.filter,
+                                                        brightness = target.brightness,
+                                                        contrast = target.contrast,
+                                                        sharpness = target.sharpness,
+                                                        flatbedDewarp = target.flatbedDewarp
+                                                    )
+                                                    val outPath = withContext(Dispatchers.IO) {
+                                                        ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 93)
+                                                    }
+                                                    outBmp.recycle()
+                                                    if (rotated !== raw) rotated.recycle()
+                                                    raw.recycle()
+                                                    pages = pages.mapIndexed { i, p ->
+                                                        if (i == idx) {
+                                                            p.copy(rotation = nextRot, mesh = nextMesh, processedPath = outPath)
+                                                        } else p
+                                                    }
+                                                } finally {
+                                                    processing = false
+                                                }
+                                            }
                                         },
                                         onDeletePage = { idx ->
                                             val next = pages.filterIndexed { i, _ -> i != idx }
@@ -673,26 +1056,105 @@ class MainActivity : ComponentActivity() {
                                         onMergeIdCards = {
                                             if (pages.size == 2) {
                                                 scope.launch {
-                                                    val merged = withContext(Dispatchers.Default) {
-                                                        val b1 = BitmapFactory.decodeFile(pages[0].processedPath)
-                                                        val b2 = BitmapFactory.decodeFile(pages[1].processedPath)
-                                                        val m = PdfUtils.mergeIdCardBitmaps(b1, b2)
-                                                        b1.recycle(); b2.recycle()
-                                                        m
+                                                    processing = true
+                                                    try {
+                                                        val merged = withContext(Dispatchers.Default) {
+                                                            val b1 = BitmapFactory.decodeFile(pages[0].processedPath)
+                                                            val b2 = BitmapFactory.decodeFile(pages[1].processedPath)
+                                                            val m = PdfUtils.mergeIdCardBitmaps(b1, b2)
+                                                            b1.recycle(); b2.recycle()
+                                                            m
+                                                        }
+                                                        pages = emptyList()
+                                                        ingestBitmaps(listOf(merged), "$documentTitle — ID Merged", false, "IDs")
+                                                    } finally {
+                                                        processing = false
                                                     }
-                                                    pages = emptyList()
-                                                    ingestBitmaps(listOf(merged), "$documentTitle — ID Merged", false)
                                                 }
+                                            }
+                                        },
+                                        onSplitCurrentPage = {
+                                            val target = pages.getOrNull(activePageIndex) ?: return@FilterStudioScreen
+                                            scope.launch {
+                                                processing = true
+                                                try {
+                                                    val newPages = withContext(Dispatchers.Default) {
+                                                        val bmp = BitmapFactory.decodeFile(target.processedPath) ?: return@withContext emptyList()
+                                                        val halves = NativeScannerEngine.splitBookSpreadBitmap(bmp)
+                                                        bmp.recycle()
+                                                        halves.map { half ->
+                                                            val srcPath = ScanStorage.saveBitmapFile(this@MainActivity, "src", half, 94)
+                                                            val outPath = ScanStorage.saveBitmapFile(this@MainActivity, "out", half, 93)
+                                                            half.recycle()
+                                                            ScanPage(
+                                                                sourcePath = srcPath,
+                                                                processedPath = outPath,
+                                                                mesh = EdgeMesh.fullFrame(),
+                                                                filter = target.filter,
+                                                                brightness = target.brightness,
+                                                                contrast = target.contrast,
+                                                                sharpness = target.sharpness,
+                                                                flatbedDewarp = target.flatbedDewarp
+                                                            )
+                                                        }
+                                                    }
+                                                    if (newPages.size == 2) {
+                                                        val mutable = pages.toMutableList()
+                                                        mutable.removeAt(activePageIndex)
+                                                        mutable.addAll(activePageIndex, newPages)
+                                                        pages = mutable
+                                                        showToast("Split page into Left & Right pages")
+                                                    }
+                                                } finally {
+                                                    processing = false
+                                                }
+                                            }
+                                        },
+                                        onExtractOcrText = {
+                                            val target = pages.getOrNull(activePageIndex) ?: return@FilterStudioScreen
+                                            showOcrDialog = true
+                                            ocrLoading = true
+                                            ocrResultText = null
+                                            scope.launch {
+                                                val text = withContext(Dispatchers.IO) {
+                                                    val bmp = BitmapFactory.decodeFile(target.processedPath)
+                                                        ?: return@withContext ""
+                                                    val res = OcrUtils.extractText(bmp).getOrDefault("")
+                                                    bmp.recycle()
+                                                    res
+                                                }
+                                                ocrResultText = text
+                                                ocrLoading = false
+                                            }
+                                        },
+                                        onOpenSignatureTool = {
+                                            val target = pages.getOrNull(activePageIndex) ?: return@FilterStudioScreen
+                                            scope.launch {
+                                                val bmp = withContext(Dispatchers.IO) {
+                                                    BitmapFactory.decodeFile(target.processedPath)
+                                                }
+                                                if (bmp != null) signaturePageBitmap = bmp
+                                            }
+                                        },
+                                        onOpenRedactTool = {
+                                            val target = pages.getOrNull(activePageIndex) ?: return@FilterStudioScreen
+                                            scope.launch {
+                                                val bmp = withContext(Dispatchers.IO) {
+                                                    BitmapFactory.decodeFile(target.processedPath)
+                                                }
+                                                if (bmp != null) redactPageBitmap = bmp
                                             }
                                         },
                                         onApplyFilter = { mode, b, c, s, dewarp ->
                                             val target = pages.getOrNull(activePageIndex) ?: return@FilterStudioScreen
                                             scope.launch {
-                                                val outPath = withContext(Dispatchers.Default) {
-                                                    val raw = ScanStorage.decodeSampledBitmap(target.sourcePath, 1600)
-                                                        ?: return@withContext target.processedPath
+                                                processing = true
+                                                try {
+                                                    val raw = withContext(Dispatchers.IO) {
+                                                        ScanStorage.decodeSampledBitmap(target.sourcePath, 1800)
+                                                    } ?: return@launch
                                                     val rotated = NativeScannerEngine.rotateBitmap(raw, target.rotation)
-                                                    val outBmp = NativeScannerEngine.warpAndFilter(
+                                                    val outBmp = processPageBitmap(
                                                         source = rotated,
                                                         mesh = target.mesh,
                                                         filter = mode,
@@ -701,27 +1163,160 @@ class MainActivity : ComponentActivity() {
                                                         sharpness = s,
                                                         flatbedDewarp = dewarp
                                                     )
-                                                    val p = ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 92)
+                                                    val outPath = withContext(Dispatchers.IO) {
+                                                        ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 93)
+                                                    }
                                                     outBmp.recycle()
                                                     if (rotated !== raw) rotated.recycle()
                                                     raw.recycle()
-                                                    p
+                                                    pages = pages.mapIndexed { idx, p ->
+                                                        if (idx == activePageIndex) {
+                                                            p.copy(
+                                                                filter = mode,
+                                                                brightness = b,
+                                                                contrast = c,
+                                                                sharpness = s,
+                                                                flatbedDewarp = dewarp,
+                                                                processedPath = outPath
+                                                            )
+                                                        } else p
+                                                    }
+                                                } finally {
+                                                    processing = false
                                                 }
-                                                pages = pages.mapIndexed { idx, p ->
-                                                    if (idx == activePageIndex) {
-                                                        p.copy(
+                                            }
+                                        },
+                                        onApplyFilterToAll = { mode, b, c, s, dewarp ->
+                                            if (pages.isEmpty()) return@FilterStudioScreen
+                                            scope.launch {
+                                                processing = true
+                                                try {
+                                                    val updated = mutableListOf<ScanPage>()
+                                                    for (p in pages) {
+                                                        val raw = withContext(Dispatchers.IO) {
+                                                            ScanStorage.decodeSampledBitmap(p.sourcePath, 1800)
+                                                        }
+                                                        if (raw == null) {
+                                                            updated.add(p)
+                                                            continue
+                                                        }
+                                                        val rotated = NativeScannerEngine.rotateBitmap(raw, p.rotation)
+                                                        val outBmp = processPageBitmap(
+                                                            source = rotated,
+                                                            mesh = p.mesh,
                                                             filter = mode,
                                                             brightness = b,
                                                             contrast = c,
                                                             sharpness = s,
-                                                            flatbedDewarp = dewarp,
-                                                            processedPath = outPath
+                                                            flatbedDewarp = dewarp
                                                         )
-                                                    } else p
+                                                        val outPath = withContext(Dispatchers.IO) {
+                                                            ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 93)
+                                                        }
+                                                        outBmp.recycle()
+                                                        if (rotated !== raw) rotated.recycle()
+                                                        raw.recycle()
+                                                        updated.add(
+                                                            p.copy(
+                                                                filter = mode,
+                                                                brightness = b,
+                                                                contrast = c,
+                                                                sharpness = s,
+                                                                flatbedDewarp = dewarp,
+                                                                processedPath = outPath
+                                                            )
+                                                        )
+                                                    }
+                                                    pages = updated
+                                                    showToast("Applied ${mode.label} to all ${updated.size} pages")
+                                                } finally {
+                                                    processing = false
                                                 }
                                             }
                                         },
-                                        onSharePdf = { quality ->
+                                        onFinishToExportHub = {
+                                            scannerStage = ScannerStage.EXPORT_HUB
+                                        }
+                                    )
+
+                                    ScannerStage.EXPORT_HUB -> DocumentExportHubScreen(
+                                        pages = pages,
+                                        documentTitle = documentTitle,
+                                        documentFolder = documentFolder,
+                                        darkTheme = appSettings.darkTheme,
+                                        defaultQuality = appSettings.defaultQuality,
+                                        defaultWatermark = appSettings.defaultWatermark,
+                                        pageSetup = appSettings.pageSetup,
+                                        driveUploading = driveUploading,
+                                        isDriveConnected = driveToken != null,
+                                        onTitleChange = { documentTitle = it },
+                                        onFolderChange = { documentFolder = it },
+                                        onPageSetupChange = { setup ->
+                                            updateSettings(appSettings.copy(pageSetup = setup))
+                                        },
+                                        onEditPageInStudio = { idx ->
+                                            activePageIndex = idx
+                                            scannerStage = ScannerStage.ENHANCE
+                                        },
+                                        onAddMorePages = {
+                                            scannerStage = ScannerStage.CAPTURE
+                                        },
+                                        onSaveToGalleryJpg = { quality, watermark ->
+                                            scope.launch {
+                                                val savedCount = withContext(Dispatchers.IO) {
+                                                    PdfUtils.savePagesToGallery(
+                                                        context = this@MainActivity,
+                                                        pages = pages,
+                                                        title = documentTitle,
+                                                        quality = quality,
+                                                        watermarkText = watermark
+                                                    )
+                                                }
+                                                showToast(
+                                                    if (savedCount > 0) "Saved $savedCount JPG image(s) to Gallery → LumenScan"
+                                                    else "Failed to save images to Gallery"
+                                                )
+                                            }
+                                        },
+                                        onSavePdfToDownloads = { quality, targetSize, watermark ->
+                                            scope.launch {
+                                                val ok = withContext(Dispatchers.IO) {
+                                                    val pdf = PdfUtils.exportPagesToPdfFile(
+                                                        context = this@MainActivity,
+                                                        pages = pages,
+                                                        title = documentTitle,
+                                                        quality = quality,
+                                                        pageSetup = appSettings.pageSetup,
+                                                        targetSize = targetSize,
+                                                        watermarkText = watermark
+                                                    )
+                                                    PdfUtils.savePdfToDownloads(
+                                                        context = this@MainActivity,
+                                                        sourcePdf = pdf,
+                                                        displayName = PdfUtils.sanitizeFilename(documentTitle, "LumenScan")
+                                                    )
+                                                }
+                                                showToast(
+                                                    if (ok) "Saved PDF to Downloads → LumenScan"
+                                                    else "Could not save PDF to Downloads"
+                                                )
+                                            }
+                                        },
+                                        onShareJpg = { quality, watermark ->
+                                            scope.launch {
+                                                val jpgs = withContext(Dispatchers.IO) {
+                                                    PdfUtils.exportPagesToJpegFiles(
+                                                        context = this@MainActivity,
+                                                        pages = pages,
+                                                        title = documentTitle,
+                                                        quality = quality,
+                                                        watermarkText = watermark
+                                                    )
+                                                }
+                                                shareImageFiles(jpgs)
+                                            }
+                                        },
+                                        onSharePdf = { quality, targetSize, watermark ->
                                             scope.launch {
                                                 val pdfFile = withContext(Dispatchers.IO) {
                                                     PdfUtils.exportPagesToPdfFile(
@@ -729,24 +1324,62 @@ class MainActivity : ComponentActivity() {
                                                         pages = pages,
                                                         title = documentTitle,
                                                         quality = quality,
-                                                        pageSetup = appSettings.pageSetup
+                                                        pageSetup = appSettings.pageSetup,
+                                                        targetSize = targetSize,
+                                                        watermarkText = watermark
                                                     )
                                                 }
                                                 sharePdfFile(pdfFile)
                                             }
                                         },
-                                        onExportToDrive = { quality ->
-                                            exportDocToDrive(pages, documentTitle, quality)
+                                        onSaveViaSystemPicker = { quality, targetSize, watermark ->
+                                            scope.launch {
+                                                val pdfFile = withContext(Dispatchers.IO) {
+                                                    PdfUtils.exportPagesToPdfFile(
+                                                        context = this@MainActivity,
+                                                        pages = pages,
+                                                        title = documentTitle,
+                                                        quality = quality,
+                                                        pageSetup = appSettings.pageSetup,
+                                                        targetSize = targetSize,
+                                                        watermarkText = watermark
+                                                    )
+                                                }
+                                                pendingSystemSavePdf = pdfFile
+                                                val suggested = "${PdfUtils.sanitizeFilename(documentTitle, "LumenScan")}.pdf"
+                                                createSystemPdfLauncher.launch(suggested)
+                                            }
+                                        },
+                                        onUploadDirectDrive = { quality, targetSize, watermark ->
+                                            exportDocToDrive(pages, documentTitle, quality, targetSize, watermark)
+                                        },
+                                        onPrintPdf = { quality, targetSize, watermark ->
+                                            scope.launch {
+                                                val pdfFile = withContext(Dispatchers.IO) {
+                                                    PdfUtils.exportPagesToPdfFile(
+                                                        context = this@MainActivity,
+                                                        pages = pages,
+                                                        title = documentTitle,
+                                                        quality = quality,
+                                                        pageSetup = appSettings.pageSetup,
+                                                        targetSize = targetSize,
+                                                        watermarkText = watermark
+                                                    )
+                                                }
+                                                PdfUtils.printPdfFile(this@MainActivity, pdfFile, documentTitle)
+                                            }
                                         },
                                         onSaveToLibrary = {
                                             val saved = SavedDocument(
                                                 id = activeDocId,
                                                 title = documentTitle.trim().ifEmpty { "Scanned Document" },
-                                                pages = pages
+                                                pages = pages,
+                                                folder = documentFolder
                                             )
                                             libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
+                                            ScanStorage.saveDraft(this@MainActivity, null)
                                             activeTab = AppTab.LIBRARY
-                                            showToast("Saved \"${saved.title}\" to library")
+                                            showToast("Saved \"${saved.title}\" to ${saved.folder}")
                                         }
                                     )
                                 }
@@ -760,10 +1393,22 @@ class MainActivity : ComponentActivity() {
                                 onOpenDocument = { doc ->
                                     activeDocId = doc.id
                                     documentTitle = doc.title
+                                    documentFolder = doc.folder
                                     pages = doc.pages
                                     activePageIndex = 0
+                                    openedFromLibrary = true
                                     activeTab = AppTab.SCANNER
                                     scannerStage = ScannerStage.ENHANCE
+                                },
+                                onOpenExportHub = { doc ->
+                                    activeDocId = doc.id
+                                    documentTitle = doc.title
+                                    documentFolder = doc.folder
+                                    pages = doc.pages
+                                    activePageIndex = 0
+                                    openedFromLibrary = true
+                                    activeTab = AppTab.SCANNER
+                                    scannerStage = ScannerStage.EXPORT_HUB
                                 },
                                 onSharePdfFile = { pdfFile ->
                                     sharePdfFile(pdfFile)
@@ -776,7 +1421,8 @@ class MainActivity : ComponentActivity() {
                                                 pages = doc.pages,
                                                 title = doc.title,
                                                 quality = appSettings.defaultQuality,
-                                                pageSetup = appSettings.pageSetup
+                                                pageSetup = appSettings.pageSetup,
+                                                watermarkText = appSettings.defaultWatermark
                                             )
                                         }
                                         sharePdfFile(pdf)
@@ -784,6 +1430,27 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onUploadDocumentToDrive = { doc, quality ->
                                     exportDocToDrive(doc.pages, doc.title, quality)
+                                },
+                                onMergeDocuments = { selectedDocs ->
+                                    val combinedPages = selectedDocs.flatMap { it.pages }
+                                    if (combinedPages.isNotEmpty()) {
+                                        val mergedDoc = SavedDocument(
+                                            id = UUID.randomUUID().toString(),
+                                            title = "Merged Scan (${combinedPages.size} pages)",
+                                            pages = combinedPages,
+                                            folder = selectedDocs.firstOrNull()?.folder ?: "General"
+                                        )
+                                        libraryDocs = ScanStorage.saveDocument(this@MainActivity, mergedDoc)
+                                        activeDocId = mergedDoc.id
+                                        documentTitle = mergedDoc.title
+                                        documentFolder = mergedDoc.folder
+                                        pages = mergedDoc.pages
+                                        activePageIndex = 0
+                                        openedFromLibrary = true
+                                        activeTab = AppTab.SCANNER
+                                        scannerStage = ScannerStage.EXPORT_HUB
+                                        showToast("Merged ${selectedDocs.size} documents (${combinedPages.size} pages)")
+                                    }
                                 },
                                 onDeleteDocument = { docId ->
                                     libraryDocs = ScanStorage.deleteDocument(this@MainActivity, docId)
@@ -794,6 +1461,8 @@ class MainActivity : ComponentActivity() {
                                     activePageIndex = 0
                                     activeDocId = UUID.randomUUID().toString()
                                     documentTitle = appSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
+                                    documentFolder = "General"
+                                    openedFromLibrary = false
                                     activeTab = AppTab.SCANNER
                                     scannerStage = ScannerStage.CAPTURE
                                 },
@@ -802,6 +1471,8 @@ class MainActivity : ComponentActivity() {
                                     activePageIndex = 0
                                     activeDocId = UUID.randomUUID().toString()
                                     documentTitle = appSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
+                                    documentFolder = "General"
+                                    openedFromLibrary = false
                                     filePickerLauncher.launch(arrayOf("image/*", "application/pdf"))
                                 }
                             )
@@ -815,18 +1486,27 @@ class MainActivity : ComponentActivity() {
                                 onConnectAutomatic = { requestAutomaticDriveAuth() },
                                 onConnectManualEmail = { email -> requestManualEmailDriveAuth(email) },
                                 onConnectManualToken = { token -> requestManualTokenDriveAuth(token) },
-                                onAddDeviceAccount = { openAddGoogleAccountSettings() },
+                                onAddDeviceAccount = { openAddDeviceAccountSettings() },
+                                onOpenSystemDrivePicker = {
+                                    pages = emptyList()
+                                    activePageIndex = 0
+                                    activeDocId = UUID.randomUUID().toString()
+                                    documentTitle = appSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
+                                    documentFolder = "General"
+                                    openedFromLibrary = false
+                                    filePickerLauncher.launch(arrayOf("image/*", "application/pdf"))
+                                },
                                 onCopyFeedback = { msg -> showToast(msg) },
                                 onSignOut = {
                                     driveToken = null
                                     driveAccountInfo = null
                                     driveAuthError = null
-                                    showToast("Signed out of Google Drive")
+                                    showToast("Signed out of Cloud Drive")
                                 },
                                 onTokenExpired = {
                                     driveToken = null
                                     driveAccountInfo = null
-                                    showToast("Google Drive session expired. Please sign in again.")
+                                    showToast("Cloud Drive session expired. Please sign in again.")
                                 },
                                 onImportBitmaps = { title, bmps ->
                                     scope.launch {
@@ -847,6 +1527,109 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // Unsaved Scan Draft Recovery Dialog
+                val draft = recoverableDraft
+                if (draft != null) {
+                    AlertDialog(
+                        onDismissRequest = { recoverableDraft = null },
+                        title = { Text("Restore Unsaved Scan?") },
+                        text = {
+                            Text("You have an unsaved scan \"${draft.title}\" with ${draft.pages.size} page(s). Would you like to continue editing it?")
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    activeDocId = draft.id
+                                    documentTitle = draft.title
+                                    documentFolder = draft.folder
+                                    pages = draft.pages
+                                    activePageIndex = 0
+                                    openedFromLibrary = false
+                                    recoverableDraft = null
+                                    activeTab = AppTab.SCANNER
+                                    scannerStage = ScannerStage.ENHANCE
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep)
+                            ) {
+                                Text("Restore", color = Color.White)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = {
+                                ScanStorage.saveDraft(this@MainActivity, null)
+                                recoverableDraft = null
+                            }) {
+                                Text("Discard")
+                            }
+                        }
+                    )
+                }
+
+                // OCR Text Extraction Dialog
+                if (showOcrDialog) {
+                    OcrTextResultDialog(
+                        loading = ocrLoading,
+                        extractedText = ocrResultText,
+                        onDismiss = { showOcrDialog = false },
+                        onCopiedFeedback = { msg -> showToast(msg) }
+                    )
+                }
+
+                // E-Signature Placement Dialog
+                val sigTargetBmp = signaturePageBitmap
+                if (sigTargetBmp != null) {
+                    SignatureStampDialog(
+                        pageBitmap = sigTargetBmp,
+                        darkTheme = appSettings.darkTheme,
+                        onDismiss = {
+                            sigTargetBmp.recycle()
+                            signaturePageBitmap = null
+                        },
+                        onApplyStampedBitmap = { stamped ->
+                            sigTargetBmp.recycle()
+                            signaturePageBitmap = null
+                            scope.launch {
+                                val outPath = withContext(Dispatchers.IO) {
+                                    ScanStorage.saveBitmapFile(this@MainActivity, "out", stamped, 94)
+                                }
+                                stamped.recycle()
+                                pages = pages.mapIndexed { idx, p ->
+                                    if (idx == activePageIndex) p.copy(processedPath = outPath) else p
+                                }
+                                showToast("Applied E-Signature to page ${activePageIndex + 1}")
+                            }
+                        }
+                    )
+                }
+
+                // Whiteout & Privacy Redact Brush Dialog
+                val redactTargetBmp = redactPageBitmap
+                if (redactTargetBmp != null) {
+                    WhiteoutRedactDialog(
+                        pageBitmap = redactTargetBmp,
+                        darkTheme = appSettings.darkTheme,
+                        onDismiss = {
+                            redactTargetBmp.recycle()
+                            redactPageBitmap = null
+                        },
+                        onApplyEditedBitmap = { cleaned ->
+                            redactTargetBmp.recycle()
+                            redactPageBitmap = null
+                            scope.launch {
+                                val outPath = withContext(Dispatchers.IO) {
+                                    ScanStorage.saveBitmapFile(this@MainActivity, "out", cleaned, 94)
+                                }
+                                cleaned.recycle()
+                                pages = pages.mapIndexed { idx, p ->
+                                    if (idx == activePageIndex) p.copy(processedPath = outPath) else p
+                                }
+                                showToast("Applied cleanup to page ${activePageIndex + 1}")
+                            }
+                        }
+                    )
+                }
+
+                // Cloud Drive Connect Modal (triggered when uploading from Export Hub or Library without an active session)
                 if (showDriveConnectDialog) {
                     AlertDialog(
                         onDismissRequest = {
@@ -863,7 +1646,12 @@ class MainActivity : ComponentActivity() {
                                 onConnectAutomatic = { requestAutomaticDriveAuth() },
                                 onConnectManualEmail = { email -> requestManualEmailDriveAuth(email) },
                                 onConnectManualToken = { token -> requestManualTokenDriveAuth(token) },
-                                onAddDeviceAccount = { openAddGoogleAccountSettings() },
+                                onAddDeviceAccount = { openAddDeviceAccountSettings() },
+                                onOpenSystemDrivePicker = {
+                                    showDriveConnectDialog = false
+                                    pendingDriveAction = null
+                                    filePickerLauncher.launch(arrayOf("image/*", "application/pdf"))
+                                },
                                 onCopyFeedback = { msg -> showToast(msg) }
                             )
                         },

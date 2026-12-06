@@ -10,13 +10,31 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+data class MagnetSnapResult(
+    val x: Float,
+    val y: Float,
+    val confidence: Float
+) {
+    val snapped: Boolean get() = confidence > 0.1f
+}
+
 object NativeScannerEngine {
     init {
         System.loadLibrary("lumenscan_native")
     }
 
+    // Detects document boundary using connected-component paper mask and 4-line intersections
     external fun nativeDetectEdges(bitmap: Bitmap): FloatArray
 
+    // Magnetically snaps a handle coordinate to the strongest nearby paper border gradient
+    external fun nativeSnapPointToEdge(
+        bitmap: Bitmap,
+        normX: Float,
+        normY: Float,
+        radiusNorm: Float
+    ): FloatArray
+
+    // Executes perspective + curved Coons-patch warp, flatbed deskew/dewarp, and clarity filtering
     external fun nativeWarpAndFilter(
         srcBitmap: Bitmap,
         topPts: FloatArray,
@@ -28,9 +46,11 @@ object NativeScannerEngine {
         contrast: Float,
         sharpness: Float,
         flatbedDewarp: Boolean,
+        ocrSkewHintDeg: Float,
         outBitmap: Bitmap
     )
 
+    // Runs C++ paper detection and converts returned normalized floats into an 8-point EdgeMesh
     fun detectEdges(bitmap: Bitmap): EdgeMesh {
         val rgba = ensureArgb8888(bitmap)
         val raw = nativeDetectEdges(rgba)
@@ -50,6 +70,21 @@ object NativeScannerEngine {
         )
     }
 
+    // Queries native gradient engine to magnetically snap a dragged handle onto the nearest paper edge
+    fun snapPointToEdge(
+        bitmap: Bitmap,
+        normX: Float,
+        normY: Float,
+        radiusNorm: Float = 0.045f
+    ): MagnetSnapResult {
+        val rgba = ensureArgb8888(bitmap)
+        val raw = nativeSnapPointToEdge(rgba, normX, normY, radiusNorm)
+        if (rgba !== bitmap) rgba.recycle()
+        if (raw.size < 3) return MagnetSnapResult(normX, normY, 0f)
+        return MagnetSnapResult(raw[0], raw[1], raw[2])
+    }
+
+    // Warps source image through the custom edge mesh and applies flatbed deskew + clarity filter
     fun warpAndFilter(
         source: Bitmap,
         mesh: EdgeMesh,
@@ -58,7 +93,8 @@ object NativeScannerEngine {
         contrast: Float,
         sharpness: Float,
         flatbedDewarp: Boolean = true,
-        maxOutputDim: Int = 1800
+        ocrSkewHintDeg: Float = 0f,
+        maxOutputDim: Int = 2000
     ): Bitmap {
         val rgba = ensureArgb8888(source)
         val sw = rgba.width.toFloat()
@@ -98,12 +134,29 @@ object NativeScannerEngine {
             contrast = contrast,
             sharpness = sharpness,
             flatbedDewarp = flatbedDewarp,
+            ocrSkewHintDeg = ocrSkewHintDeg,
             outBitmap = outBitmap
         )
         if (rgba !== source) rgba.recycle()
         return outBitmap
     }
 
+    // Splits a two-page book spread along the longer axis into two sequential pages
+    fun splitBookSpreadBitmap(bitmap: Bitmap): List<Bitmap> {
+        return if (bitmap.width >= bitmap.height) {
+            val mid = bitmap.width / 2
+            val left = Bitmap.createBitmap(bitmap, 0, 0, mid, bitmap.height)
+            val right = Bitmap.createBitmap(bitmap, mid, 0, bitmap.width - mid, bitmap.height)
+            listOf(left, right)
+        } else {
+            val mid = bitmap.height / 2
+            val top = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, mid)
+            val bottom = Bitmap.createBitmap(bitmap, 0, mid, bitmap.width, bitmap.height - mid)
+            listOf(top, bottom)
+        }
+    }
+
+    // Rotates bitmap clockwise by multiples of 90 degrees
     fun rotateBitmap(bitmap: Bitmap, degrees: Int): Bitmap {
         if (degrees % 360 == 0) return bitmap
         val matrix = Matrix().apply { postRotate(degrees.toFloat()) }

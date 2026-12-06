@@ -9,6 +9,7 @@ import com.lumenscan.app.model.PageSetupConfig
 import com.lumenscan.app.model.PageSizeOption
 import com.lumenscan.app.model.PdfQuality
 
+// Persists user preferences in SharedPreferences across app restarts
 object AppPreferences {
     private const val PREFS_NAME = "lumenscan_prefs"
 
@@ -36,7 +37,9 @@ object AppPreferences {
             defaultQuality = quality,
             flatbedDewarp = prefs.getBoolean("flatbedDewarp", true),
             autoDetectEdges = prefs.getBoolean("autoDetectEdges", true),
+            magnetSnapEnabled = prefs.getBoolean("magnetSnapEnabled", true),
             defaultDocPrefix = prefs.getString("defaultDocPrefix", "Scanned Document") ?: "Scanned Document",
+            defaultWatermark = prefs.getString("defaultWatermark", "") ?: "",
             pageSetup = PageSetupConfig(
                 pageSize = pageSize,
                 orientation = orientation,
@@ -52,7 +55,9 @@ object AppPreferences {
             .putString("defaultQuality", settings.defaultQuality.name)
             .putBoolean("flatbedDewarp", settings.flatbedDewarp)
             .putBoolean("autoDetectEdges", settings.autoDetectEdges)
+            .putBoolean("magnetSnapEnabled", settings.magnetSnapEnabled)
             .putString("defaultDocPrefix", settings.defaultDocPrefix)
+            .putString("defaultWatermark", settings.defaultWatermark)
             .putString("pageSize", settings.pageSetup.pageSize.name)
             .putString("pageOrientation", settings.pageSetup.orientation.name)
             .putString("pageMargin", settings.pageSetup.margin.name)

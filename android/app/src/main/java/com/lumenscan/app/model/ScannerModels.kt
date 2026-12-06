@@ -12,6 +12,7 @@ enum class EdgeSide {
     TOP, RIGHT, BOTTOM, LEFT
 }
 
+// Multi-point document boundary mesh (4 primary corners + optional curved edge control points)
 data class EdgeMesh(
     // Ordered clockwise: [TL, TR, BR, BL]
     val corners: List<NormPoint>,
@@ -38,6 +39,7 @@ data class EdgeMesh(
     }
 
     companion object {
+        // Default 8-point mesh inset cleanly from image border
         fun default8Point(): EdgeMesh = EdgeMesh(
             corners = listOf(
                 NormPoint(x = 0.08f, y = 0.08f),
@@ -51,6 +53,21 @@ data class EdgeMesh(
             leftPoints = listOf(NormPoint(x = 0.08f, y = 0.5f))
         )
 
+        // Full-frame 100% crop preset (used for All / Auto toggle)
+        fun fullFrame(): EdgeMesh = EdgeMesh(
+            corners = listOf(
+                NormPoint(x = 0.01f, y = 0.01f),
+                NormPoint(x = 0.99f, y = 0.01f),
+                NormPoint(x = 0.99f, y = 0.99f),
+                NormPoint(x = 0.01f, y = 0.99f)
+            ),
+            topPoints = listOf(NormPoint(x = 0.5f, y = 0.01f)),
+            rightPoints = listOf(NormPoint(x = 0.99f, y = 0.5f)),
+            bottomPoints = listOf(NormPoint(x = 0.5f, y = 0.99f)),
+            leftPoints = listOf(NormPoint(x = 0.01f, y = 0.5f))
+        )
+
+        // Minimal 4-corner flat perspective preset
         fun default4Point(): EdgeMesh = EdgeMesh(
             corners = listOf(
                 NormPoint(x = 0.08f, y = 0.08f),
@@ -63,9 +80,9 @@ data class EdgeMesh(
 }
 
 enum class FilterMode(val code: Int, val label: String, val hint: String) {
-    PRINTER(5, "Printer Pro", "Flatbed paper white & crisp text"),
-    MAGIC(1, "Magic Color", "Removes shadows, boosts ink"),
-    BW(2, "B&W Crisp", "Adaptive high-contrast text"),
+    PRINTER(5, "Printer Pro", "Flatbed paper white & laser-crisp text"),
+    MAGIC(1, "Magic Color", "Removes shadows, boosts vivid ink"),
+    BW(2, "B&W Crisp", "Adaptive high-contrast monochrome"),
     GRAYSCALE(3, "Grayscale", "Clean neutral monochrome"),
     ECO(4, "Ink Saver", "Lightened print-friendly B&W"),
     ORIGINAL(0, "Original", "Uncorrected dewarped scan")
@@ -75,6 +92,14 @@ enum class PdfQuality(val label: String, val jpegQuality: Int, val scaleFactor: 
     HIGH("High", 92, 1.0f),
     MEDIUM("Medium", 76, 0.85f),
     COMPACT("Compact", 52, 0.70f)
+}
+
+// Target file size presets for portal uploads (e.g. exam, scholarship, and KYC forms)
+enum class TargetPdfSize(val label: String, val maxBytes: Long) {
+    NONE("No Limit", 0L),
+    KB_200("< 200 KB", 195L * 1024L),
+    KB_500("< 500 KB", 490L * 1024L),
+    MB_1("< 1 MB", 990L * 1024L)
 }
 
 enum class PageSizeOption(val label: String, val shortPts: Int, val longPts: Int) {
@@ -108,7 +133,9 @@ data class AppSettings(
     val defaultQuality: PdfQuality = PdfQuality.HIGH,
     val flatbedDewarp: Boolean = true,
     val autoDetectEdges: Boolean = true,
+    val magnetSnapEnabled: Boolean = true,
     val defaultDocPrefix: String = "Scanned Document",
+    val defaultWatermark: String = "",
     val pageSetup: PageSetupConfig = PageSetupConfig()
 )
 
@@ -130,7 +157,8 @@ data class SavedDocument(
     val title: String,
     val pages: List<ScanPage>,
     val updatedAt: Long = System.currentTimeMillis(),
-    val driveFileId: String? = null
+    val driveFileId: String? = null,
+    val folder: String = "General"
 )
 
 data class DriveFileItem(
@@ -141,3 +169,8 @@ data class DriveFileItem(
     val modifiedTime: String,
     val webViewLink: String? = null
 )
+
+object DocumentFolders {
+    val PRESETS = listOf("All", "General", "Certificates", "IDs", "Bills", "Notes")
+    val ASSIGNABLE = listOf("General", "Certificates", "IDs", "Bills", "Notes")
+}

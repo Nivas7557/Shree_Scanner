@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
@@ -25,6 +27,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.FileUpload
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.PersonAdd
@@ -54,6 +57,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -65,6 +69,7 @@ import com.lumenscan.app.drive.DriveAccountInfo
 import com.lumenscan.app.drive.GoogleDriveService
 import com.lumenscan.app.model.DriveFileItem
 import com.lumenscan.app.ui.theme.GlossPanel
+import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
@@ -79,6 +84,8 @@ enum class DriveAuthMode {
     MANUAL
 }
 
+// Cloud Drive connection panel supporting Zero-Setup System Drive Picker, Automatic sign-in,
+// Manual email/token sign-in, and automatic SHA-1 diagnostics for Error 8 / Error 10 / 28444.
 @Composable
 fun DriveConnectPanel(
     darkTheme: Boolean,
@@ -88,6 +95,7 @@ fun DriveConnectPanel(
     onConnectManualEmail: (String) -> Unit,
     onConnectManualToken: (String) -> Unit,
     onAddDeviceAccount: () -> Unit,
+    onOpenSystemDrivePicker: () -> Unit,
     onCopyFeedback: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -97,11 +105,22 @@ fun DriveConnectPanel(
     var manualToken by remember { mutableStateOf("") }
     val appSha1 = remember { GoogleDriveService.getAppSigningSha1(context) }
 
+    // Detect OAuth console registration errors (Error 8, Error 10, 28444, DEVELOPER_ERROR)
+    val needsOAuthRegistrationHelp = remember(authError) {
+        val msg = authError.orEmpty()
+        msg.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ||
+            msg.contains("Error 8", ignoreCase = true) ||
+            msg.contains("Error 10", ignoreCase = true) ||
+            msg.contains("DEVELOPER_ERROR", ignoreCase = true) ||
+            msg.contains("28444") ||
+            msg.contains("SHA-1", ignoreCase = true)
+    }
+
     GlossPanel(darkTheme = darkTheme, modifier = modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp)
+                .padding(18.dp)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -110,19 +129,36 @@ fun DriveConnectPanel(
                 Icons.Default.Cloud,
                 contentDescription = null,
                 tint = LumenSky,
-                modifier = Modifier.size(40.dp)
+                modifier = Modifier.size(38.dp)
             )
             Text(
-                text = "Connect Google Drive",
+                text = "Cloud Drive Sync",
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
             )
             Text(
-                text = "Choose Automatic to pick from your device's Google accounts, or Manual to enter an email or OAuth access token.",
+                text = "Import PDFs/photos directly via Android's built-in Drive picker (zero setup), or connect your Drive account for in-app folder browsing.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            // Mode selector: Automatic vs Manual
+            // Zero-Setup System Drive / Files Picker button (works without API Console SHA-1)
+            Button(
+                onClick = onOpenSystemDrivePicker,
+                colors = ButtonDefaults.buttonColors(containerColor = LumenEmerald),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    Icons.Default.FolderOpen,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(" Open from Drive / Phone Files (Instant)", color = Color.White, maxLines = 1)
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+            // Mode selector for direct Cloud API sync: Automatic vs Manual
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
@@ -155,7 +191,7 @@ fun DriveConnectPanel(
 
             if (mode == DriveAuthMode.AUTOMATIC) {
                 Text(
-                    text = "Uses your phone's signed-in Google accounts via Google Play Services.",
+                    text = "Uses your phone's signed-in accounts via Android Play Services.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -172,7 +208,7 @@ fun DriveConnectPanel(
                             modifier = Modifier.size(18.dp)
                         )
                     } else {
-                        Text("Pick System Google Account", color = Color.White)
+                        Text("Pick System Account", color = Color.White)
                     }
                 }
             } else {
@@ -180,7 +216,7 @@ fun DriveConnectPanel(
                 OutlinedTextField(
                     value = manualEmail,
                     onValueChange = { manualEmail = it },
-                    label = { Text("Google Account Email") },
+                    label = { Text("Account Email") },
                     placeholder = { Text("name@gmail.com") },
                     leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
                     singleLine = true,
@@ -204,7 +240,7 @@ fun DriveConnectPanel(
                     ) {
                         Icon(
                             Icons.Default.PersonAdd,
-                            contentDescription = "Add Google account to phone",
+                            contentDescription = "Add account to phone",
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -212,9 +248,9 @@ fun DriveConnectPanel(
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-                // Manual Option 2: Direct OAuth Access Token
+                // Manual Option 2: Direct OAuth Access Token (bypasses Android SHA-1 check)
                 Text(
-                    text = "Or connect directly with a Google OAuth 2.0 Access Token (works without Android SHA-1 setup):",
+                    text = "Or paste an OAuth 2.0 Access Token directly (works without Android SHA-1 setup):",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth()
@@ -244,11 +280,30 @@ fun DriveConnectPanel(
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (appSha1 != null && (authError.contains("SHA-1", ignoreCase = true) ||
-                        authError.contains("10") ||
-                        authError.contains("DEVELOPER_ERROR", ignoreCase = true) ||
-                        authError.contains("28444"))
+            }
+
+            // Show APK Package + live SHA-1 card with 1-tap copy whenever OAuth registration error occurs
+            if (appSha1 != null && needsOAuthRegistrationHelp) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (darkTheme) Color(0xFF0F172A) else Color(0xFFF1F5F9)
+                        )
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    Text(
+                        text = "How to enable Direct Automatic Sign-In:",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = LumenSky
+                    )
+                    Text(
+                        text = "1. Open Cloud Console → APIs & Services → Enable Drive API.\n2. Credentials → Create Android OAuth Client ID.\n3. Package: ${context.packageName} + SHA-1 below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -256,15 +311,15 @@ fun DriveConnectPanel(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "APK SHA-1 (for Google Cloud Android OAuth):",
+                                text = "Installed APK SHA-1 Fingerprint:",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
                                 text = appSha1,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                 color = LumenSky,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -293,6 +348,7 @@ fun DriveBrowserScreen(
     onConnectManualEmail: (String) -> Unit,
     onConnectManualToken: (String) -> Unit,
     onAddDeviceAccount: () -> Unit,
+    onOpenSystemDrivePicker: () -> Unit,
     onCopyFeedback: (String) -> Unit,
     onSignOut: () -> Unit,
     onTokenExpired: () -> Unit,
@@ -325,7 +381,7 @@ fun DriveBrowserScreen(
             } catch (_: GoogleDriveService.AuthExpiredException) {
                 onTokenExpired()
             } catch (e: Exception) {
-                errorMsg = e.message ?: "Failed to load Drive files."
+                errorMsg = e.message ?: "Failed to load cloud files."
             } finally {
                 loading = false
             }
@@ -345,7 +401,7 @@ fun DriveBrowserScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(20.dp),
+                .padding(16.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -357,6 +413,7 @@ fun DriveBrowserScreen(
                 onConnectManualEmail = onConnectManualEmail,
                 onConnectManualToken = onConnectManualToken,
                 onAddDeviceAccount = onAddDeviceAccount,
+                onOpenSystemDrivePicker = onOpenSystemDrivePicker,
                 onCopyFeedback = onCopyFeedback
             )
         }
@@ -606,8 +663,8 @@ fun DriveBrowserScreen(
     if (toDelete != null) {
         AlertDialog(
             onDismissRequest = { deletingFile = null },
-            title = { Text("Delete from Google Drive?") },
-            text = { Text("Are you sure you want to permanently delete \"${toDelete.name}\" from Google Drive? This cannot be undone.") },
+            title = { Text("Delete Cloud File?") },
+            text = { Text("Are you sure you want to permanently delete \"${toDelete.name}\" from your Drive? This cannot be undone.") },
             confirmButton = {
                 Button(
                     colors = ButtonDefaults.buttonColors(containerColor = LumenRose),

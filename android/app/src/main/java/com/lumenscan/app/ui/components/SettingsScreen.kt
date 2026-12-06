@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.SettingsSuggest
 import androidx.compose.material.icons.filled.Straighten
@@ -98,9 +99,7 @@ fun SettingsScreen(
                             FilterChip(
                                 selected = settings.pageSetup.pageSize == size,
                                 onClick = {
-                                    onSettingsChange(
-                                        settings.copy(pageSetup = settings.pageSetup.copy(pageSize = size))
-                                    )
+                                    onSettingsChange(settings.copy(pageSetup = settings.pageSetup.copy(pageSize = size)))
                                 },
                                 label = { Text(size.label, maxLines = 1) }
                             )
@@ -116,9 +115,7 @@ fun SettingsScreen(
                             FilterChip(
                                 selected = settings.pageSetup.orientation == orient,
                                 onClick = {
-                                    onSettingsChange(
-                                        settings.copy(pageSetup = settings.pageSetup.copy(orientation = orient))
-                                    )
+                                    onSettingsChange(settings.copy(pageSetup = settings.pageSetup.copy(orientation = orient)))
                                 },
                                 label = { Text(orient.label, maxLines = 1) }
                             )
@@ -134,9 +131,7 @@ fun SettingsScreen(
                             FilterChip(
                                 selected = settings.pageSetup.margin == margin,
                                 onClick = {
-                                    onSettingsChange(
-                                        settings.copy(pageSetup = settings.pageSetup.copy(margin = margin))
-                                    )
+                                    onSettingsChange(settings.copy(pageSetup = settings.pageSetup.copy(margin = margin)))
                                 },
                                 label = { Text(margin.label, maxLines = 1) }
                             )
@@ -160,7 +155,7 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Flatbed & Scan Processing Defaults
+        // 2. Flatbed, Edge Detection & Magnet Processing Defaults
         item {
             GlossPanel(darkTheme = settings.darkTheme, modifier = Modifier.fillMaxWidth()) {
                 Column(
@@ -173,7 +168,7 @@ fun SettingsScreen(
                     ) {
                         Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = LumenSky, modifier = Modifier.size(20.dp))
                         Text(
-                            text = "Scan & Printer Processing",
+                            text = "Scan & Flatbed Engine",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                         )
                     }
@@ -186,10 +181,10 @@ fun SettingsScreen(
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Icon(Icons.Default.Straighten, contentDescription = null, tint = LumenSky, modifier = Modifier.size(16.dp))
-                                Text("Flatbed Wave Dewarp", style = MaterialTheme.typography.titleSmall)
+                                Text("Flatbed Deskew & Dewarp", style = MaterialTheme.typography.titleSmall)
                             }
                             Text(
-                                text = "Straightens curved or wavy lines of text like a flatbed printer scan.",
+                                text = "Levels tilted rows & flattens curved paper lines like a flatbed scanner.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -207,9 +202,32 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Default.GpsFixed, contentDescription = null, tint = LumenSky, modifier = Modifier.size(16.dp))
+                                Text("Magnetic Edge Snap", style = MaterialTheme.typography.titleSmall)
+                            }
+                            Text(
+                                text = "Automatically locks dragged crop handles onto strong paper edges.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = settings.magnetSnapEnabled,
+                            onCheckedChange = { onSettingsChange(settings.copy(magnetSnapEnabled = it)) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LumenSkyDeep)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Text("Auto Detect Page Edges", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                text = "Automatically finds document borders on capture & import.",
+                                text = "Automatically finds document corners on capture & import.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -238,7 +256,7 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Appearance & Naming
+        // 3. Appearance, Naming & Default Watermark
         item {
             GlossPanel(darkTheme = settings.darkTheme, modifier = Modifier.fillMaxWidth()) {
                 Column(
@@ -280,6 +298,15 @@ fun SettingsScreen(
                         value = settings.defaultDocPrefix,
                         onValueChange = { onSettingsChange(settings.copy(defaultDocPrefix = it)) },
                         label = { Text("Default Document Title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = settings.defaultWatermark,
+                        onValueChange = { onSettingsChange(settings.copy(defaultWatermark = it)) },
+                        label = { Text("Default Privacy Watermark (Optional)") },
+                        placeholder = { Text("e.g. FOR VERIFICATION ONLY") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
