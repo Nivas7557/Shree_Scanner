@@ -19,7 +19,7 @@ object OcrUtils {
             val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
             val image = InputImage.fromBitmap(bitmap, 0)
             try {
-                suspendCancellableCoroutine { cont ->
+                suspendCancellableCoroutine<String> { cont ->
                     recognizer.process(image)
                         .addOnSuccessListener { result ->
                             if (cont.isActive) cont.resume(result.text.trim())

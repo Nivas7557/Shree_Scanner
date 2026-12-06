@@ -862,7 +862,7 @@ class MainActivity : ComponentActivity() {
                                                         val pFront = NativeScannerEngine.warpAndFilter(
                                                             source = frontBmp,
                                                             mesh = frontMesh,
-                                                            filter = FilterMode.MAGIC_COLOR,
+                                                            filter = FilterMode.MAGIC,
                                                             brightness = 0f,
                                                             contrast = 6f,
                                                             sharpness = 26f,
@@ -871,7 +871,7 @@ class MainActivity : ComponentActivity() {
                                                         val pBack = NativeScannerEngine.warpAndFilter(
                                                             source = backBmp,
                                                             mesh = backMesh,
-                                                            filter = FilterMode.MAGIC_COLOR,
+                                                            filter = FilterMode.MAGIC,
                                                             brightness = 0f,
                                                             contrast = 6f,
                                                             sharpness = 26f,
