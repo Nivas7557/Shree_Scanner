@@ -160,40 +160,130 @@ inline Pt applyHomography(const double H[9], float u, float v) {
     return {x, y};
 }
 
-// Evaluates Catmull-Rom spline along a sequence of boundary control points at t in [0, 1]
+// Computes Fritsch-Carlson PCHIP monotone slopes along arc-length s (zero overshoot on straight runs)
+inline void computePchipSlopes(
+    const std::vector<float>& h,
+    const std::vector<float>& delta,
+    int segCount,
+    std::vector<float>& outSlope
+) {
+    int n = segCount + 1;
+    outSlope.assign(n, 0.0f);
+    if (segCount <= 0) return;
+    if (segCount == 1) {
+        outSlope[0] = delta[0];
+        outSlope[1] = delta[0];
+        return;
+    }
+
+    for (int k = 1; k < n - 1; ++k) {
+        float d0 = delta[k - 1];
+        float d1 = delta[k];
+        if (d0 * d1 <= 1e-12f) {
+            outSlope[k] = 0.0f;
+        } else {
+            float w1 = 2.0f * h[k] + h[k - 1];
+            float w2 = h[k] + 2.0f * h[k - 1];
+            outSlope[k] = (w1 + w2) / (w1 / d0 + w2 / d1);
+        }
+    }
+
+    auto endSlope = [](float h0, float h1, float d0, float d1) -> float {
+        float val = ((2.0f * h0 + h1) * d0 - h0 * d1) / std::max(1e-5f, h0 + h1);
+        if (val * d0 <= 0.0f) return 0.0f;
+        if (d0 * d1 <= 0.0f && std::fabs(val) > 2.4f * std::fabs(d0)) {
+            return 2.4f * d0;
+        }
+        return clampf(val, -2.4f * std::fabs(d0), 2.4f * std::fabs(d0));
+    };
+
+    outSlope[0] = endSlope(h[0], h[1], delta[0], delta[1]);
+    outSlope[n - 1] = endSlope(h[segCount - 1], h[segCount - 2], delta[segCount - 1], delta[segCount - 2]);
+}
+
+// Arc-Length Tangent-Clamped Hermite (PCHIP-2D) boundary evaluator:
+// Smoothly blends curved sub-segments into straight stretches on the SAME edge with zero spline wave/overshoot.
 Pt evalBoundaryCurve(const std::vector<Pt>& pts, float t) {
     int n = static_cast<int>(pts.size());
-    if (n <= 1) return pts.empty() ? Pt{0.0f, 0.0f} : pts[0];
+    if (n <= 0) return {0.0f, 0.0f};
+    if (n == 1) return pts[0];
+    float ct = clampf(t, 0.0f, 1.0f);
     if (n == 2) {
         return {
-            pts[0].x + (pts[1].x - pts[0].x) * t,
-            pts[0].y + (pts[1].y - pts[0].y) * t
+            pts[0].x + (pts[1].x - pts[0].x) * ct,
+            pts[0].y + (pts[1].y - pts[0].y) * ct
         };
     }
 
-    float scaled = clampf(t, 0.0f, 1.0f) * (n - 1);
-    int seg = std::min(n - 2, std::max(0, static_cast<int>(std::floor(scaled))));
-    float u = scaled - seg;
+    int segCount = n - 1;
+    std::vector<float> ds(segCount, 0.0f);
+    float totalLen = 0.0f;
+    for (int i = 0; i < segCount; ++i) {
+        float len = std::hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+        ds[i] = std::max(1e-5f, len);
+        totalLen += ds[i];
+    }
+    if (totalLen < 1e-5f) return pts[0];
+
+    std::vector<float> s(n, 0.0f);
+    std::vector<float> h(segCount, 0.0f);
+    std::vector<float> vx(segCount, 0.0f);
+    std::vector<float> vy(segCount, 0.0f);
+    std::vector<float> ux(segCount, 0.0f);
+    std::vector<float> uy(segCount, 0.0f);
+
+    for (int i = 0; i < segCount; ++i) {
+        h[i] = std::max(1e-5f, ds[i] / totalLen);
+        s[i + 1] = s[i] + h[i];
+        float dx = pts[i + 1].x - pts[i].x;
+        float dy = pts[i + 1].y - pts[i].y;
+        vx[i] = dx / h[i];
+        vy[i] = dy / h[i];
+        ux[i] = dx / ds[i];
+        uy[i] = dy / ds[i];
+    }
+    s[n - 1] = 1.0f;
+
+    std::vector<float> tx, ty;
+    computePchipSlopes(h, vx, segCount, tx);
+    computePchipSlopes(h, vy, segCount, ty);
+
+    // Collinearity straight-run lock: prevents curved segments from inducing micro-waves in straight stretches
+    for (int k = 1; k < n - 1; ++k) {
+        float dot = ux[k - 1] * ux[k] + uy[k - 1] * uy[k];
+        if (dot > 0.9986f) {
+            tx[k] = 0.5f * (vx[k - 1] + vx[k]);
+            ty[k] = 0.5f * (vy[k - 1] + vy[k]);
+        }
+    }
+    if (segCount >= 2 && (ux[0] * ux[1] + uy[0] * uy[1]) > 0.9986f) {
+        tx[0] = vx[0];
+        ty[0] = vy[0];
+    }
+    if (segCount >= 2 && (ux[segCount - 2] * ux[segCount - 1] + uy[segCount - 2] * uy[segCount - 1]) > 0.9986f) {
+        tx[n - 1] = vx[segCount - 1];
+        ty[n - 1] = vy[segCount - 1];
+    }
+
+    int seg = segCount - 1;
+    for (int i = 0; i < segCount; ++i) {
+        if (ct <= s[i + 1]) {
+            seg = i;
+            break;
+        }
+    }
+    float span = std::max(1e-5f, s[seg + 1] - s[seg]);
+    float u = clampf((ct - s[seg]) / span, 0.0f, 1.0f);
     float u2 = u * u;
     float u3 = u2 * u;
 
-    const Pt& p0 = pts[std::max(0, seg - 1)];
-    const Pt& p1 = pts[seg];
-    const Pt& p2 = pts[seg + 1];
-    const Pt& p3 = pts[std::min(n - 1, seg + 2)];
+    float h00 = 2.0f * u3 - 3.0f * u2 + 1.0f;
+    float h10 = (u3 - 2.0f * u2 + u) * span;
+    float h01 = -2.0f * u3 + 3.0f * u2;
+    float h11 = (u3 - u2) * span;
 
-    float x = 0.5f * (
-        (2.0f * p1.x) +
-        (-p0.x + p2.x) * u +
-        (2.0f * p0.x - 5.0f * p1.x + 4.0f * p2.x - p3.x) * u2 +
-        (-p0.x + 3.0f * p1.x - 3.0f * p2.x + p3.x) * u3
-    );
-    float y = 0.5f * (
-        (2.0f * p1.y) +
-        (-p0.y + p2.y) * u +
-        (2.0f * p0.y - 5.0f * p1.y + 4.0f * p2.y - p3.y) * u2 +
-        (-p0.y + 3.0f * p1.y - 3.0f * p2.y + p3.y) * u3
-    );
+    float x = h00 * pts[seg].x + h10 * tx[seg] + h01 * pts[seg + 1].x + h11 * tx[seg + 1];
+    float y = h00 * pts[seg].y + h10 * ty[seg] + h01 * pts[seg + 1].y + h11 * ty[seg + 1];
     return {x, y};
 }
 
@@ -1019,30 +1109,39 @@ std::vector<Pt> unpackPoints(JNIEnv* env, jfloatArray arr) {
 
 } // namespace
 
-// Multi-Channel Oriented 4-Border Document Edge Detector v3:
-// Works accurately even on bright/cream desks where grayscale luminance matches paper!
-// Combines RGB color-distance paper likelihood + multi-channel Sobel gradient + 4-side
-// directional Hough line scoring + strict convex quadrilateral geometry verification.
+// Adaptive Hybrid AI Edge Detector v4 (Dynamic 4..20 points):
+// 1. Anchors the 4 primary paper corners via tinyNeuralEdgeScore + directional border search.
+// 2. Traces all 4 edges independently using Viterbi smooth-path optimization so flat edges
+//    stay laser-straight (0 extra points) while curved stretches are followed accurately.
+// 3. Globally allocates up to 16 adaptive curve knots (max 20 points total) ONLY where real
+//    curvature exists, rather than dividing points equally across straight sides!
+// Returns packed FloatArray:
+//   [4 corners (8 floats), topCnt, topPts..., rightCnt, rightPts..., botCnt, botPts..., leftCnt, leftPts...]
 extern "C" JNIEXPORT jfloatArray JNICALL
 Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
     JNIEnv* env,
     jobject /* thiz */,
     jobject bitmap
 ) {
-    // Clean fallback inset rectangle if no clear document border exists
-    jfloat outArr[16] = {
-        0.05f, 0.05f, 0.95f, 0.05f, 0.95f, 0.95f, 0.05f, 0.95f,
-        0.50f, 0.05f, 0.95f, 0.50f, 0.50f, 0.95f, 0.05f, 0.50f
+    // Clean 4-corner fallback inset rectangle if no clear document border exists
+    auto makeQuadArray = [&](const Pt q[4]) -> jfloatArray {
+        jfloat arr[12] = {
+            q[0].x, q[0].y, q[1].x, q[1].y, q[2].x, q[2].y, q[3].x, q[3].y,
+            0.0f, 0.0f, 0.0f, 0.0f
+        };
+        jfloatArray res = env->NewFloatArray(12);
+        env->SetFloatArrayRegion(res, 0, 12, arr);
+        return res;
     };
+
+    const Pt fallbackQuad[4] = {{0.05f, 0.05f}, {0.95f, 0.05f}, {0.95f, 0.95f}, {0.05f, 0.95f}};
 
     AndroidBitmapInfo info;
     void* pixels = nullptr;
     if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
         info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
         AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
-        jfloatArray res = env->NewFloatArray(16);
-        env->SetFloatArrayRegion(res, 0, 16, outArr);
-        return res;
+        return makeQuadArray(fallbackQuad);
     }
 
     const int sw = static_cast<int>(info.width);
@@ -1050,8 +1149,8 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
     const int stride = static_cast<int>(info.stride);
     const uint8_t* srcBytes = static_cast<const uint8_t*>(pixels);
 
-    // Downscale cleanly to ~280px max side preserving full RGB channels
-    const float scale = std::min(1.0f, 280.0f / std::max(sw, sh));
+    // Downscale cleanly to ~360px max side preserving full RGB channels & curved contour fidelity
+    const float scale = std::min(1.0f, 360.0f / std::max(sw, sh));
     const int w = std::max(64, static_cast<int>(sw * scale));
     const int h = std::max(64, static_cast<int>(sh * scale));
 
@@ -1071,8 +1170,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
     AndroidBitmap_unlockPixels(env, bitmap);
 
     // White-Border Full-Frame Bypass:
-    // If >= 72% of the outer 3% frame rim is already clean white/light paper (e.g. PDFs, digital invoices,
-    // or already-cropped documents), return full frame immediately so inner tables NEVER trigger false inward cropping!
+    // Digital PDFs / already-cropped scans stay 100% 4-corner full frame
     int rimTotal = 0;
     int rimWhite = 0;
     const int rimThick = std::max(2, std::min(w, h) / 48);
@@ -1089,16 +1187,11 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
         }
     }
     if (rimTotal > 0 && static_cast<float>(rimWhite) / rimTotal >= 0.72f) {
-        jfloat fullArr[16] = {
-            0.004f, 0.004f, 0.996f, 0.004f, 0.996f, 0.996f, 0.004f, 0.996f,
-            0.50f, 0.004f, 0.996f, 0.50f, 0.50f, 0.996f, 0.004f, 0.50f
-        };
-        jfloatArray res = env->NewFloatArray(16);
-        env->SetFloatArrayRegion(res, 0, 16, fullArr);
-        return res;
+        const Pt fullQuad[4] = {{0.004f, 0.004f}, {0.996f, 0.004f}, {0.996f, 0.996f}, {0.004f, 0.996f}};
+        return makeQuadArray(fullQuad);
     }
 
-    // 3x3 Gaussian blur on RGB to suppress printed text strokes while preserving long paper edges
+    // 3x3 Gaussian blur on RGB to suppress printed text strokes while preserving physical paper borders
     auto blurChannel = [&](const std::vector<float>& src) {
         std::vector<float> dst(w * h);
         for (int y = 0; y < h; ++y) {
@@ -1121,7 +1214,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
     std::vector<float> gCh = blurChannel(rawG);
     std::vector<float> bCh = blurChannel(rawB);
 
-    // Estimate true paper RGB prototype from the brighter 50% pixels in the central [24%..76%] region
+    // Estimate true paper RGB prototype from the 60th..88th percentile central pixels
     struct RGBSample { float luma, r, g, b; };
     std::vector<RGBSample> centerSamples;
     int cx0 = static_cast<int>(w * 0.24f), cx1 = static_cast<int>(w * 0.76f);
@@ -1138,7 +1231,6 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
         return a.luma < b.luma;
     });
 
-    // Use 60th..88th percentile brightness so neither dark ink nor bright specular glares skew paper color
     float paperR = 200.0f, paperG = 200.0f, paperB = 200.0f;
     if (!centerSamples.empty()) {
         int i0 = static_cast<int>(centerSamples.size() * 0.60f);
@@ -1155,19 +1247,16 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
         paperB = static_cast<float>(sb / cnt);
     }
 
-    // Build RGB paper-similarity map + multi-channel directional Sobel gradients
     std::vector<float> paperProb(w * h, 0.0f);
     std::vector<float> edgeX(w * h, 0.0f);
     std::vector<float> edgeY(w * h, 0.0f);
 
-    // Estimate spread from paper color vs outer desk rim
     double borderDistSum = 0.0;
     int borderCnt = 0;
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             if (x < 3 || x >= w - 3 || y < 3 || y >= h - 3) {
                 int i = y * w + x;
-                // Weight chrominance differences (R-B, G-B) higher so beige desk separates cleanly from white paper
                 float dr = rCh[i] - paperR;
                 float dg = gCh[i] - paperG;
                 float db = bCh[i] - paperB;
@@ -1187,8 +1276,6 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
         float dChroma = std::fabs((rCh[i] - bCh[i]) - (paperR - paperB)) * 1.8f +
                         std::fabs((gCh[i] - bCh[i]) - (paperG - paperB)) * 1.4f;
         float dist = std::sqrt(dr * dr + dg * dg + db * db) + dChroma;
-        // High probability near paper color (note: dark printed text inside paper still gets low dist via smoothing,
-        // and we clamp negative desk excursions smoothly)
         paperProb[i] = std::exp(-(dist * dist) / (2.0f * adaptiveSigma * adaptiveSigma));
     }
 
@@ -1210,8 +1297,6 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
         }
     }
 
-    // Helper: scores a horizontal candidate border y = y0 + slope * (x - cx)
-    // dir = +1 for TOP edge (desk above, paper below), dir = -1 for BOTTOM edge (paper above, desk below)
     const float cx = w * 0.5f;
     const float cy = h * 0.5f;
     const int stepOff = std::max(4, std::min(w, h) / 36);
@@ -1233,7 +1318,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
             int iOut = yOut * w + x;
             float pIn = paperProb[iIn];
             float pOut = paperProb[iOut];
-            float step = pIn - pOut; // Positive ONLY at true outer paper rim!
+            float step = pIn - pOut;
 
             float lumIn = 0.299f * rCh[iIn] + 0.587f * gCh[iIn] + 0.114f * bCh[iIn];
             float lumOut = 0.299f * rCh[iOut] + 0.587f * gCh[iOut] + 0.114f * bCh[iOut];
@@ -1251,8 +1336,6 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
         return (sum / valid) + coverageBonus;
     };
 
-    // Helper: scores a vertical candidate border x = x0 + slope * (y - cy)
-    // dir = +1 for LEFT edge (desk left, paper right), dir = -1 for RIGHT edge (paper left, desk right)
     auto scoreVerticalBorder = [&](float x0, float slope, int dir) -> float {
         int yStart = static_cast<int>(h * 0.14f);
         int yEnd = static_cast<int>(h * 0.86f);
@@ -1288,13 +1371,13 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
         return (sum / valid) + coverageBonus;
     };
 
-    // Coarse-to-fine search for each of the 4 borders independently
     auto findHorizontal = [&](float minFrac, float maxFrac, int dir, float& outPos, float& outSlope) {
         float bestScore = -1e9f;
         outPos = (minFrac + maxFrac) * 0.5f * h;
         outSlope = 0.0f;
         float yMin = h * minFrac, yMax = h * maxFrac;
-        for (float y0 = yMin; y0 <= yMax; y0 += 2.0f) {
+        float stepPos = std::max(1.5f, h * 0.006f);
+        for (float y0 = yMin; y0 <= yMax; y0 += stepPos) {
             for (float sl = -0.22f; sl <= 0.221f; sl += 0.025f) {
                 float sc = scoreHorizontalBorder(y0, sl, dir);
                 if (sc > bestScore) {
@@ -1304,7 +1387,6 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
                 }
             }
         }
-        // Fine sub-pixel refinement
         float baseY = outPos, baseSl = outSlope;
         for (float y0 = baseY - 2.5f; y0 <= baseY + 2.51f; y0 += 0.5f) {
             for (float sl = baseSl - 0.03f; sl <= baseSl + 0.031f; sl += 0.006f) {
@@ -1323,7 +1405,8 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
         outPos = (minFrac + maxFrac) * 0.5f * w;
         outSlope = 0.0f;
         float xMin = w * minFrac, xMax = w * maxFrac;
-        for (float x0 = xMin; x0 <= xMax; x0 += 2.0f) {
+        float stepPos = std::max(1.5f, w * 0.006f);
+        for (float x0 = xMin; x0 <= xMax; x0 += stepPos) {
             for (float sl = -0.22f; sl <= 0.221f; sl += 0.025f) {
                 float sc = scoreVerticalBorder(x0, sl, dir);
                 if (sc > bestScore) {
@@ -1364,24 +1447,248 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
               intersectLines(botL, leftL, quad[3]) &&
               validateDocumentQuad(quad, w, h);
 
-    if (ok) {
-        for (int i = 0; i < 4; ++i) {
-            outArr[i * 2] = clampf(quad[i].x / static_cast<float>(w), 0.01f, 0.99f);
-            outArr[i * 2 + 1] = clampf(quad[i].y / static_cast<float>(h), 0.01f, 0.99f);
-        }
-        // Clean midpoints placed accurately on each straight side
-        outArr[8] = 0.5f * (outArr[0] + outArr[2]);
-        outArr[9] = 0.5f * (outArr[1] + outArr[3]);
-        outArr[10] = 0.5f * (outArr[2] + outArr[4]);
-        outArr[11] = 0.5f * (outArr[3] + outArr[5]);
-        outArr[12] = 0.5f * (outArr[4] + outArr[6]);
-        outArr[13] = 0.5f * (outArr[5] + outArr[7]);
-        outArr[14] = 0.5f * (outArr[6] + outArr[0]);
-        outArr[15] = 0.5f * (outArr[7] + outArr[1]);
+    if (!ok) {
+        return makeQuadArray(fallbackQuad);
     }
 
-    jfloatArray res = env->NewFloatArray(16);
-    env->SetFloatArrayRegion(res, 0, 16, outArr);
+    // Stage 2: Per-side Viterbi dynamic-programming contour trace (clockwise: 0=Top, 1=Right, 2=Bottom, 3=Left)
+    constexpr int TRACE_N = 29; // k = 0..28
+    std::vector<Pt> sideTraces[4];
+
+    auto evalEdgeNodeScore = [&](float px, float py, float nx, float ny) -> float {
+        int ix = std::max(1, std::min(w - 2, static_cast<int>(px + 0.5f)));
+        int iy = std::max(1, std::min(h - 2, static_cast<int>(py + 0.5f)));
+        int xIn = std::max(0, std::min(w - 1, static_cast<int>(px + nx * stepOff + 0.5f)));
+        int yIn = std::max(0, std::min(h - 1, static_cast<int>(py + ny * stepOff + 0.5f)));
+        int xOut = std::max(0, std::min(w - 1, static_cast<int>(px - nx * stepOff + 0.5f)));
+        int yOut = std::max(0, std::min(h - 1, static_cast<int>(py - ny * stepOff + 0.5f)));
+
+        int iIn = yIn * w + xIn;
+        int iOut = yOut * w + xOut;
+        float step = paperProb[iIn] - paperProb[iOut];
+        float dirGrad = std::fabs(edgeX[iy * w + ix] * nx) + std::fabs(edgeY[iy * w + ix] * ny);
+        float lumIn = 0.299f * rCh[iIn] + 0.587f * gCh[iIn] + 0.114f * bCh[iIn];
+        float lumOut = 0.299f * rCh[iOut] + 0.587f * gCh[iOut] + 0.114f * bCh[iOut];
+        float dChroma = std::fabs((rCh[iIn] - bCh[iIn]) - (rCh[iOut] - bCh[iOut])) +
+                        std::fabs((gCh[iIn] - bCh[iIn]) - (gCh[iOut] - bCh[iOut]));
+        float nc = tinyNeuralEdgeScore(step, dirGrad, lumIn - lumOut, dChroma);
+        return nc * 48.0f + step * 24.0f + std::min(dirGrad, 26.0f) * (step > 0.0f ? 0.75f : 0.1f);
+    };
+
+    for (int s = 0; s < 4; ++s) {
+        Pt a = quad[s];
+        Pt b = quad[(s + 1) % 4];
+        float dx = b.x - a.x;
+        float dy = b.y - a.y;
+        float len = std::max(1.0f, std::hypot(dx, dy));
+        float tx = dx / len;
+        float ty = dy / len;
+        // Clockwise screen coordinates -> (-ty, tx) points inward into the paper
+        float nx = -ty;
+        float ny = tx;
+
+        int bandR = std::max(7, std::min(26, static_cast<int>(len * 0.085f)));
+        int states = 2 * bandR + 1;
+
+        std::vector<float> dpPrev(states, -1e9f), dpCurr(states, -1e9f);
+        std::vector<int> backPtr(TRACE_N * states, bandR);
+        dpPrev[bandR] = 0.0f; // Pin corner k=0 at d=0
+
+        std::vector<float> chordScores(TRACE_N, 0.0f);
+        for (int k = 1; k < TRACE_N - 1; ++k) {
+            float u = static_cast<float>(k) / (TRACE_N - 1);
+            float baseX = a.x + dx * u;
+            float baseY = a.y + dy * u;
+            chordScores[k] = evalEdgeNodeScore(baseX, baseY, nx, ny);
+
+            std::fill(dpCurr.begin(), dpCurr.end(), -1e9f);
+            for (int si = 0; si < states; ++si) {
+                int d = si - bandR;
+                float px = baseX + nx * d;
+                float py = baseY + ny * d;
+                if (px < 1.0f || px > w - 2.0f || py < 1.0f || py > h - 2.0f) continue;
+
+                // Slight straight-line bias (-0.18*|d|) keeps straight spans locked until genuine curve emerges
+                float emit = evalEdgeNodeScore(px, py, nx, ny) - 0.18f * std::fabs(static_cast<float>(d));
+                float bestVal = -1e9f;
+                int bestPrev = si;
+                int pLo = std::max(0, si - 3);
+                int pHi = std::min(states - 1, si + 3);
+                for (int pi = pLo; pi <= pHi; ++pi) {
+                    if (dpPrev[pi] < -1e8f) continue;
+                    int dd = si - pi;
+                    float cand = dpPrev[pi] - 2.1f * static_cast<float>(dd * dd) + emit;
+                    if (cand > bestVal) {
+                        bestVal = cand;
+                        bestPrev = pi;
+                    }
+                }
+                dpCurr[si] = bestVal;
+                backPtr[k * states + si] = bestPrev;
+            }
+            dpPrev.swap(dpCurr);
+        }
+
+        // Pin corner k=TRACE_N-1 at d=0
+        int bestEndPrev = bandR;
+        float bestEndVal = -1e9f;
+        for (int pi = std::max(0, bandR - 3); pi <= std::min(states - 1, bandR + 3); ++pi) {
+            if (dpPrev[pi] < -1e8f) continue;
+            int dd = bandR - pi;
+            float cand = dpPrev[pi] - 2.1f * static_cast<float>(dd * dd);
+            if (cand > bestEndVal) {
+                bestEndVal = cand;
+                bestEndPrev = pi;
+            }
+        }
+
+        std::vector<float> off(TRACE_N, 0.0f);
+        int curState = bestEndPrev;
+        for (int k = TRACE_N - 2; k >= 1; --k) {
+            off[k] = static_cast<float>(curState - bandR);
+            curState = backPtr[k * states + curState];
+        }
+
+        // Two gentle 3-tap smoothing passes to eliminate single-pixel jitter
+        for (int pass = 0; pass < 2; ++pass) {
+            std::vector<float> sm = off;
+            for (int k = 1; k < TRACE_N - 1; ++k) {
+                sm[k] = 0.25f * off[k - 1] + 0.50f * off[k] + 0.25f * off[k + 1];
+            }
+            off.swap(sm);
+        }
+
+        // Measure max deviation & whether curved contour outperforms straight chord on neural edge map
+        float maxAbsD = 0.0f;
+        float chordSum = 0.0f;
+        float traceSum = 0.0f;
+        for (int k = 1; k < TRACE_N - 1; ++k) {
+            maxAbsD = std::max(maxAbsD, std::fabs(off[k]));
+            float u = static_cast<float>(k) / (TRACE_N - 1);
+            float px = a.x + dx * u + nx * off[k];
+            float py = a.y + dy * u + ny * off[k];
+            chordSum += chordScores[k];
+            traceSum += evalEdgeNodeScore(px, py, nx, ny);
+        }
+
+        bool acceptCurve = (maxAbsD >= std::max(2.8f, len * 0.011f)) &&
+                           (traceSum > chordSum * 1.03f);
+        sideTraces[s].resize(TRACE_N);
+        for (int k = 0; k < TRACE_N; ++k) {
+            float u = static_cast<float>(k) / (TRACE_N - 1);
+            float dUse = acceptCurve ? off[k] : 0.0f;
+            sideTraces[s][k] = {
+                clampf(a.x + dx * u + nx * dUse, 1.0f, w - 2.0f),
+                clampf(a.y + dy * u + ny * dUse, 1.0f, h - 2.0f)
+            };
+        }
+    }
+
+    // Stage 3: Global Priority Knot Allocator (4..20 total points across ALL 4 sides dynamically!)
+    // Allocates extra points ONLY on curved sub-segments while leaving straight sub-segments bare (0 extra points).
+    struct SpanCand {
+        int side;
+        int i;
+        int j;
+        int bestK;
+        float err;
+        bool operator<(const SpanCand& o) const { return err < o.err; } // max-heap
+    };
+
+    const float minDevErr = std::max(2.6f, std::min(w, h) * 0.0090f);
+    auto makeSpanCand = [&](int side, int i, int j, SpanCand& out) -> bool {
+        if (j - i < 4) return false; // enforce minimum spacing between curve knots
+        const Pt& pA = sideTraces[side][i];
+        const Pt& pB = sideTraces[side][j];
+        float vx = pB.x - pA.x;
+        float vy = pB.y - pA.y;
+        float segLen = std::hypot(vx, vy);
+        if (segLen < 1.0f) return false;
+
+        int bestK = -1;
+        float bestErr = 0.0f;
+        for (int k = i + 2; k <= j - 2; ++k) {
+            const Pt& pK = sideTraces[side][k];
+            float cross = std::fabs((pK.x - pA.x) * vy - (pK.y - pA.y) * vx);
+            float perpDist = cross / segLen;
+            if (perpDist > bestErr) {
+                bestErr = perpDist;
+                bestK = k;
+            }
+        }
+        if (bestK < 0 || bestErr < minDevErr) return false;
+        out = {side, i, j, bestK, bestErr};
+        return true;
+    };
+
+    std::vector<int> sideKnots[4];
+    std::priority_queue<SpanCand> pq;
+    for (int s = 0; s < 4; ++s) {
+        sideKnots[s] = {0, TRACE_N - 1};
+        SpanCand cand;
+        if (makeSpanCand(s, 0, TRACE_N - 1, cand)) {
+            pq.push(cand);
+        }
+    }
+
+    int totalPts = 4;
+    while (totalPts < 20 && !pq.empty()) {
+        SpanCand top = pq.top();
+        pq.pop();
+        sideKnots[top.side].push_back(top.bestK);
+        totalPts++;
+
+        SpanCand leftC, rightC;
+        if (makeSpanCand(top.side, top.i, top.bestK, leftC)) pq.push(leftC);
+        if (makeSpanCand(top.side, top.bestK, top.j, rightC)) pq.push(rightC);
+    }
+
+    for (int s = 0; s < 4; ++s) {
+        std::sort(sideKnots[s].begin(), sideKnots[s].end());
+    }
+
+    // Prune any near-collinear interior knot whose removal causes < 0.7% distortion
+    const float pruneTol = std::max(2.0f, std::min(w, h) * 0.007f);
+    for (int s = 0; s < 4; ++s) {
+        bool changed = true;
+        while (changed && sideKnots[s].size() > 2) {
+            changed = false;
+            for (size_t idx = 1; idx + 1 < sideKnots[s].size(); ++idx) {
+                const Pt& pPrev = sideTraces[s][sideKnots[s][idx - 1]];
+                const Pt& pCurr = sideTraces[s][sideKnots[s][idx]];
+                const Pt& pNext = sideTraces[s][sideKnots[s][idx + 1]];
+                float vx = pNext.x - pPrev.x;
+                float vy = pNext.y - pPrev.y;
+                float segL = std::max(1.0f, std::hypot(vx, vy));
+                float d = std::fabs((pCurr.x - pPrev.x) * vy - (pCurr.y - pPrev.y) * vx) / segL;
+                if (d < pruneTol) {
+                    sideKnots[s].erase(sideKnots[s].begin() + idx);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Pack normalized 4 primary corners + variable interior curve points per side
+    std::vector<jfloat> packed;
+    packed.reserve(12 + 32);
+    for (int i = 0; i < 4; ++i) {
+        packed.push_back(clampf(quad[i].x / static_cast<float>(w), 0.005f, 0.995f));
+        packed.push_back(clampf(quad[i].y / static_cast<float>(h), 0.005f, 0.995f));
+    }
+    for (int s = 0; s < 4; ++s) {
+        int interiorCnt = std::max(0, static_cast<int>(sideKnots[s].size()) - 2);
+        packed.push_back(static_cast<jfloat>(interiorCnt));
+        for (size_t idx = 1; idx + 1 < sideKnots[s].size(); ++idx) {
+            const Pt& pt = sideTraces[s][sideKnots[s][idx]];
+            packed.push_back(clampf(pt.x / static_cast<float>(w), 0.005f, 0.995f));
+            packed.push_back(clampf(pt.y / static_cast<float>(h), 0.005f, 0.995f));
+        }
+    }
+
+    jfloatArray res = env->NewFloatArray(static_cast<jsize>(packed.size()));
+    env->SetFloatArrayRegion(res, 0, static_cast<jsize>(packed.size()), packed.data());
     return res;
 }
 
@@ -1703,10 +2010,13 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                     Pt linLeft = {tl.x + (bl.x - tl.x) * vy, tl.y + (bl.y - tl.y) * vy};
                     Pt linRight = {tr.x + (br.x - tr.x) * vy, tr.y + (br.y - tr.y) * vy};
 
-                    mapped.x += (1.0f - vy) * (tPt.x - linTop.x) + vy * (bPt.x - linBot.x)
-                        + (1.0f - ux) * (lPt.x - linLeft.x) + ux * (rPt.x - linRight.x);
-                    mapped.y += (1.0f - vy) * (tPt.y - linTop.y) + vy * (bPt.y - linBot.y)
-                        + (1.0f - ux) * (lPt.y - linLeft.y) + ux * (rPt.y - linRight.y);
+                    // C1 Hermite smoothstep blending prevents corner pinch when straight and curved edges meet
+                    float sxU = ux * ux * (3.0f - 2.0f * ux);
+                    float syV = vy * vy * (3.0f - 2.0f * vy);
+                    mapped.x += (1.0f - syV) * (tPt.x - linTop.x) + syV * (bPt.x - linBot.x)
+                        + (1.0f - sxU) * (lPt.x - linLeft.x) + sxU * (rPt.x - linRight.x);
+                    mapped.y += (1.0f - syV) * (tPt.y - linTop.y) + syV * (bPt.y - linBot.y)
+                        + (1.0f - sxU) * (lPt.y - linLeft.y) + sxU * (rPt.y - linRight.y);
                 }
             } else {
                 mapped = {

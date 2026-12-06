@@ -188,37 +188,48 @@ fun CropMeshCanvas(
         }
     }
 
-    // Re-centers single edge midpoints smoothly when an adjacent primary corner is moved
+    // Proportionally translates edge curve points when an adjacent primary corner is dragged,
+    // preserving asymmetric straight+curved shapes instead of snapping knots back to midpoints.
     fun updateCornerKeepingMidpointsClean(m: EdgeMesh, cornerIdx: Int, newPos: Offset): EdgeMesh {
+        val oldCorner = m.corners[cornerIdx]
+        val dx = newPos.x - oldCorner.x
+        val dy = newPos.y - oldCorner.y
         val nextCorners = m.corners.toMutableList()
-        nextCorners[cornerIdx] = nextCorners[cornerIdx].copy(x = newPos.x, y = newPos.y)
+        nextCorners[cornerIdx] = oldCorner.copy(x = newPos.x, y = newPos.y)
         var res = m.copy(corners = nextCorners)
 
-        fun recenterIfSingle(side: EdgeSide, a: NormPoint, b: NormPoint) {
+        fun deformSide(side: EdgeSide, aOld: NormPoint, bOld: NormPoint, movedIsStart: Boolean) {
             val pts = res.pointsForSide(side)
-            if (pts.size == 1) {
-                res = res.updateSide(
-                    side,
-                    listOf(pts.first().copy(x = (a.x + b.x) * 0.5f, y = (a.y + b.y) * 0.5f))
+            if (pts.isEmpty()) return
+            val edgeVx = bOld.x - aOld.x
+            val edgeVy = bOld.y - aOld.y
+            val lenSq = max(1e-5f, edgeVx * edgeVx + edgeVy * edgeVy)
+            val updated = pts.map { p ->
+                val t = (((p.x - aOld.x) * edgeVx + (p.y - aOld.y) * edgeVy) / lenSq).coerceIn(0.02f, 0.98f)
+                val weight = if (movedIsStart) (1f - t) else t
+                p.copy(
+                    x = (p.x + dx * weight).coerceIn(0.005f, 0.995f),
+                    y = (p.y + dy * weight).coerceIn(0.005f, 0.995f)
                 )
             }
+            res = res.updateSide(side, updated)
         }
         when (cornerIdx) {
             0 -> {
-                recenterIfSingle(EdgeSide.TOP, nextCorners[0], nextCorners[1])
-                recenterIfSingle(EdgeSide.LEFT, nextCorners[3], nextCorners[0])
+                deformSide(EdgeSide.TOP, oldCorner, m.corners[1], movedIsStart = true)
+                deformSide(EdgeSide.LEFT, m.corners[3], oldCorner, movedIsStart = false)
             }
             1 -> {
-                recenterIfSingle(EdgeSide.TOP, nextCorners[0], nextCorners[1])
-                recenterIfSingle(EdgeSide.RIGHT, nextCorners[1], nextCorners[2])
+                deformSide(EdgeSide.TOP, m.corners[0], oldCorner, movedIsStart = false)
+                deformSide(EdgeSide.RIGHT, oldCorner, m.corners[2], movedIsStart = true)
             }
             2 -> {
-                recenterIfSingle(EdgeSide.RIGHT, nextCorners[1], nextCorners[2])
-                recenterIfSingle(EdgeSide.BOTTOM, nextCorners[2], nextCorners[3])
+                deformSide(EdgeSide.RIGHT, m.corners[1], oldCorner, movedIsStart = false)
+                deformSide(EdgeSide.BOTTOM, oldCorner, m.corners[3], movedIsStart = true)
             }
             3 -> {
-                recenterIfSingle(EdgeSide.BOTTOM, nextCorners[2], nextCorners[3])
-                recenterIfSingle(EdgeSide.LEFT, nextCorners[3], nextCorners[0])
+                deformSide(EdgeSide.BOTTOM, m.corners[2], oldCorner, movedIsStart = false)
+                deformSide(EdgeSide.LEFT, oldCorner, m.corners[0], movedIsStart = true)
             }
         }
         return res
@@ -232,7 +243,7 @@ fun CropMeshCanvas(
         var bestSide = EdgeSide.TOP
         var bestDist = Float.MAX_VALUE
         for (side in sides) {
-            val curve = sampleEdgeCurve(m, side, 20)
+            val curve = sampleEdgeCurve(m, side, 36)
             for (p in curve) {
                 val d = hypot(p.x - norm.x, p.y - norm.y)
                 if (d < bestDist) {
@@ -433,7 +444,7 @@ fun CropMeshCanvas(
                 val polyPath = Path()
                 var started = false
                 for (side in EdgeSide.entries) {
-                    val pts = sampleEdgeCurve(mesh, side, 20)
+                    val pts = sampleEdgeCurve(mesh, side, 36)
                     pts.forEachIndexed { idx, pt ->
                         val sp = toScreen(NormPoint(x = pt.x, y = pt.y))
                         if (!started) {
@@ -760,8 +771,13 @@ fun CropMeshCanvas(
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", modifier = Modifier.size(18.dp))
                         }
+                        val ptTag = when {
+                            mesh.totalPointCount > 20 -> "${mesh.totalPointCount} pts · Manual"
+                            mesh.totalPointCount > 4 -> "${mesh.totalPointCount} pts · Hybrid"
+                            else -> "4 pts · Flat"
+                        }
                         Text(
-                            text = "${mesh.totalPointCount} pts",
+                            text = ptTag,
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 4.dp)
@@ -782,6 +798,43 @@ fun CropMeshCanvas(
     }
 }
 
+private fun computePchipSlopes1D(h: FloatArray, delta: FloatArray): FloatArray {
+    val segCount = delta.size
+    val n = segCount + 1
+    val slope = FloatArray(n)
+    if (segCount <= 0) return slope
+    if (segCount == 1) {
+        slope[0] = delta[0]
+        slope[1] = delta[0]
+        return slope
+    }
+    for (k in 1 until n - 1) {
+        val d0 = delta[k - 1]
+        val d1 = delta[k]
+        if (d0 * d1 <= 1e-12f) {
+            slope[k] = 0f
+        } else {
+            val w1 = 2f * h[k] + h[k - 1]
+            val w2 = h[k] + 2f * h[k - 1]
+            slope[k] = (w1 + w2) / (w1 / d0 + w2 / d1)
+        }
+    }
+    fun endSlope(h0: Float, h1: Float, d0: Float, d1: Float): Float {
+        val v = ((2f * h0 + h1) * d0 - h0 * d1) / max(1e-5f, h0 + h1)
+        if (v * d0 <= 0f) return 0f
+        if (d0 * d1 <= 0f && kotlin.math.abs(v) > 2.4f * kotlin.math.abs(d0)) {
+            return 2.4f * d0
+        }
+        val cap = 2.4f * kotlin.math.abs(d0)
+        return v.coerceIn(-cap, cap)
+    }
+    slope[0] = endSlope(h[0], h[1], delta[0], delta[1])
+    slope[n - 1] = endSlope(h[segCount - 1], h[segCount - 2], delta[segCount - 1], delta[segCount - 2])
+    return slope
+}
+
+// Arc-Length PCHIP-2D Hermite curve matching C++ evalBoundaryCurve pixel-for-pixel:
+// Smoothly blends curved segments into straight sub-segments on the SAME edge without wave overshoot.
 private fun sampleEdgeCurve(mesh: EdgeMesh, side: EdgeSide, samples: Int): List<Offset> {
     val c = mesh.corners
     val ctrl = when (side) {
@@ -790,35 +843,77 @@ private fun sampleEdgeCurve(mesh: EdgeMesh, side: EdgeSide, samples: Int): List<
         EdgeSide.BOTTOM -> listOf(c[2]) + mesh.bottomPoints + listOf(c[3])
         EdgeSide.LEFT -> listOf(c[3]) + mesh.leftPoints + listOf(c[0])
     }
-    if (ctrl.size <= 2) return ctrl.map { Offset(it.x, it.y) }
+    val n = ctrl.size
+    if (n <= 2) return ctrl.map { Offset(it.x, it.y) }
 
-    val segLens = MutableList(ctrl.size) { 0f }
+    val segCount = n - 1
+    val ds = FloatArray(segCount)
     var totalLen = 0f
-    for (i in 1 until ctrl.size) {
-        totalLen += hypot(ctrl[i].x - ctrl[i - 1].x, ctrl[i].y - ctrl[i - 1].y)
-        segLens[i] = totalLen
+    for (i in 0 until segCount) {
+        val len = max(1e-5f, hypot(ctrl[i + 1].x - ctrl[i].x, ctrl[i + 1].y - ctrl[i].y))
+        ds[i] = len
+        totalLen += len
     }
     if (totalLen < 1e-5f) return ctrl.map { Offset(it.x, it.y) }
 
+    val s = FloatArray(n)
+    val h = FloatArray(segCount)
+    val vx = FloatArray(segCount)
+    val vy = FloatArray(segCount)
+    val ux = FloatArray(segCount)
+    val uy = FloatArray(segCount)
+    for (i in 0 until segCount) {
+        h[i] = max(1e-5f, ds[i] / totalLen)
+        s[i + 1] = s[i] + h[i]
+        val dx = ctrl[i + 1].x - ctrl[i].x
+        val dy = ctrl[i + 1].y - ctrl[i].y
+        vx[i] = dx / h[i]
+        vy[i] = dy / h[i]
+        ux[i] = dx / ds[i]
+        uy[i] = dy / ds[i]
+    }
+    s[n - 1] = 1f
+
+    val tx = computePchipSlopes1D(h, vx)
+    val ty = computePchipSlopes1D(h, vy)
+
+    for (k in 1 until n - 1) {
+        val dot = ux[k - 1] * ux[k] + uy[k - 1] * uy[k]
+        if (dot > 0.9986f) {
+            tx[k] = 0.5f * (vx[k - 1] + vx[k])
+            ty[k] = 0.5f * (vy[k - 1] + vy[k])
+        }
+    }
+    if (segCount >= 2 && (ux[0] * ux[1] + uy[0] * uy[1]) > 0.9986f) {
+        tx[0] = vx[0]
+        ty[0] = vy[0]
+    }
+    if (segCount >= 2 && (ux[segCount - 2] * ux[segCount - 1] + uy[segCount - 2] * uy[segCount - 1]) > 0.9986f) {
+        tx[n - 1] = vx[segCount - 1]
+        ty[n - 1] = vy[segCount - 1]
+    }
+
     return (0..samples).map { step ->
-        val target = (step.toFloat() / samples) * totalLen
-        var idx = 0
-        for (i in 0 until segLens.size - 1) {
-            if (target >= segLens[i] && target <= segLens[i + 1]) {
-                idx = i
+        val t = (step.toFloat() / samples).coerceIn(0f, 1f)
+        var seg = segCount - 1
+        for (i in 0 until segCount) {
+            if (t <= s[i + 1]) {
+                seg = i
                 break
             }
         }
-        val span = segLens[idx + 1] - segLens[idx]
-        val t = if (span > 1e-5f) (target - segLens[idx]) / span else 0f
-        val p0 = ctrl[max(0, idx - 1)]
-        val p1 = ctrl[idx]
-        val p2 = ctrl[min(ctrl.size - 1, idx + 1)]
-        val p3 = ctrl[min(ctrl.size - 1, idx + 2)]
-        val t2 = t * t
-        val t3 = t2 * t
-        val x = 0.5f * (2f * p1.x + (-p0.x + p2.x) * t + (2f * p0.x - 5f * p1.x + 4f * p2.x - p3.x) * t2 + (-p0.x + 3f * p1.x - 3f * p2.x + p3.x) * t3)
-        val y = 0.5f * (2f * p1.y + (-p0.y + p2.y) * t + (2f * p0.y - 5f * p1.y + 4f * p2.y - p3.y) * t2 + (-p0.y + 3f * p1.y - 3f * p2.y + p3.y) * t3)
+        val span = max(1e-5f, s[seg + 1] - s[seg])
+        val u = ((t - s[seg]) / span).coerceIn(0f, 1f)
+        val u2 = u * u
+        val u3 = u2 * u
+
+        val h00 = 2f * u3 - 3f * u2 + 1f
+        val h10 = (u3 - 2f * u2 + u) * span
+        val h01 = -2f * u3 + 3f * u2
+        val h11 = (u3 - u2) * span
+
+        val x = h00 * ctrl[seg].x + h10 * tx[seg] + h01 * ctrl[seg + 1].x + h11 * tx[seg + 1]
+        val y = h00 * ctrl[seg].y + h10 * ty[seg] + h01 * ctrl[seg + 1].y + h11 * ty[seg + 1]
         Offset(x, y)
     }
 }

@@ -109,20 +109,45 @@ object NativeScannerEngine {
         )
     }
 
-    // Runs C++ paper detection and converts returned normalized floats into a crisp 4-corner EdgeMesh
-    // (curved edge handles can be toggled on demand in CropMeshCanvas for bent pages)
+    // Runs C++ hybrid AI paper detection and returns an adaptive EdgeMesh (4..20 points total):
+    // Straight sides stay 0 extra points while curved stretches get adaptive PCHIP control knots.
     fun detectEdges(bitmap: Bitmap): EdgeMesh {
         val rgba = ensureArgb8888(bitmap)
         val raw = nativeDetectEdges(rgba)
         if (rgba !== bitmap) rgba.recycle()
-        if (raw.size < 8) return EdgeMesh.default4Point()
+        if (raw.size < 12) return EdgeMesh.default4Point()
+
+        val corners = listOf(
+            NormPoint(x = raw[0], y = raw[1]),
+            NormPoint(x = raw[2], y = raw[3]),
+            NormPoint(x = raw[4], y = raw[5]),
+            NormPoint(x = raw[6], y = raw[7])
+        )
+
+        var cursor = 8
+        fun readSide(): List<NormPoint> {
+            if (cursor >= raw.size) return emptyList()
+            val count = raw[cursor++].roundToInt().coerceIn(0, 16)
+            val pts = ArrayList<NormPoint>(count)
+            for (i in 0 until count) {
+                if (cursor + 1 >= raw.size) break
+                pts.add(NormPoint(x = raw[cursor], y = raw[cursor + 1]))
+                cursor += 2
+            }
+            return pts
+        }
+
+        val topPts = readSide()
+        val rightPts = readSide()
+        val bottomPts = readSide()
+        val leftPts = readSide()
+
         return EdgeMesh(
-            corners = listOf(
-                NormPoint(x = raw[0], y = raw[1]),
-                NormPoint(x = raw[2], y = raw[3]),
-                NormPoint(x = raw[4], y = raw[5]),
-                NormPoint(x = raw[6], y = raw[7])
-            )
+            corners = corners,
+            topPoints = topPts,
+            rightPoints = rightPts,
+            bottomPoints = bottomPts,
+            leftPoints = leftPts
         )
     }
 

@@ -457,7 +457,7 @@ fun CameraCaptureScreen(
                         if (captureMode == CaptureMode.BOOK_SPLIT) {
                             drawLine(LumenSky, Offset(0f, size.height * 0.5f), Offset(size.width, size.height * 0.5f), 3f)
                         }
-                        if (hasDoc && activeLive != null) {
+                        if (activeLive != null && activeLive.hasDocument) {
                             // Map frame normalized [0,1] coords to PreviewView FILL_CENTER box coordinates
                             val boxAspect = if (size.height > 0f) size.width / size.height else 0.6f
                             val camAspect = activeLive.frameAspect.coerceIn(0.4f, 2.2f)
