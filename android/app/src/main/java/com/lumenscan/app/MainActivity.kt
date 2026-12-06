@@ -18,9 +18,16 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -47,13 +54,10 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -61,8 +65,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.google.android.gms.auth.UserRecoverableAuthException
 import com.google.android.gms.auth.api.identity.Identity
@@ -96,13 +102,18 @@ import com.lumenscan.app.ui.components.FolderImportHubDialog
 import com.lumenscan.app.ui.components.GlowingExpiryBinAction
 import com.lumenscan.app.ui.components.ImportEntryDialog
 import com.lumenscan.app.ui.components.LibraryScreen
+import com.lumenscan.app.ui.components.LocalAnimatedVisibilityScope
+import com.lumenscan.app.ui.components.LocalSharedTransitionScope
+import com.lumenscan.app.ui.components.LumenFloatingSnackbarOverlay
 import com.lumenscan.app.ui.components.OcrTextResultDialog
 import com.lumenscan.app.ui.components.SettingsScreen
 import com.lumenscan.app.ui.components.ShareInImportDialog
 import com.lumenscan.app.ui.components.SignatureStampDialog
+import com.lumenscan.app.ui.components.ToastTone
 import com.lumenscan.app.ui.components.WhiteoutRedactDialog
 import com.lumenscan.app.ui.components.WordViewDialog
 import com.lumenscan.app.ui.components.isBinDocExpiringToday
+import com.lumenscan.app.ui.components.rememberLumenToastController
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenScanTheme
 import com.lumenscan.app.ui.theme.LumenSkyDeep
@@ -115,7 +126,6 @@ import com.lumenscan.app.utils.StructuredWordDocument
 import com.lumenscan.app.utils.WordDocumentConverter
 import com.lumenscan.app.utils.WordPageInput
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -176,7 +186,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @OptIn(ExperimentalMaterial3Api::class)
+    @OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -264,22 +274,35 @@ class MainActivity : ComponentActivity() {
             var folderImportProgressText by remember { mutableStateOf("") }
             var pendingShareInItems by remember { mutableStateOf<List<ExternalImportFile>>(emptyList()) }
 
-            val snackbarHostState = remember { SnackbarHostState() }
+            val toastController = rememberLumenToastController()
             val scope = rememberCoroutineScope()
 
-            fun showToast(msg: String) {
-                scope.launch { snackbarHostState.showSnackbar(msg) }
+            // Clear stale passive feedback whenever navigating between tabs or editing stages
+            LaunchedEffect(activeTab, scannerStage) {
+                toastController.dismissPassive()
+            }
+
+            fun showToast(msg: String, durationMs: Long = 2000L) {
+                toastController.show(text = msg, durationMs = durationMs)
             }
 
             fun performEditUndo() {
                 editState.undo()?.let { label ->
-                    showToast("Undid $label")
+                    toastController.show(
+                        text = "Undid $label",
+                        durationMs = 1400L,
+                        tone = ToastTone.UNDO
+                    )
                 }
             }
 
             fun performEditRedo() {
                 editState.redo()?.let { label ->
-                    showToast("Redid $label")
+                    toastController.show(
+                        text = "Redid $label",
+                        durationMs = 1400L,
+                        tone = ToastTone.REDO
+                    )
                 }
             }
 
@@ -1321,10 +1344,19 @@ class MainActivity : ComponentActivity() {
                 handleStepBack()
             }
 
+            val toastBottomOffset by animateDpAsState(
+                targetValue = when {
+                    activeTab == AppTab.SCANNER && scannerStage != ScannerStage.CAPTURE -> 112.dp
+                    else -> 92.dp
+                },
+                animationSpec = tween(220),
+                label = "toastBottomOffset"
+            )
+
             LumenScanTheme(darkTheme = appSettings.darkTheme) {
-                Scaffold(
-                    snackbarHost = { SnackbarHost(snackbarHostState) },
-                    topBar = {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Scaffold(
+                        topBar = {
                         TopAppBar(
                             navigationIcon = {
                                 if (isFullScreenWork) {
@@ -1399,20 +1431,78 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 ) { innerPadding ->
-                    Box(
+                    SharedTransitionLayout(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
                     ) {
-                        // Smooth animated transitions between tabs and scanner workflow stages
+                        // Direction-aware Shared Element & Motion choreography between Library, Tabs, and Document Views
                         AnimatedContent(
                             targetState = activeTab to scannerStage,
                             transitionSpec = {
-                                (fadeIn(tween(200)) + slideInHorizontally(tween(220)) { it / 14 }) togetherWith
-                                    (fadeOut(tween(150)) + slideOutHorizontally(tween(180)) { -it / 16 })
+                                val (fromTab, fromStage) = initialState
+                                val (toTab, toStage) = targetState
+                                val openingEditorFromLibrary = fromTab == AppTab.LIBRARY &&
+                                    toTab == AppTab.SCANNER &&
+                                    (toStage == ScannerStage.ENHANCE || toStage == ScannerStage.EXPORT_HUB)
+                                val returningToLibraryFromEditor = fromTab == AppTab.SCANNER &&
+                                    toTab == AppTab.LIBRARY &&
+                                    (fromStage == ScannerStage.ENHANCE || fromStage == ScannerStage.EXPORT_HUB)
+
+                                when {
+                                    openingEditorFromLibrary -> {
+                                        (fadeIn(tween(240)) + scaleIn(
+                                            initialScale = 0.96f,
+                                            animationSpec = spring(
+                                                dampingRatio = 0.88f,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            )
+                                        )) togetherWith (fadeOut(tween(180)) + scaleOut(
+                                            targetScale = 0.985f,
+                                            animationSpec = tween(180)
+                                        ))
+                                    }
+                                    returningToLibraryFromEditor -> {
+                                        (fadeIn(tween(220)) + scaleIn(
+                                            initialScale = 0.985f,
+                                            animationSpec = tween(220)
+                                        )) togetherWith (fadeOut(tween(170)) + scaleOut(
+                                            targetScale = 0.96f,
+                                            animationSpec = tween(170)
+                                        ))
+                                    }
+                                    fromTab == AppTab.SCANNER && toTab == AppTab.SCANNER -> {
+                                        val forward = toStage.ordinal >= fromStage.ordinal
+                                        val slideSpec = spring<androidx.compose.ui.unit.IntOffset>(
+                                            dampingRatio = 0.9f,
+                                            stiffness = 420f
+                                        )
+                                        if (forward) {
+                                            (fadeIn(tween(200)) + slideInHorizontally(slideSpec) { it / 10 }) togetherWith
+                                                (fadeOut(tween(150)) + slideOutHorizontally(tween(180)) { -it / 14 })
+                                        } else {
+                                            (fadeIn(tween(200)) + slideInHorizontally(slideSpec) { -it / 10 }) togetherWith
+                                                (fadeOut(tween(150)) + slideOutHorizontally(tween(180)) { it / 14 })
+                                        }
+                                    }
+                                    else -> {
+                                        val forward = toTab.ordinal >= fromTab.ordinal
+                                        if (forward) {
+                                            (fadeIn(tween(190)) + slideInHorizontally(tween(210)) { it / 14 }) togetherWith
+                                                (fadeOut(tween(140)) + slideOutHorizontally(tween(170)) { -it / 16 })
+                                        } else {
+                                            (fadeIn(tween(190)) + slideInHorizontally(tween(210)) { -it / 14 }) togetherWith
+                                                (fadeOut(tween(140)) + slideOutHorizontally(tween(170)) { it / 16 })
+                                        }
+                                    }
+                                }
                             },
                             label = "screenStageTransition"
                         ) { (tabState, stageState) ->
+                            CompositionLocalProvider(
+                                LocalSharedTransitionScope provides this@SharedTransitionLayout,
+                                LocalAnimatedVisibilityScope provides this@AnimatedContent
+                            ) {
                             when (tabState) {
                                 AppTab.SCANNER -> {
                                     when (stageState) {
@@ -1670,6 +1760,7 @@ class MainActivity : ComponentActivity() {
                                     ScannerStage.ENHANCE -> FilterStudioScreen(
                                         pages = pages,
                                         activeIndex = activePageIndex,
+                                        documentId = activeDocId,
                                         documentTitle = documentTitle,
                                         isImportant = documentImportant,
                                         expiresAt = documentExpiresAt,
@@ -2026,6 +2117,7 @@ class MainActivity : ComponentActivity() {
                                     } else {
                                         DocumentExportHubScreen(
                                             pages = pages,
+                                            documentId = activeDocId,
                                             documentTitle = documentTitle,
                                             documentFolder = documentFolder,
                                             customFolders = appSettings.customFolders,
@@ -2432,17 +2524,13 @@ class MainActivity : ComponentActivity() {
                                     if (makeImportant) {
                                         showToast("Added \"${doc.title}\" to ⭐ Important")
                                     } else {
-                                        // 5-second Undo snackbar after un-starring confirmation!
-                                        scope.launch {
-                                            snackbarHostState.currentSnackbarData?.dismiss()
-                                            val result = withTimeoutOrNull(5000L) {
-                                                snackbarHostState.showSnackbar(
-                                                    message = "Removed \"${doc.title}\" from ⭐ Important",
-                                                    actionLabel = "UNDO",
-                                                    duration = SnackbarDuration.Indefinite
-                                                )
-                                            }
-                                            if (result == SnackbarResult.ActionPerformed) {
+                                        // Actionable Undo floating snackbar with slim countdown bar
+                                        toastController.show(
+                                            text = "Removed \"${doc.title}\" from ⭐ Important",
+                                            durationMs = 4500L,
+                                            tone = ToastTone.UNDO,
+                                            actionLabel = "UNDO",
+                                            onAction = {
                                                 val restored = libraryDocs.firstOrNull { it.id == doc.id }?.copy(
                                                     isImportant = true,
                                                     expiresAt = null
@@ -2451,10 +2539,8 @@ class MainActivity : ComponentActivity() {
                                                     libraryDocs = ScanStorage.saveDocument(this@MainActivity, restored)
                                                     showToast("Restored \"${doc.title}\" to ⭐ Important")
                                                 }
-                                            } else {
-                                                snackbarHostState.currentSnackbarData?.dismiss()
                                             }
-                                        }
+                                        )
                                     }
                                 },
                                 onUpdateDocExpiry = { doc, newExpiresAt ->
@@ -2565,8 +2651,18 @@ class MainActivity : ComponentActivity() {
                                 }
                             )
                             }
+                            }
                         }
                     }
+                }
+
+                // Non-blocking compact floating Snackbar overlaid cleanly above the bottom bar
+                LumenFloatingSnackbarOverlay(
+                    controller = toastController,
+                    darkTheme = appSettings.darkTheme,
+                    bottomPadding = toastBottomOffset,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
                 }
 
                 // Expiry Bin (Recycle Bin) Modal Sheet

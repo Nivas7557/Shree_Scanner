@@ -10,6 +10,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -638,6 +640,7 @@ fun LibraryScreen(
                                                     onExportHubClick = { onOpenExportHub(doc) },
                                                     onShareClick = { onShareDocument(doc) },
                                                     onDeleteClick = { deletingDoc = doc },
+                                                    enableSharedElement = pageIdx == pagerState.currentPage,
                                                     modifier = Modifier.weight(1f)
                                                 )
                                             }
@@ -691,6 +694,7 @@ fun LibraryScreen(
                                             onShareClick = { onShareDocument(doc) },
                                             onCompressClick = { onCompressLargeDoc(doc) },
                                             onDeleteClick = { deletingDoc = doc },
+                                            enableSharedElement = pageIdx == pagerState.currentPage,
                                             modifier = Modifier.animateItem()
                                         )
                                     }
@@ -738,6 +742,7 @@ fun LibraryScreen(
                                             onExportHubClick = { onOpenExportHub(doc) },
                                             onShareClick = { onShareDocument(doc) },
                                             onDeleteClick = { deletingDoc = doc },
+                                            enableSharedElement = pageIdx == pagerState.currentPage,
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
@@ -791,6 +796,7 @@ fun LibraryScreen(
                                     onShareClick = { onShareDocument(doc) },
                                     onCompressClick = { onCompressLargeDoc(doc) },
                                     onDeleteClick = { deletingDoc = doc },
+                                    enableSharedElement = pageIdx == pagerState.currentPage,
                                     modifier = Modifier.animateItem()
                                 )
                             }
@@ -901,7 +907,12 @@ fun LibraryScreen(
         // Animated Bottom Dock: smooth crossfade between Multi-Select Bulk Action Bar and Search + Filter + Scan/Import Dock
         AnimatedContent(
             targetState = selectionMode,
-            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+            transitionSpec = {
+                (fadeIn(tween(180)) + slideInVertically(
+                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+                ) { it / 4 }) togetherWith
+                    (fadeOut(tween(130)) + slideOutVertically(tween(130)) { it / 5 })
+            },
             label = "bottomDockSwitch"
         ) { inSelection ->
             if (inSelection) {
@@ -2133,6 +2144,7 @@ private fun LibraryDocCard(
     onShareClick: () -> Unit,
     onCompressClick: () -> Unit,
     onDeleteClick: () -> Unit,
+    enableSharedElement: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val cover = remember(doc.pages.firstOrNull()?.processedPath) {
@@ -2203,6 +2215,7 @@ private fun LibraryDocCard(
                 modifier = Modifier
                     .width(56.dp)
                     .aspectRatio(0.75f)
+                    .lumenSharedElement("doc-cover-${doc.id}", enabled = enableSharedElement)
                     .clip(RoundedCornerShape(8.dp))
                     .background(if (darkTheme) Color(0xFF0A0F1A) else Color(0xFFE2E8F0))
                     .border(0.75.dp, cardBorder, RoundedCornerShape(8.dp))
@@ -2250,7 +2263,9 @@ private fun LibraryDocCard(
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .lumenSharedBounds("doc-title-${doc.id}", enabled = enableSharedElement)
                     )
                     Spacer(Modifier.width(4.dp))
                     // Animated ⭐ Important Star toggle right on every card!

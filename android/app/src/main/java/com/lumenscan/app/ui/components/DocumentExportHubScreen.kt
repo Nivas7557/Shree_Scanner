@@ -118,6 +118,7 @@ private enum class ExportSheetMode {
 @Composable
 fun DocumentExportHubScreen(
     pages: List<ScanPage>,
+    documentId: String = "",
     documentTitle: String,
     documentFolder: String,
     customFolders: List<String>,
@@ -239,7 +240,9 @@ fun DocumentExportHubScreen(
                             fontSize = 14.sp
                         ),
                         cursorBrush = SolidColor(LumenSky),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .lumenSharedBounds("doc-title-$documentId", enabled = documentId.isNotEmpty())
                     )
                     Box(
                         modifier = Modifier
@@ -380,6 +383,10 @@ fun DocumentExportHubScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(0.74f)
+                                .lumenSharedElement(
+                                    key = "doc-cover-$documentId",
+                                    enabled = documentId.isNotEmpty() && index == 0
+                                )
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Color.White)
                                 .border(1.dp, borderCol, RoundedCornerShape(12.dp))

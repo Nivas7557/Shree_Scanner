@@ -120,6 +120,7 @@ private enum class StudioOverlayPanel {
 fun FilterStudioScreen(
     pages: List<ScanPage>,
     activeIndex: Int,
+    documentId: String = "",
     documentTitle: String,
     isImportant: Boolean = false,
     expiresAt: Long? = null,
@@ -248,21 +249,39 @@ fun FilterStudioScreen(
             contentAlignment = Alignment.Center
         ) {
             val displayedBmp = if (peekingOriginal && originalBitmap != null) originalBitmap else previewBitmap
-            if (displayedBmp != null) {
-                Image(
-                    bitmap = displayedBmp.asImageBitmap(),
-                    contentDescription = documentTitle,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = 6.dp, end = 6.dp, top = 48.dp, bottom = 10.dp)
-                        .graphicsLayer(
-                            scaleX = zoomScale,
-                            scaleY = zoomScale,
-                            translationX = panOffset.x,
-                            translationY = panOffset.y
+            val previewKey = "${activePage.id}_${activePage.processedPath}_$peekingOriginal"
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 6.dp, end = 6.dp, top = 48.dp, bottom = 10.dp)
+                    .lumenSharedElement(
+                        key = "doc-cover-$documentId",
+                        enabled = documentId.isNotEmpty() && activeIndex == 0
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                AnimatedContent(
+                    targetState = previewKey to displayedBmp,
+                    transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                    contentKey = { it.first },
+                    label = "studioPreviewSwap"
+                ) { (_, bmp) ->
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = documentTitle,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(
+                                    scaleX = zoomScale,
+                                    scaleY = zoomScale,
+                                    translationX = panOffset.x,
+                                    translationY = panOffset.y
+                                )
                         )
-                )
+                    }
+                }
             }
 
             if (processingFilter) {
@@ -308,7 +327,9 @@ fun FilterStudioScreen(
                             fontWeight = FontWeight.SemiBold
                         ),
                         cursorBrush = SolidColor(LumenSky),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .lumenSharedBounds("doc-title-$documentId", enabled = documentId.isNotEmpty())
                     )
 
                     Box(

@@ -506,6 +506,7 @@ fun LibraryDocGridCard(
     onExportHubClick: () -> Unit,
     onShareClick: () -> Unit,
     onDeleteClick: () -> Unit,
+    enableSharedElement: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val firstPage = doc.pages.firstOrNull()
@@ -554,6 +555,7 @@ fun LibraryDocGridCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(0.84f)
+                    .lumenSharedElement("doc-cover-${doc.id}", enabled = enableSharedElement)
                     .background(Color.White)
             ) {
                 if (thumb != null) {
@@ -686,7 +688,8 @@ fun LibraryDocGridCard(
                         fontSize = 12.5.sp
                     ),
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.lumenSharedBounds("doc-title-${doc.id}", enabled = enableSharedElement)
                 )
 
                 Row(
