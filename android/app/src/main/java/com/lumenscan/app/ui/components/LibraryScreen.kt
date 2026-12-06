@@ -1807,10 +1807,10 @@ fun LibraryScreen(
 
     val previewTarget = previewingDoc
     if (previewTarget != null) {
-        PdfPreviewDialog(
-            doc = previewTarget,
+        BuiltInPdfViewerDialog(
+            document = previewTarget,
             darkTheme = darkTheme,
-            defaultQuality = defaultQuality,
+            initialQuality = defaultQuality,
             pageSetup = pageSetup,
             onDismiss = { previewingDoc = null },
             onEditDocument = onOpenDocument,
