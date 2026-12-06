@@ -312,6 +312,7 @@ fun SignatureStampDialog(
                                     }
                                 }
                         ) {
+                            val stampAccent = LumenSky
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 val scale = min(size.width / pageBitmap.width, size.height / pageBitmap.height)
                                 val drawW = pageBitmap.width * scale
@@ -334,7 +335,7 @@ fun SignatureStampDialog(
                                         dstSize = IntSize(sw.roundToInt(), sh.roundToInt())
                                     )
                                     drawRect(
-                                        color = LumenSky,
+                                        color = stampAccent,
                                         topLeft = Offset(sx, sy),
                                         size = androidx.compose.ui.geometry.Size(sw, sh),
                                         style = Stroke(width = 2.5f)

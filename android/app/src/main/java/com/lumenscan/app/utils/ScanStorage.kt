@@ -410,6 +410,7 @@ object ScanStorage {
                     put("defaultWatermark", settings.defaultWatermark)
                     put("binValidityDays", settings.binValidityDays)
                     put("libraryGridView", settings.libraryGridView)
+                    put("importantLockEnabled", settings.importantLockEnabled)
                     put("pageSize", settings.pageSetup.pageSize.name)
                     put("orientation", settings.pageSetup.orientation.name)
                     put("margin", settings.pageSetup.margin.name)
@@ -608,6 +609,7 @@ object ScanStorage {
                         defaultWatermark = o.optString("defaultWatermark", currentSettings.defaultWatermark),
                         binValidityDays = o.optInt("binValidityDays", currentSettings.binValidityDays),
                         libraryGridView = o.optBoolean("libraryGridView", currentSettings.libraryGridView),
+                        importantLockEnabled = o.optBoolean("importantLockEnabled", currentSettings.importantLockEnabled),
                         pageSetup = currentSettings.pageSetup.copy(
                             pageSize = runCatching {
                                 PageSizeOption.valueOf(o.optString("pageSize", currentSettings.pageSetup.pageSize.name))

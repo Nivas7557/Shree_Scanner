@@ -1,5 +1,6 @@
 package com.lumenscan.app.ui.theme
 
+import android.app.Activity
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
@@ -17,6 +19,8 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -25,12 +29,29 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import com.lumenscan.app.model.GlossThemeStyle
 
-val LumenSky = Color(0xFF38BDF8)
-val LumenSkyDeep = Color(0xFF0284C7)
+private val SeedLiquidSky = Color(0xFF38BDF8)
+private val SeedLiquidSkyDeep = Color(0xFF0284C7)
+
+/**
+ * 100% Dynamic Theme Engine Accents — automatically track the active GlossThemeStyle
+ * and Dark/Light mode across every screen, button, icon, chip, switch, and dialog from one place.
+ */
+val LumenSky: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalGlossPalette.current.accent
+
+val LumenSkyDeep: Color
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalGlossPalette.current.accentDeep
+
 val LumenCyan = Color(0xFF22D3EE)
 val LumenRose = Color(0xFFF43F5E)
 val LumenEmerald = Color(0xFF10B981)
@@ -63,8 +84,8 @@ fun resolveGlossPalette(style: GlossThemeStyle, darkTheme: Boolean): GlossPalett
     return if (darkTheme) {
         when (style) {
             GlossThemeStyle.LIQUID_GLASS -> GlossPalette(
-                accent = LumenSky,
-                accentDeep = LumenSkyDeep,
+                accent = SeedLiquidSky,
+                accentDeep = SeedLiquidSkyDeep,
                 secondaryGlow = LumenCyan,
                 bgBase = Color(0xFF060A12),
                 surfaceBase = Color(0xFF0E1626),
@@ -142,9 +163,9 @@ fun resolveGlossPalette(style: GlossThemeStyle, darkTheme: Boolean): GlossPalett
     } else {
         when (style) {
             GlossThemeStyle.LIQUID_GLASS -> GlossPalette(
-                accent = LumenSkyDeep,
+                accent = SeedLiquidSkyDeep,
                 accentDeep = Color(0xFF0369A1),
-                secondaryGlow = LumenSky,
+                secondaryGlow = SeedLiquidSky,
                 bgBase = Color(0xFFF2F7FC),
                 surfaceBase = Color(0xFFFFFFFF),
                 surfaceVariant = Color(0xFFE3EEF8),
@@ -273,14 +294,28 @@ fun LumenScanTheme(
         )
     }
 
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !darkTheme
+            controller.isAppearanceLightNavigationBars = !darkTheme
+        }
+    }
+
     CompositionLocalProvider(
         LocalGlossStyle provides glossStyle,
         LocalGlossPalette provides palette
     ) {
         MaterialTheme(
-            colorScheme = colorScheme,
-            content = content
-        )
+            colorScheme = colorScheme
+        ) {
+            CompositionLocalProvider(
+                LocalContentColor provides colorScheme.onBackground,
+                content = content
+            )
+        }
     }
 }
 
@@ -348,6 +383,7 @@ fun GlossPanel(
         modifier = modifier,
         shape = RoundedCornerShape(cornerRadius),
         color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, rimBrush),
         shadowElevation = if (darkTheme) 6.dp else 4.dp
     ) {

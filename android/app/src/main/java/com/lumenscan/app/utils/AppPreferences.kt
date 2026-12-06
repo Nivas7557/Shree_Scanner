@@ -102,7 +102,8 @@ object AppPreferences {
             hiddenAutoFolders = hiddenAutoFolders,
             importedSourceKeys = importedSourceKeys,
             binValidityDays = prefs.getInt("binValidityDays", 30),
-            libraryGridView = prefs.getBoolean("libraryGridView", false)
+            libraryGridView = prefs.getBoolean("libraryGridView", false),
+            importantLockEnabled = prefs.getBoolean("importantLockEnabled", false)
         )
     }
 
@@ -148,6 +149,7 @@ object AppPreferences {
             .putString("importedSourceKeys", importedJson)
             .putInt("binValidityDays", settings.binValidityDays)
             .putBoolean("libraryGridView", settings.libraryGridView)
+            .putBoolean("importantLockEnabled", settings.importantLockEnabled)
             .apply()
     }
 }

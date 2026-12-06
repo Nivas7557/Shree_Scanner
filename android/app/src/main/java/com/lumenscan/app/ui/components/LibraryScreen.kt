@@ -61,8 +61,11 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Outbox
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -109,6 +112,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -119,6 +123,8 @@ import com.lumenscan.app.model.LibrarySortMode
 import com.lumenscan.app.model.PageSetupConfig
 import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.model.SavedDocument
+import com.lumenscan.app.ui.theme.GlossPanel
+import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenAmber
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
@@ -171,8 +177,15 @@ fun LibraryScreen(
     onToggleGridView: (Boolean) -> Unit = {},
     onBatchRenameDocuments: (Map<String, String>) -> Unit = {},
     requestedTabTarget: String? = null,
-    onTabTargetConsumed: () -> Unit = {}
+    onTabTargetConsumed: () -> Unit = {},
+    importantLockEnabled: Boolean = false,
+    importantUnlocked: Boolean = true,
+    onRequestUnlockImportant: () -> Unit = {},
+    onRelockImportant: () -> Unit = {},
+    onToggleImportantLock: (Boolean) -> Unit = {}
 ) {
+    val glossPalette = LocalGlossPalette.current
+    val isImportantLockedNow = importantLockEnabled && !importantUnlocked
     val allGroups = remember(customFolders) { DocumentFolders.allFilterGroups(customFolders) }
     val assignableGroups = remember(customFolders) { DocumentFolders.allAssignableGroups(customFolders) }
     val allTabIndex = remember(allGroups) {
@@ -251,6 +264,10 @@ fun LibraryScreen(
     fun filterAndSortForGroup(groupName: String): List<SavedDocument> {
         val q = searchQuery.trim()
         val filtered = documents.filter { doc ->
+            // When Important vault lock is active & locked, keep important docs private outside the Important tab too
+            if (isImportantLockedNow && doc.isImportant && groupName != DocumentFolders.IMPORTANT) {
+                return@filter false
+            }
             val tabMatch = when (groupName) {
                 DocumentFolders.IMPORTANT -> doc.isImportant
                 DocumentFolders.ALL -> true
@@ -404,7 +421,7 @@ fun LibraryScreen(
             val isShortTermTab = groupName == DocumentFolders.SHORT_TERM
             val isCustomTab = !DocumentFolders.isSystemTab(groupName)
 
-            val pageDocs = remember(documents, searchQuery, filterState, groupName, duplicateIds) {
+            val pageDocs = remember(documents, searchQuery, filterState, groupName, duplicateIds, isImportantLockedNow) {
                 filterAndSortForGroup(groupName)
             }
             val showTimeline = filterState.sortMode == LibrarySortMode.NEWEST || filterState.sortMode == LibrarySortMode.OLDEST
@@ -440,44 +457,177 @@ fun LibraryScreen(
                             if (isImportantTab) {
                                 Icon(Icons.Default.Shield, contentDescription = null, tint = LumenAmber, modifier = Modifier.size(14.dp))
                             } else if (isShortTermTab) {
-                                Icon(Icons.Default.AccessTime, contentDescription = null, tint = LumenSky, modifier = Modifier.size(14.dp))
+                                Icon(Icons.Default.AccessTime, contentDescription = null, tint = glossPalette.accent, modifier = Modifier.size(14.dp))
                             }
                             Text(
                                 text = when {
-                                    isImportantTab -> "Important · ${pageDocs.size} · Protected"
+                                    isImportantTab -> "Important · ${pageDocs.size} · ${if (importantLockEnabled) "Vault" else "Protected"}"
                                     isShortTermTab -> "Short-Term · ${pageDocs.size} · Auto-Expiry"
                                     else -> "$groupName · ${pageDocs.size}"
                                 },
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = when {
                                     isImportantTab -> LumenAmber
-                                    isShortTermTab -> LumenSky
+                                    isShortTermTab -> glossPalette.accent
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 }
                             )
                         }
-                        if (isCustomTab) {
+
+                        // Optional Lock 🔐 Controls right inside the ⭐ Important tab
+                        if (isImportantTab) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (!importantLockEnabled) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(glossPalette.accent.copy(alpha = 0.14f))
+                                            .border(1.dp, glossPalette.accent.copy(alpha = 0.42f), RoundedCornerShape(10.dp))
+                                            .clickable { onToggleImportantLock(true) }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Default.LockOpen, contentDescription = null, tint = glossPalette.accent, modifier = Modifier.size(13.dp))
+                                        Text(
+                                            text = "Lock OFF",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = glossPalette.accent
+                                        )
+                                    }
+                                } else if (importantUnlocked) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(LumenAmber.copy(alpha = 0.16f))
+                                            .border(1.dp, LumenAmber.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                            .clickable { onRelockImportant() }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Default.Lock, contentDescription = "Lock now", tint = LumenAmber, modifier = Modifier.size(13.dp))
+                                        Text(
+                                            text = "Lock",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = LumenAmber
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                            .clickable { onToggleImportantLock(false) }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(Icons.Default.LockOpen, contentDescription = "Turn off lock", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(13.dp))
+                                        Text(
+                                            text = "Disable",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(LumenAmber.copy(alpha = 0.18f))
+                                            .border(1.dp, LumenAmber.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                            .clickable { onRequestUnlockImportant() }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Default.Lock, contentDescription = "Unlock", tint = LumenAmber, modifier = Modifier.size(13.dp))
+                                        Text(
+                                            text = "Locked",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = LumenAmber
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (isCustomTab) {
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(LumenSky.copy(alpha = 0.14f))
+                                    .background(glossPalette.accent.copy(alpha = 0.14f))
                                     .clickable { addingToGroup = groupName }
                                     .padding(horizontal = 9.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(Icons.Default.Add, contentDescription = null, tint = LumenSky, modifier = Modifier.size(14.dp))
+                                Icon(Icons.Default.Add, contentDescription = null, tint = glossPalette.accent, modifier = Modifier.size(14.dp))
                                 Text(
                                     text = "Add Scans",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = LumenSky
+                                    color = glossPalette.accent
                                 )
                             }
                         }
                     }
                 }
 
-                if (documents.isEmpty()) {
+                if (isImportantTab && isImportantLockedNow) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 22.dp, vertical = 26.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(62.dp)
+                                        .clip(CircleShape)
+                                        .background(glossPalette.navPillFill)
+                                        .border(1.5.dp, glossPalette.navPillBorder, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.Lock,
+                                        contentDescription = "Vault locked",
+                                        tint = glossPalette.accent,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "⭐ Important Vault Locked",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = "Verify with Fingerprint, Face, or Phone PIN to access ${pageDocs.size} protected document(s).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                                Button(
+                                    onClick = onRequestUnlockImportant,
+                                    colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Icon(Icons.Default.Fingerprint, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                    Text(" Unlock Important", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                } else if (documents.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .weight(1f)

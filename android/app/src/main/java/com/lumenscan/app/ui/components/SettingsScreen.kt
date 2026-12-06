@@ -65,8 +65,6 @@ import com.lumenscan.app.model.PageSizeOption
 import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.ui.theme.GlossPanel
 import com.lumenscan.app.ui.theme.LocalGlossPalette
-import com.lumenscan.app.ui.theme.LumenSky
-import com.lumenscan.app.ui.theme.LumenSkyDeep
 import com.lumenscan.app.ui.theme.resolveGlossPalette
 import com.lumenscan.app.utils.PdfUtils
 import com.lumenscan.app.utils.ScanStorage
@@ -81,6 +79,9 @@ fun SettingsScreen(
     onRestoreBackupZip: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val glossPalette = LocalGlossPalette.current
+    val dynamicAccent = glossPalette.accent
+    val dynamicAccentDeep = glossPalette.accentDeep
     var storageBytes by remember { mutableLongStateOf(ScanStorage.calculateStorageBytes(context)) }
     val versionInfo = remember {
         runCatching {
@@ -107,7 +108,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Description, contentDescription = null, tint = LumenSky, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.Description, contentDescription = null, tint = dynamicAccent, modifier = Modifier.size(20.dp))
                         Text(
                             text = "Page Setup & PDF Export",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
@@ -190,7 +191,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = LumenSky, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = dynamicAccent, modifier = Modifier.size(20.dp))
                         Text(
                             text = "Scan & Flatbed Engine",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
@@ -204,7 +205,7 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Icon(Icons.Default.Straighten, contentDescription = null, tint = LumenSky, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Straighten, contentDescription = null, tint = dynamicAccent, modifier = Modifier.size(16.dp))
                                 Text("Flatbed Deskew & Dewarp", style = MaterialTheme.typography.titleSmall)
                             }
                             Text(
@@ -216,7 +217,7 @@ fun SettingsScreen(
                         Switch(
                             checked = settings.flatbedDewarp,
                             onCheckedChange = { onSettingsChange(settings.copy(flatbedDewarp = it)) },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LumenSkyDeep)
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = dynamicAccentDeep)
                         )
                     }
 
@@ -227,7 +228,7 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Icon(Icons.Default.GpsFixed, contentDescription = null, tint = LumenSky, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.GpsFixed, contentDescription = null, tint = dynamicAccent, modifier = Modifier.size(16.dp))
                                 Text("Magnetic Edge Snap", style = MaterialTheme.typography.titleSmall)
                             }
                             Text(
@@ -239,7 +240,7 @@ fun SettingsScreen(
                         Switch(
                             checked = settings.magnetSnapEnabled,
                             onCheckedChange = { onSettingsChange(settings.copy(magnetSnapEnabled = it)) },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LumenSkyDeep)
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = dynamicAccentDeep)
                         )
                     }
 
@@ -259,7 +260,7 @@ fun SettingsScreen(
                         Switch(
                             checked = settings.autoDetectEdges,
                             onCheckedChange = { onSettingsChange(settings.copy(autoDetectEdges = it)) },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LumenSkyDeep)
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = dynamicAccentDeep)
                         )
                     }
 
@@ -291,7 +292,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Palette, contentDescription = null, tint = LumenSky, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.Palette, contentDescription = null, tint = dynamicAccent, modifier = Modifier.size(20.dp))
                         Text(
                             text = "Appearance & Naming",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
@@ -316,109 +317,89 @@ fun SettingsScreen(
                             onCheckedChange = { onSettingsChange(settings.copy(darkTheme = it)) },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,
-                                checkedTrackColor = LocalGlossPalette.current.accentDeep
+                                checkedTrackColor = dynamicAccentDeep
                             )
                         )
                     }
 
-                    // 4 Curated Liquid Gloss Theme Styles
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Single compact row of 4 glossy theme mini-tiles
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         Text(
                             text = "Glossy Theme Style",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                         )
-                        GlossThemeStyle.entries.chunked(2).forEach { rowStyles ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                rowStyles.forEach { style ->
-                                    val preview = resolveGlossPalette(style, settings.darkTheme)
-                                    val isSelected = settings.glossThemeStyle == style
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = Color.Transparent,
-                                        border = BorderStroke(
-                                            width = if (isSelected) 1.6.dp else 1.dp,
-                                            color = if (isSelected) preview.accent else preview.rimTop.copy(alpha = 0.45f)
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .clickable {
-                                                onSettingsChange(settings.copy(glossThemeStyle = style))
-                                            }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            GlossThemeStyle.entries.forEach { style ->
+                                val preview = resolveGlossPalette(style, settings.darkTheme)
+                                val isSelected = settings.glossThemeStyle == style
+                                Surface(
+                                    shape = RoundedCornerShape(13.dp),
+                                    color = Color.Transparent,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    border = BorderStroke(
+                                        width = if (isSelected) 1.7.dp else 1.dp,
+                                        color = if (isSelected) preview.accent else preview.rimTop.copy(alpha = 0.5f)
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(13.dp))
+                                        .clickable {
+                                            onSettingsChange(settings.copy(glossThemeStyle = style))
+                                        }
+                                ) {
+                                    Box(
+                                        modifier = Modifier.background(
+                                            Brush.linearGradient(listOf(preview.panelTop, preview.panelBottom))
+                                        )
                                     ) {
                                         Box(
-                                            modifier = Modifier.background(
-                                                Brush.linearGradient(listOf(preview.panelTop, preview.panelBottom))
-                                            )
+                                            modifier = Modifier
+                                                .align(Alignment.TopCenter)
+                                                .fillMaxWidth()
+                                                .height(14.dp)
+                                                .background(
+                                                    Brush.verticalGradient(listOf(preview.specularTop, Color.Transparent))
+                                                )
+                                        )
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 6.dp, vertical = 9.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(5.dp)
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .align(Alignment.TopCenter)
-                                                    .fillMaxWidth()
-                                                    .height(18.dp)
+                                                    .size(22.dp)
+                                                    .clip(CircleShape)
                                                     .background(
-                                                        Brush.verticalGradient(listOf(preview.specularTop, Color.Transparent))
-                                                    )
-                                            )
-                                            Column(
-                                                modifier = Modifier.padding(10.dp),
-                                                verticalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(14.dp)
-                                                                .clip(CircleShape)
-                                                                .background(preview.accent)
+                                                        Brush.linearGradient(
+                                                            listOf(preview.accent, preview.secondaryGlow)
                                                         )
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(14.dp)
-                                                                .clip(CircleShape)
-                                                                .background(preview.secondaryGlow)
-                                                        )
-                                                    }
-                                                    if (isSelected) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(18.dp)
-                                                                .clip(CircleShape)
-                                                                .background(preview.accent),
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            Icon(
-                                                                Icons.Default.Check,
-                                                                contentDescription = "Active theme",
-                                                                tint = if (settings.darkTheme) Color(0xFF04101B) else Color.White,
-                                                                modifier = Modifier.size(12.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                Text(
-                                                    text = style.label,
-                                                    style = MaterialTheme.typography.labelLarge.copy(
-                                                        fontWeight = FontWeight.Bold,
-                                                        fontSize = 12.5.sp
                                                     ),
-                                                    color = if (isSelected) preview.accent else MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1
-                                                )
-                                                Text(
-                                                    text = style.subtitle,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 2
-                                                )
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (isSelected) {
+                                                    Icon(
+                                                        Icons.Default.Check,
+                                                        contentDescription = "Active theme",
+                                                        tint = if (settings.darkTheme) Color(0xFF04101B) else Color.White,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                }
                                             }
+                                            Text(
+                                                text = style.shortLabel,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                    fontSize = 11.sp
+                                                ),
+                                                color = if (isSelected) preview.accent else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1
+                                            )
                                         }
                                     }
                                 }
@@ -457,7 +438,7 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.SettingsSuggest, contentDescription = null, tint = LumenSky, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.SettingsSuggest, contentDescription = null, tint = dynamicAccent, modifier = Modifier.size(20.dp))
                         Text(
                             text = "Storage & App Info",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
@@ -470,7 +451,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = LumenSky, modifier = Modifier.size(17.dp))
+                            Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = dynamicAccent, modifier = Modifier.size(17.dp))
                             Text(
                                 text = "Expiry Bin Validity",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
@@ -515,7 +496,7 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Default.Archive, contentDescription = null, tint = LumenSky, modifier = Modifier.size(17.dp))
+                            Icon(Icons.Default.Archive, contentDescription = null, tint = dynamicAccent, modifier = Modifier.size(17.dp))
                             Text(
                                 text = "Selective Compressed Backup & Restore (.zip)",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
@@ -533,7 +514,7 @@ fun SettingsScreen(
                             Button(
                                 onClick = onExportBackupZip,
                                 enabled = !backupBusy,
-                                colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
+                                colors = ButtonDefaults.buttonColors(containerColor = dynamicAccentDeep),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 if (backupBusy) {

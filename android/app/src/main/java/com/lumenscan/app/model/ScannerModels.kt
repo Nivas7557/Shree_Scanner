@@ -174,12 +174,13 @@ data class ExternalImportFile(
 
 enum class GlossThemeStyle(
     val label: String,
+    val shortLabel: String,
     val subtitle: String
 ) {
-    LIQUID_GLASS("Liquid Glass", "Crystal sky sheen & frosted depth"),
-    NEON_CYBER("Neon Cyan", "Vivid electric cyan luminous rims"),
-    AURORA_EMERALD("Aurora Mint", "Deep emerald aurora & jade glass"),
-    ROYAL_AMETHYST("Amethyst Gloss", "Midnight velvet & jewel gloss")
+    LIQUID_GLASS("Liquid Glass", "Liquid", "Crystal sky sheen & frosted depth"),
+    NEON_CYBER("Neon Cyan", "Neon", "Vivid electric cyan luminous rims"),
+    AURORA_EMERALD("Aurora Mint", "Aurora", "Deep emerald aurora & jade glass"),
+    ROYAL_AMETHYST("Amethyst Gloss", "Amethyst", "Midnight velvet & jewel gloss")
 }
 
 enum class BackupScope(val label: String) {
@@ -238,7 +239,9 @@ data class AppSettings(
     val importedSourceKeys: Set<String> = emptySet(),
     // 0 = Never Auto-Delete (Manual); otherwise days before trashed scans permanently expire
     val binValidityDays: Int = 30,
-    val libraryGridView: Boolean = false
+    val libraryGridView: Boolean = false,
+    // Optional Biometric/PIN protection for the ⭐ Important tab
+    val importantLockEnabled: Boolean = false
 )
 
 data class ScanPage(

@@ -49,8 +49,8 @@ import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.GridOff
 import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -471,6 +471,7 @@ fun CameraCaptureScreen(
                 val hasDoc = activeLive?.hasDocument == true
                 val isLockedReady = hasDoc && stabilityCount >= 2 && (activeLive?.sharpness ?: 0f) >= 0.24f
                 if (showGrid || captureMode == CaptureMode.BOOK_SPLIT || hasDoc) {
+                    val liveAccent = LumenSky
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val gridColor = Color.White.copy(alpha = 0.24f)
                         if (showGrid) {
@@ -480,7 +481,7 @@ fun CameraCaptureScreen(
                             drawLine(gridColor, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), 1.5f)
                         }
                         if (captureMode == CaptureMode.BOOK_SPLIT) {
-                            drawLine(LumenSky, Offset(0f, size.height * 0.5f), Offset(size.width, size.height * 0.5f), 3f)
+                            drawLine(liveAccent, Offset(0f, size.height * 0.5f), Offset(size.width, size.height * 0.5f), 3f)
                         }
                         if (activeLive != null && activeLive.hasDocument) {
                             // Map frame normalized [0,1] coords to PreviewView FILL_CENTER box coordinates
@@ -508,7 +509,7 @@ fun CameraCaptureScreen(
                             val p2 = mapPt(c2x, c2y)
                             val p3 = mapPt(c3x, c3y)
 
-                            val polyColor = if (isLockedReady) LumenEmerald else LumenSky
+                            val polyColor = if (isLockedReady) LumenEmerald else liveAccent
                             val path = Path().apply {
                                 moveTo(p0.x, p0.y)
                                 lineTo(p1.x, p1.y)
@@ -831,7 +832,7 @@ fun CameraCaptureScreen(
                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
                     ) {
                         Icon(
-                            Icons.Default.Undo,
+                            Icons.AutoMirrored.Filled.Undo,
                             contentDescription = "Undo last page",
                             tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(18.dp)

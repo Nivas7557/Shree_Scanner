@@ -685,11 +685,12 @@ private fun AiWordScanningPlaceholder(
                 .background(Color(0xFF0F1B2D))
                 .border(1.5.dp, LumenCyan.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
         ) {
+            val scanAccent = LumenSky
             Canvas(modifier = Modifier.fillMaxSize()) {
                 // Wireframe document lines representing layout reconstruction
                 val lineColor = Color.White.copy(alpha = 0.16f)
                 drawRect(
-                    color = LumenSky.copy(alpha = 0.25f),
+                    color = scanAccent.copy(alpha = 0.25f),
                     topLeft = Offset(size.width * 0.20f, size.height * 0.12f),
                     size = Size(size.width * 0.60f, 6f)
                 )

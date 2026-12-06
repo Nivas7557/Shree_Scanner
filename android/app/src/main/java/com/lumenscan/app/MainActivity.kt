@@ -51,6 +51,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -61,7 +62,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -128,6 +133,7 @@ import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenScanTheme
 import com.lumenscan.app.ui.theme.LumenSkyDeep
 import com.lumenscan.app.utils.AppPreferences
+import com.lumenscan.app.utils.BiometricVault
 import com.lumenscan.app.utils.FolderImportUtils
 import com.lumenscan.app.utils.OcrUtils
 import com.lumenscan.app.utils.PdfUtils
@@ -239,6 +245,18 @@ class MainActivity : ComponentActivity() {
             var backupBusy by remember { mutableStateOf(false) }
             var showBackupBuilderDialog by remember { mutableStateOf(false) }
             var pendingBackupOptions by remember { mutableStateOf(BackupOptions()) }
+            // Optional ⭐ Important vault unlock session (auto-locks on app background when enabled)
+            var importantUnlocked by remember { mutableStateOf(!appSettings.importantLockEnabled) }
+            val appLifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(appLifecycleOwner, appSettings.importantLockEnabled) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_STOP && appSettings.importantLockEnabled) {
+                        importantUnlocked = false
+                    }
+                }
+                appLifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { appLifecycleOwner.lifecycle.removeObserver(observer) }
+            }
 
             val activeLibraryDocs = remember(libraryDocs) { libraryDocs.filter { !it.isTrashed } }
             val trashedLibraryDocs = remember(libraryDocs) { libraryDocs.filter { it.isTrashed } }
@@ -1383,6 +1401,7 @@ class MainActivity : ComponentActivity() {
                 LumenGlossBackdrop(modifier = Modifier.fillMaxSize()) {
                     Scaffold(
                         containerColor = Color.Transparent,
+                        contentColor = MaterialTheme.colorScheme.onBackground,
                         topBar = {
                             Column(
                                 modifier = Modifier
@@ -2661,7 +2680,45 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 requestedTabTarget = requestedLibraryTab,
-                                onTabTargetConsumed = { requestedLibraryTab = null }
+                                onTabTargetConsumed = { requestedLibraryTab = null },
+                                importantLockEnabled = appSettings.importantLockEnabled,
+                                importantUnlocked = importantUnlocked,
+                                onRequestUnlockImportant = {
+                                    BiometricVault.authenticate(
+                                        context = this@MainActivity,
+                                        title = "Unlock ⭐ Important Vault",
+                                        subtitle = "Verify with Fingerprint, Face, or Phone PIN",
+                                        onSuccess = {
+                                            importantUnlocked = true
+                                            showToast("⭐ Important unlocked")
+                                        },
+                                        onFailure = { err -> showToast(err) }
+                                    )
+                                },
+                                onRelockImportant = {
+                                    importantUnlocked = false
+                                    showToast("⭐ Important vault locked")
+                                },
+                                onToggleImportantLock = { enable ->
+                                    BiometricVault.authenticate(
+                                        context = this@MainActivity,
+                                        title = if (enable) "Enable ⭐ Important Lock" else "Disable ⭐ Important Lock",
+                                        subtitle = if (enable) {
+                                            "Verify once to protect your ⭐ Important tab with Fingerprint / PIN"
+                                        } else {
+                                            "Verify to turn off ⭐ Important tab lock"
+                                        },
+                                        onSuccess = {
+                                            updateSettings(appSettings.copy(importantLockEnabled = enable))
+                                            importantUnlocked = true
+                                            showToast(
+                                                if (enable) "⭐ Important Lock ON (tap Lock anytime or auto-locks on exit)"
+                                                else "⭐ Important Lock turned OFF"
+                                            )
+                                        },
+                                        onFailure = { err -> showToast(err) }
+                                    )
+                                }
                             )
 
                             AppTab.DRIVE -> DriveBrowserScreen(
