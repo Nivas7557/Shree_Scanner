@@ -1,7 +1,6 @@
 package com.lumenscan.app.ui.components
 
 import android.graphics.Bitmap
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -634,7 +633,7 @@ fun CropMeshCanvas(
                 magnetEnabled -> "Edge Snapped"
                 else -> "Edge Aligned"
             }
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = statusVisible,
                 enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.9f),
                 exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.9f),
