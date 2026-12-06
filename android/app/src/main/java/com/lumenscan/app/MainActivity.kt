@@ -819,6 +819,24 @@ class MainActivity : ComponentActivity() {
                 startActivity(Intent.createChooser(shareIntent, "Share Scanned PDF"))
             }
 
+            // Shares multiple separate PDF files together via ACTION_SEND_MULTIPLE
+            fun sharePdfFiles(pdfFiles: List<File>) {
+                if (pdfFiles.isEmpty()) return
+                if (pdfFiles.size == 1) {
+                    sharePdfFile(pdfFiles.first())
+                    return
+                }
+                val uris = ArrayList<Uri>(pdfFiles.map { file ->
+                    FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+                })
+                val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = "application/pdf"
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(shareIntent, "Share ${pdfFiles.size} Scanned PDFs"))
+            }
+
             fun shareImageFiles(imageFiles: List<File>) {
                 if (imageFiles.isEmpty()) return
                 val uris = ArrayList<Uri>(imageFiles.map { file ->
@@ -1661,6 +1679,57 @@ class MainActivity : ComponentActivity() {
                                         sharePdfFile(pdf)
                                     }
                                 },
+                                onShareMultipleIndividual = { selectedDocs ->
+                                    scope.launch {
+                                        processing = true
+                                        try {
+                                            val usedNames = mutableMapOf<String, Int>()
+                                            val pdfFiles = withContext(Dispatchers.IO) {
+                                                selectedDocs.mapNotNull { doc ->
+                                                    if (doc.pages.isEmpty()) return@mapNotNull null
+                                                    val base = doc.title.trim().ifEmpty { "Scanned Document" }
+                                                    val count = (usedNames[base.lowercase()] ?: 0) + 1
+                                                    usedNames[base.lowercase()] = count
+                                                    val uniqueTitle = if (count == 1) base else "${base}_$count"
+                                                    PdfUtils.exportPagesToPdfFile(
+                                                        context = this@MainActivity,
+                                                        pages = doc.pages,
+                                                        title = uniqueTitle,
+                                                        quality = appSettings.defaultQuality,
+                                                        pageSetup = appSettings.pageSetup,
+                                                        watermarkText = appSettings.defaultWatermark
+                                                    )
+                                                }
+                                            }
+                                            sharePdfFiles(pdfFiles)
+                                        } finally {
+                                            processing = false
+                                        }
+                                    }
+                                },
+                                onShareMultipleCombined = { selectedDocs ->
+                                    scope.launch {
+                                        val combinedPages = selectedDocs.flatMap { it.pages }
+                                        if (combinedPages.isEmpty()) return@launch
+                                        processing = true
+                                        try {
+                                            val combinedTitle = "Combined_Scans_${selectedDocs.size}_Docs"
+                                            val pdf = withContext(Dispatchers.IO) {
+                                                PdfUtils.exportPagesToPdfFile(
+                                                    context = this@MainActivity,
+                                                    pages = combinedPages,
+                                                    title = combinedTitle,
+                                                    quality = appSettings.defaultQuality,
+                                                    pageSetup = appSettings.pageSetup,
+                                                    watermarkText = appSettings.defaultWatermark
+                                                )
+                                            }
+                                            sharePdfFile(pdf)
+                                        } finally {
+                                            processing = false
+                                        }
+                                    }
+                                },
                                 onUploadDocumentToDrive = { doc, quality ->
                                     exportDocToDrive(doc.pages, doc.title, quality)
                                 },
@@ -1688,6 +1757,15 @@ class MainActivity : ComponentActivity() {
                                 onDeleteDocument = { docId ->
                                     libraryDocs = ScanStorage.deleteDocument(this@MainActivity, docId)
                                     showToast("Deleted scan from library")
+                                },
+                                onDeleteDocuments = { docIds ->
+                                    var updated = libraryDocs
+                                    for (id in docIds) {
+                                        updated = ScanStorage.deleteDocument(this@MainActivity, id)
+                                    }
+                                    libraryDocs = updated
+                                    val label = if (docIds.size == 1) "1 scan" else "${docIds.size} scans"
+                                    showToast("Deleted $label from library")
                                 },
                                 onMoveDocumentsToFolder = { docIds, targetFolder ->
                                     // Re-assign one or more existing scans into the chosen preset/custom group
