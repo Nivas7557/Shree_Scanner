@@ -20,6 +20,7 @@ import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -601,13 +603,15 @@ private fun PdfActiveDocumentViewer(
         }
     }
 
-    // Reader UX state
-    var colorTheme by remember { mutableStateOf(if (darkTheme) ReaderColorTheme.NIGHT else ReaderColorTheme.DAY) }
+    // Reader UX state — default to Day (authentic original document colors for e-Aadhaar/IDs/PDFs)
+    var colorTheme by remember { mutableStateOf(ReaderColorTheme.DAY) }
     var bookPageMode by remember { mutableStateOf(false) }
     var chromeVisible by remember { mutableStateOf(true) }
     var zoomScale by remember(entry.id) { mutableFloatStateOf(1f) }
     var panOffset by remember(entry.id) { mutableStateOf(Offset.Zero) }
     var bookmarks by remember(entry.id) { mutableStateOf(entry.bookmarkedPages) }
+    var checkingSignatures by remember(entry.id) { mutableStateOf(false) }
+    var pendingScrollPage by remember(entry.id) { mutableStateOf<Int?>(null) }
 
     // Interactive dialogs
     var showSignatureSheet by remember { mutableStateOf(false) }
@@ -638,7 +642,11 @@ private fun PdfActiveDocumentViewer(
         scope.launch {
             loadingDoc = true
             errorMessage = null
-            when (val res = PdfSecurityEngine.inspectAndPreparePdf(context, File(entry.localFilePath), pw)) {
+            signatures = emptyList()
+            checkingSignatures = false
+
+            // Phase 1: Unlock & open immediately so the PDF renders right away without blocking!
+            when (val res = PdfSecurityEngine.unlockAndPreparePdf(context, File(entry.localFilePath), pw)) {
                 is PdfUnlockResult.PasswordRequired -> {
                     loadingDoc = false
                     wrongPasswordFlag = res.wrongPassword
@@ -654,30 +662,60 @@ private fun PdfActiveDocumentViewer(
                     wrongPasswordFlag = false
                     wasEncrypted = res.wasPasswordProtected
                     isTempUnlocked = res.isTempUnlockedCopy
-                    signatures = res.signatures
                     renderFile = res.renderFile
                     try {
-                        val fd = ParcelFileDescriptor.open(res.renderFile, ParcelFileDescriptor.MODE_READ_ONLY)
-                        val r = PdfRenderer(fd)
-                        pfd = fd
-                        renderer = r
-                        pageCount = r.pageCount
+                        val opened = withContext(Dispatchers.IO) {
+                            val fd = ParcelFileDescriptor.open(res.renderFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                            val r = PdfRenderer(fd)
+                            fd to r
+                        }
+                        runCatching { renderer?.close() }
+                        runCatching { pfd?.close() }
+                        pfd = opened.first
+                        renderer = opened.second
+                        pageCount = opened.second.pageCount
                         pageCache.evictAll()
-                        val clampedStart = entry.lastPage.coerceIn(0, (r.pageCount - 1).coerceAtLeast(0))
-                        listState.scrollToItem(clampedStart)
-                        pagerState.scrollToPage(clampedStart)
+                        trustVersion++
+
+                        val clampedStart = entry.lastPage.coerceIn(0, (opened.second.pageCount - 1).coerceAtLeast(0))
+                        if (clampedStart > 0) {
+                            pendingScrollPage = clampedStart
+                        }
                         onRecentsUpdated(
                             PdfReaderRepository.updateEntryProgress(
                                 context = context,
                                 entryId = entry.id,
                                 lastPage = clampedStart,
-                                pageCount = r.pageCount
+                                pageCount = opened.second.pageCount
                             )
                         )
                     } catch (t: Throwable) {
                         errorMessage = t.localizedMessage ?: "Unable to render PDF pages."
                     } finally {
+                        // ALWAYS stop loading immediately — never await scrollToItem/scrollToPage here!
                         loadingDoc = false
+                    }
+
+                    // Phase 2: Run PKCS#7 digital signature inspection in the background while PDF is already visible
+                    if (errorMessage == null && pageCount > 0) {
+                        checkingSignatures = true
+                        scope.launch {
+                            try {
+                                val detected = PdfSecurityEngine.verifySignaturesInBackground(
+                                    context = context,
+                                    sourceFile = File(entry.localFilePath),
+                                    password = pw
+                                )
+                                signatures = detected
+                                if (detected.any { it.status == SignatureTrustStatus.VALID_TRUSTED }) {
+                                    // Already trusted earlier -> auto-refresh page to show crisp Green Tick ✓!
+                                    pageCache.evictAll()
+                                    trustVersion++
+                                }
+                            } finally {
+                                checkingSignatures = false
+                            }
+                        }
                     }
                 }
             }
@@ -686,6 +724,19 @@ private fun PdfActiveDocumentViewer(
 
     LaunchedEffect(entry.id) {
         openPdfWithOptionalPassword(null)
+    }
+
+    // Safely apply requested page jumps ONLY after the active viewport (Scroll or Book) is actually composed
+    LaunchedEffect(pendingScrollPage, bookPageMode, pageCount, loadingDoc) {
+        val target = pendingScrollPage ?: return@LaunchedEffect
+        if (loadingDoc || pageCount <= 0) return@LaunchedEffect
+        val clamped = target.coerceIn(0, pageCount - 1)
+        pendingScrollPage = null
+        if (bookPageMode) {
+            pagerState.scrollToPage(clamped)
+        } else {
+            listState.scrollToItem(clamped)
+        }
     }
 
     // Persist last-read page cleanly whenever page changes
@@ -877,8 +928,28 @@ private fun PdfActiveDocumentViewer(
             }
         }
 
-        // Real Digital Signature Status Banner (Adobe / Foxit style: Green ✓ / Yellow ? / Red ✗)
-        if (signatures.isNotEmpty()) {
+        // Non-blocking Digital Signature Status Banner (Adobe / Foxit style: Green ✓ / Yellow ? / Red ✗)
+        if (checkingSignatures && signatures.isEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(gloss.accent.copy(alpha = 0.12f))
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CircularProgressIndicator(
+                    strokeWidth = 1.8.dp,
+                    color = gloss.accent,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "Checking digital signatures…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (colorTheme == ReaderColorTheme.NIGHT) Color.White else MaterialTheme.colorScheme.onSurface
+                )
+            }
+        } else if (signatures.isNotEmpty()) {
             val primarySig = signatures.first()
             val bannerColor = when (primarySig.status) {
                 SignatureTrustStatus.VALID_TRUSTED -> LumenEmerald
@@ -956,7 +1027,7 @@ private fun PdfActiveDocumentViewer(
                     ) {
                         CircularProgressIndicator(color = gloss.accent)
                         Text(
-                            text = "Opening & checking signatures…",
+                            text = "Opening PDF…",
                             style = MaterialTheme.typography.labelMedium,
                             color = if (colorTheme == ReaderColorTheme.NIGHT) Color.White else Color(0xFF334155)
                         )
@@ -994,6 +1065,7 @@ private fun PdfActiveDocumentViewer(
                                 .fillMaxSize()
                                 .then(zoomMod)
                         ) { pageIdx ->
+                            val pageSigs = signatures.filter { it.pageIndex == pageIdx && it.widgetRect != null }
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -1004,6 +1076,8 @@ private fun PdfActiveDocumentViewer(
                                     pageIndex = pageIdx,
                                     trustVersion = trustVersion,
                                     colorFilter = colorFilter,
+                                    pageSignatures = pageSigs,
+                                    onTapSignatureWidget = { showSignatureSheet = true },
                                     renderBitmap = { renderPageBitmap(pageIdx) }
                                 )
                             }
@@ -1018,10 +1092,13 @@ private fun PdfActiveDocumentViewer(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(pageCount, key = { it }) { pageIdx ->
+                                val pageSigs = signatures.filter { it.pageIndex == pageIdx && it.widgetRect != null }
                                 RenderedPdfPageCard(
                                     pageIndex = pageIdx,
                                     trustVersion = trustVersion,
                                     colorFilter = colorFilter,
+                                    pageSignatures = pageSigs,
+                                    onTapSignatureWidget = { showSignatureSheet = true },
                                     renderBitmap = { renderPageBitmap(pageIdx) }
                                 )
                             }
@@ -1067,10 +1144,7 @@ private fun PdfActiveDocumentViewer(
                             bookPageMode = !bookPageMode
                             zoomScale = 1f
                             panOffset = Offset.Zero
-                            scope.launch {
-                                if (bookPageMode) pagerState.scrollToPage(targetPage)
-                                else listState.scrollToItem(targetPage)
-                            }
+                            pendingScrollPage = targetPage
                         }
                     )
                     ReaderToolbarAction(
@@ -1518,6 +1592,8 @@ private fun RenderedPdfPageCard(
     pageIndex: Int,
     trustVersion: Int,
     colorFilter: ColorFilter?,
+    pageSignatures: List<PdfDigitalSignatureInfo>,
+    onTapSignatureWidget: () -> Unit,
     renderBitmap: suspend () -> Bitmap?
 ) {
     var bmp by remember(pageIndex, trustVersion) { mutableStateOf<Bitmap?>(null) }
@@ -1535,15 +1611,44 @@ private fun RenderedPdfPageCard(
         val ready = bmp
         if (ready != null && !ready.isRecycled) {
             val ratio = (ready.width.toFloat() / ready.height.coerceAtLeast(1).toFloat()).coerceIn(0.45f, 2.2f)
-            Image(
-                bitmap = ready.asImageBitmap(),
-                contentDescription = "PDF Page ${pageIndex + 1}",
-                contentScale = ContentScale.FillWidth,
-                colorFilter = colorFilter,
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(ratio)
-            )
+            ) {
+                val pageW = maxWidth
+                val pageH = maxHeight
+                Image(
+                    bitmap = ready.asImageBitmap(),
+                    contentDescription = "PDF Page ${pageIndex + 1}",
+                    contentScale = ContentScale.FillWidth,
+                    colorFilter = colorFilter,
+                    modifier = Modifier.fillMaxSize()
+                )
+                // Make every embedded signature widget (? or ✓) directly tappable right on the PDF page!
+                pageSignatures.forEach { sig ->
+                    val rect = sig.widgetRect ?: return@forEach
+                    if (rect.width >= 0.02f && rect.height >= 0.01f) {
+                        val isUntrusted = sig.status == SignatureTrustStatus.VALID_UNTRUSTED
+                        Box(
+                            modifier = Modifier
+                                .offset(x = pageW * rect.left, y = pageH * rect.top)
+                                .size(width = pageW * rect.width, height = pageH * rect.height)
+                                .clip(RoundedCornerShape(4.dp))
+                                .then(
+                                    if (isUntrusted) {
+                                        Modifier
+                                            .background(SigAmber.copy(alpha = 0.12f))
+                                            .border(1.2.dp, SigAmber.copy(alpha = 0.85f), RoundedCornerShape(4.dp))
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .clickable { onTapSignatureWidget() }
+                        )
+                    }
+                }
+            }
         } else {
             Box(
                 modifier = Modifier

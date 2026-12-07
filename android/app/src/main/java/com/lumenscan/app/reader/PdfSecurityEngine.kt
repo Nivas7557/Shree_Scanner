@@ -181,10 +181,10 @@ object PdfSecurityEngine {
     }
 
     /**
-     * Opens any PDF (unlocked or password-encrypted), inspects & cryptographically verifies
-     * all embedded digital signatures, and produces an unlocked temporary file for native PdfRenderer when encrypted.
+     * Phase 1 (Fast Open): Opens any PDF (unlocked or password-encrypted) and immediately prepares
+     * a renderable file for native PdfRenderer WITHOUT blocking on cryptographic signature checks.
      */
-    suspend fun inspectAndPreparePdf(
+    suspend fun unlockAndPreparePdf(
         context: Context,
         sourceFile: File,
         password: String? = null
@@ -212,9 +212,6 @@ object PdfSecurityEngine {
 
         try {
             val wasEncrypted = doc.isEncrypted
-            // Verify digital signatures against the exact original file bytes on disk
-            val signatures = extractAndVerifySignatures(context, doc, sourceFile)
-
             val renderFile: File
             val isTempUnlocked: Boolean
             if (wasEncrypted) {
@@ -233,13 +230,51 @@ object PdfSecurityEngine {
                 renderFile = renderFile,
                 wasPasswordProtected = wasEncrypted,
                 isTempUnlockedCopy = isTempUnlocked,
-                signatures = signatures
+                signatures = emptyList()
             )
         } catch (t: Throwable) {
-            PdfUnlockResult.Failed(t.localizedMessage ?: "Failed to process PDF document.")
+            PdfUnlockResult.Failed(t.localizedMessage ?: "Failed to unlock PDF document.")
         } finally {
             runCatching { doc.close() }
         }
+    }
+
+    /**
+     * Phase 2 (Non-Blocking Background Verification): Inspects and cryptographically verifies all
+     * embedded PKCS#7/CMS digital signatures against the exact original PDF bytes after the page is visible.
+     */
+    suspend fun verifySignaturesInBackground(
+        context: Context,
+        sourceFile: File,
+        password: String? = null
+    ): List<PdfDigitalSignatureInfo> = withContext(Dispatchers.IO) {
+        ensureInit(context)
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) return@withContext emptyList()
+        val doc: PDDocument = runCatching {
+            if (password.isNullOrEmpty()) PDDocument.load(sourceFile) else PDDocument.load(sourceFile, password)
+        }.getOrNull() ?: return@withContext emptyList()
+
+        try {
+            extractAndVerifySignatures(context, doc, sourceFile)
+        } catch (_: Throwable) {
+            emptyList()
+        } finally {
+            runCatching { doc.close() }
+        }
+    }
+
+    /**
+     * Convenience combined helper (unlocks + verifies signatures in one call).
+     */
+    suspend fun inspectAndPreparePdf(
+        context: Context,
+        sourceFile: File,
+        password: String? = null
+    ): PdfUnlockResult {
+        val unlocked = unlockAndPreparePdf(context, sourceFile, password)
+        if (unlocked !is PdfUnlockResult.Ready) return unlocked
+        val sigs = verifySignaturesInBackground(context, sourceFile, password)
+        return unlocked.copy(signatures = sigs)
     }
 
     /**
@@ -506,8 +541,10 @@ object PdfSecurityEngine {
         val certStore = cms.certificates
         val signer = cms.signerInfos.signers.firstOrNull() ?: return null
         val selector = signer.sid as Selector<X509CertificateHolder>
-        val matchedHolders = certStore.getMatches(selector)
-        val signerHolder = matchedHolders.firstOrNull() ?: return null
+        val matchedHolders = runCatching { certStore.getMatches(selector) }.getOrNull().orEmpty()
+        val signerHolder = matchedHolders.firstOrNull()
+            ?: runCatching { certStore.getMatches(null).firstOrNull() }.getOrNull()
+            ?: return null
 
         val converter = JcaX509CertificateConverter().setProvider(bcProvider)
         val signerCert: X509Certificate = converter.getCertificate(signerHolder)
