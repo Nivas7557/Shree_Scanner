@@ -666,6 +666,149 @@ object PdfSecurityEngine {
         return bcLightOk == true
     }
 
+    /**
+     * Real cryptographic verification for ISO 32000-1 §12.8.3.2 `adbe.x509.rsa_sha1` signatures
+     * (used by UIDAI e-Aadhaar, Indian Gov portals, e-PAN, etc.):
+     * - Certificates live in the `/Cert` entry of the PDF signature dictionary (COSString or COSArray)
+     * - `/Contents` holds a DER-encoded ASN.1 OCTET STRING wrapping raw PKCS#1 RSA signature bytes
+     * - Verified directly over exact `/ByteRange` `signedContent` using Android native JCA `Signature`
+     */
+    private fun verifyX509RsaSha1(
+        context: Context,
+        sig: com.tom_roush.pdfbox.pdmodel.interactive.digitalsignature.PDSignature,
+        contents: ByteArray,
+        signedContent: ByteArray,
+        fieldName: String,
+        fallbackSigner: String,
+        signedDateStr: String,
+        pageIndex: Int,
+        widgetRect: NormalizedWidgetRect?,
+        dateFmt: SimpleDateFormat
+    ): PdfDigitalSignatureInfo {
+        val certEntry = sig.cosObject.getDictionaryObject(com.tom_roush.pdfbox.cos.COSName.getPDFName("Cert"))
+            ?: throw IllegalStateException("Missing /Cert entry in adbe.x509.rsa_sha1 signature")
+
+        val cf = CertificateFactory.getInstance("X.509")
+        val allCerts = mutableListOf<X509Certificate>()
+
+        fun collectCertBytes(bytes: ByteArray) {
+            if (bytes.isEmpty()) return
+            runCatching {
+                cf.generateCertificates(java.io.ByteArrayInputStream(bytes)).forEach { c ->
+                    if (c is X509Certificate) allCerts.add(c)
+                }
+            }.onFailure {
+                runCatching {
+                    val single = cf.generateCertificate(java.io.ByteArrayInputStream(bytes)) as? X509Certificate
+                    if (single != null) allCerts.add(single)
+                }
+            }
+        }
+
+        when (certEntry) {
+            is com.tom_roush.pdfbox.cos.COSString -> collectCertBytes(certEntry.bytes)
+            is com.tom_roush.pdfbox.cos.COSArray -> {
+                for (i in 0 until certEntry.size()) {
+                    val item = certEntry.getObject(i)
+                    if (item is com.tom_roush.pdfbox.cos.COSString) {
+                        collectCertBytes(item.bytes)
+                    }
+                }
+            }
+            else -> throw IllegalStateException("Unsupported /Cert format: ${certEntry.javaClass.simpleName}")
+        }
+
+        val signerCert = allCerts.firstOrNull()
+            ?: throw IllegalStateException("Unable to decode X.509 certificate from /Cert")
+
+        // Extract raw PKCS#1 signature bytes from DER ASN.1 OCTET STRING (or raw RSA modulus-sized fallback)
+        val sigCandidates = mutableListOf<ByteArray>()
+        runCatching {
+            org.bouncycastle.asn1.ASN1InputStream(contents).use { asn1 ->
+                val obj = asn1.readObject()
+                if (obj is org.bouncycastle.asn1.ASN1OctetString && obj.octets.isNotEmpty()) {
+                    sigCandidates.add(obj.octets)
+                }
+            }
+        }
+        val rsaKeyBytes = (signerCert.publicKey as? java.security.interfaces.RSAPublicKey)
+            ?.modulus?.bitLength()?.let { (it + 7) / 8 }
+        if (rsaKeyBytes != null && contents.size >= rsaKeyBytes) {
+            val rawPrefix = contents.copyOfRange(0, rsaKeyBytes)
+            if (sigCandidates.none { it.contentEquals(rawPrefix) }) {
+                sigCandidates.add(rawPrefix)
+            }
+        }
+        if (sigCandidates.isEmpty()) {
+            sigCandidates.add(contents)
+        }
+
+        // Verify real cryptographic RSA/ECDSA/DSA signature over exact /ByteRange bytes
+        val keyAlg = signerCert.publicKey?.algorithm.orEmpty().uppercase(Locale.US)
+        val candidateAlgs = when {
+            keyAlg.contains("EC") -> listOf("SHA256withECDSA", "SHA1withECDSA", "SHA384withECDSA", "SHA512withECDSA")
+            keyAlg.contains("DSA") -> listOf("SHA256withDSA", "SHA1withDSA")
+            else -> listOf("SHA1withRSA", "SHA256withRSA", "SHA384withRSA", "SHA512withRSA")
+        }
+
+        var matchedAlg: String? = null
+        outer@ for (sigBytes in sigCandidates) {
+            for (alg in candidateAlgs) {
+                val ok = runCatching {
+                    val verifier = java.security.Signature.getInstance(alg)
+                    verifier.initVerify(signerCert.publicKey)
+                    verifier.update(signedContent)
+                    verifier.verify(sigBytes)
+                }.getOrDefault(false)
+                if (ok) {
+                    matchedAlg = alg
+                    break@outer
+                }
+            }
+        }
+
+        val integrityValid = matchedAlg != null
+        val fp = sha256Hex(signerCert.encoded)
+        val userTrusted = TrustedCertificateStore.isTrusted(context, fp) ||
+            allCerts.any { cert -> TrustedCertificateStore.isTrusted(context, sha256Hex(cert.encoded)) }
+        val systemTrusted = checkAndroidSystemTrust(signerCert, allCerts)
+
+        val status = when {
+            !integrityValid -> SignatureTrustStatus.INVALID
+            systemTrusted || userTrusted -> SignatureTrustStatus.VALID_TRUSTED
+            else -> SignatureTrustStatus.VALID_UNTRUSTED
+        }
+
+        val subj = signerCert.subjectX500Principal?.name.orEmpty()
+        val iss = signerCert.issuerX500Principal?.name.orEmpty()
+        val cn = extractDnPart(subj, "CN").ifBlank { fallbackSigner }
+        val org = extractDnPart(subj, "O")
+        val issuerCn = extractDnPart(iss, "CN").ifBlank { extractDnPart(iss, "O").ifBlank { iss } }
+
+        val validFrom = signerCert.notBefore?.let { dateFmt.format(it) }.orEmpty()
+        val validUntil = signerCert.notAfter?.let { dateFmt.format(it) }.orEmpty()
+
+        return PdfDigitalSignatureInfo(
+            fieldName = fieldName,
+            signerName = cn,
+            signerOrganization = org,
+            issuerName = issuerCn,
+            reason = sig.reason.orEmpty().trim(),
+            location = sig.location.orEmpty().trim(),
+            signedDateLabel = signedDateStr,
+            validFromLabel = validFrom,
+            validUntilLabel = validUntil,
+            sha256Fingerprint = fp,
+            digestAlgorithm = matchedAlg ?: "adbe.x509.rsa_sha1",
+            integrityValid = integrityValid,
+            trustedBySystem = systemTrusted,
+            trustedByUser = userTrusted,
+            status = status,
+            pageIndex = pageIndex,
+            widgetRect = widgetRect
+        )
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun verifySingleSignature(
         context: Context,
@@ -701,6 +844,22 @@ object PdfSecurityEngine {
                     status = SignatureTrustStatus.INVALID,
                     pageIndex = pageIndex,
                     widgetRect = widgetRect
+                )
+            }
+
+            // Handle ISO 32000-1 `adbe.x509.rsa_sha1` (UIDAI e-Aadhaar / Indian Gov PKCS#1 + /Cert)
+            if (subFilter.equals("adbe.x509.rsa_sha1", ignoreCase = true)) {
+                return@runCatching verifyX509RsaSha1(
+                    context = context,
+                    sig = sig,
+                    contents = contents,
+                    signedContent = signedContent,
+                    fieldName = fieldName,
+                    fallbackSigner = fallbackSigner,
+                    signedDateStr = signedDateStr,
+                    pageIndex = pageIndex,
+                    widgetRect = widgetRect,
+                    dateFmt = dateFmt
                 )
             }
 
