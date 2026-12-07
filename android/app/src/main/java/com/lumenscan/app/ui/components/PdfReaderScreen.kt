@@ -14,9 +14,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,6 +56,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -611,6 +614,7 @@ private fun PdfActiveDocumentViewer(
     var panOffset by remember(entry.id) { mutableStateOf(Offset.Zero) }
     var bookmarks by remember(entry.id) { mutableStateOf(entry.bookmarkedPages) }
     var checkingSignatures by remember(entry.id) { mutableStateOf(false) }
+    var activePasswordInMemory by remember(entry.id) { mutableStateOf<String?>(null) }
     var pendingScrollPage by remember(entry.id) { mutableStateOf<Int?>(null) }
 
     // Interactive dialogs
@@ -697,6 +701,7 @@ private fun PdfActiveDocumentViewer(
                     }
 
                     // Phase 2: Run PKCS#7 digital signature inspection in the background while PDF is already visible
+                    activePasswordInMemory = pw
                     if (errorMessage == null && pageCount > 0) {
                         checkingSignatures = true
                         scope.launch {
@@ -820,28 +825,21 @@ private fun PdfActiveDocumentViewer(
         ReaderColorTheme.NIGHT -> Color(0xFF0B1120)
     }
 
-    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
-        val nextZoom = (zoomScale * zoomChange).coerceIn(1f, 3.8f)
-        zoomScale = nextZoom
-        panOffset = if (nextZoom > 1.02f) {
-            Offset(
-                x = (panOffset.x + panChange.x).coerceIn(-620f, 620f),
-                y = (panOffset.y + panChange.y).coerceIn(-820f, 820f)
-            )
-        } else {
-            Offset.Zero
-        }
-    }
-
     val isCurrentBookmarked = bookmarks.contains(currentPageIndex)
     val hasTrustedSig = signatures.any { it.status == SignatureTrustStatus.VALID_TRUSTED }
+    val sigShieldTint = when {
+        signatures.any { it.status == SignatureTrustStatus.VALID_TRUSTED } -> LumenEmerald
+        signatures.any { it.status == SignatureTrustStatus.VALID_UNTRUSTED } -> SigAmber
+        signatures.any { it.status == SignatureTrustStatus.INVALID } -> LumenRose
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(canvasBackdrop)
     ) {
-        // Compact Top Reader Bar
+        // Compact Top Reader Bar (steady — only hides if user explicitly taps Fullscreen icon)
         if (chromeVisible) {
             Surface(
                 color = gloss.chromeBgTop.copy(alpha = 0.96f),
@@ -850,11 +848,11 @@ private fun PdfActiveDocumentViewer(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Reader Hub")
                     }
                     Column(modifier = Modifier.weight(1f)) {
@@ -865,16 +863,47 @@ private fun PdfActiveDocumentViewer(
                             overflow = TextOverflow.Ellipsis
                         )
                         if (pageCount > 0) {
-                            Text(
-                                text = "Page ${currentPageIndex + 1} of $pageCount" +
-                                    (if (wasEncrypted) " · Unlocked" else "") +
-                                    (if (zoomScale > 1.05f) " · ${(zoomScale * 100).roundToInt()}%" else ""),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = gloss.accent
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Page ${currentPageIndex + 1} of $pageCount" +
+                                        (if (wasEncrypted) " · Unlocked" else ""),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = gloss.accent
+                                )
+                                if (zoomScale > 1.05f) {
+                                    Text(
+                                        text = "${(zoomScale * 100).roundToInt()}% ✕",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = LumenRose,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(LumenRose.copy(alpha = 0.14f))
+                                            .clickable {
+                                                zoomScale = 1f
+                                                panOffset = Offset.Zero
+                                            }
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                     if (pageCount > 0) {
+                        // Always-available Digital Signature Verify & Trust button
+                        IconButton(
+                            onClick = { showSignatureSheet = true },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VerifiedUser,
+                                contentDescription = "Verify digital signatures",
+                                tint = sigShieldTint,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                         // Tap Page Pill -> Jump to Page
                         Box(
                             modifier = Modifier
@@ -884,7 +913,7 @@ private fun PdfActiveDocumentViewer(
                                     jumpInput = "${currentPageIndex + 1}"
                                     showJumpDialog = true
                                 }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .padding(horizontal = 7.dp, vertical = 4.dp)
                         ) {
                             Text(
                                 text = "${currentPageIndex + 1}/$pageCount",
@@ -914,12 +943,24 @@ private fun PdfActiveDocumentViewer(
                                     else "Bookmarked Page ${currentPageIndex + 1}"
                                 )
                             },
-                            modifier = Modifier.size(34.dp)
+                            modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
                                 imageVector = if (isCurrentBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                                 contentDescription = "Bookmark page",
                                 tint = if (isCurrentBookmarked) SigAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        // Explicit Fullscreen control (no accidental 1-tap shifting!)
+                        IconButton(
+                            onClick = { chromeVisible = false },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Fullscreen,
+                                contentDescription = "Fullscreen mode",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -949,7 +990,7 @@ private fun PdfActiveDocumentViewer(
                     color = if (colorTheme == ReaderColorTheme.NIGHT) Color.White else MaterialTheme.colorScheme.onSurface
                 )
             }
-        } else if (signatures.isNotEmpty()) {
+        } else if (signatures.isNotEmpty() && chromeVisible) {
             val primarySig = signatures.first()
             val bannerColor = when (primarySig.status) {
                 SignatureTrustStatus.VALID_TRUSTED -> LumenEmerald
@@ -964,7 +1005,7 @@ private fun PdfActiveDocumentViewer(
             val bannerTitle = when (primarySig.status) {
                 SignatureTrustStatus.VALID_TRUSTED -> "Signature Valid ✓ · ${primarySig.signerName}"
                 SignatureTrustStatus.VALID_UNTRUSTED -> "Signed by ${primarySig.signerName} · Tap to Trust & Verify (?)"
-                SignatureTrustStatus.INVALID -> "Signature Invalid ✗ · Document Modified"
+                SignatureTrustStatus.INVALID -> "Signature Check Failed · Tap for Details"
             }
 
             Row(
@@ -998,24 +1039,43 @@ private fun PdfActiveDocumentViewer(
             }
         }
 
-        // Main PDF Page Viewport
+        // Main PDF Page Viewport — steady controls (NO 1-tap fullscreen toggle, NO double-tap auto-zoom; smooth 2-finger pinch zoom!)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .transformable(state = transformState, enabled = zoomScale > 1.02f || bookPageMode)
                 .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = { chromeVisible = !chromeVisible },
-                        onDoubleTap = {
-                            if (zoomScale > 1.15f) {
-                                zoomScale = 1f
-                                panOffset = Offset.Zero
-                            } else {
-                                zoomScale = 2.35f
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount >= 2) {
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                val nextZoom = (zoomScale * zoomChange).coerceIn(1f, 3.8f)
+                                zoomScale = nextZoom
+                                panOffset = if (nextZoom > 1.02f) {
+                                    Offset(
+                                        x = (panOffset.x + panChange.x).coerceIn(-680f, 680f),
+                                        y = (panOffset.y + panChange.y).coerceIn(-900f, 900f)
+                                    )
+                                } else {
+                                    Offset.Zero
+                                }
+                                event.changes.forEach { it.consume() }
+                            } else if (pressedCount == 1 && zoomScale > 1.04f) {
+                                val panChange = event.calculatePan()
+                                if (panChange != Offset.Zero) {
+                                    panOffset = Offset(
+                                        x = (panOffset.x + panChange.x).coerceIn(-680f, 680f),
+                                        y = (panOffset.y + panChange.y).coerceIn(-900f, 900f)
+                                    )
+                                    event.changes.forEach { it.consume() }
+                                }
                             }
-                        }
-                    )
+                        } while (event.changes.any { it.pressed })
+                    }
                 }
         ) {
             when {
@@ -1103,6 +1163,35 @@ private fun PdfActiveDocumentViewer(
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            if (!chromeVisible && pageCount > 0) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Black.copy(alpha = 0.68f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp)
+                        .clickable { chromeVisible = true }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.FullscreenExit,
+                            contentDescription = "Exit Fullscreen",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            "Exit Fullscreen",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White
+                        )
                     }
                 }
             }
@@ -1267,8 +1356,8 @@ private fun PdfActiveDocumentViewer(
         )
     }
 
-    // Adobe/Foxit-style Digital Signature Properties & Trust Verification Dialog
-    if (showSignatureSheet && signatures.isNotEmpty()) {
+    // Adobe/Foxit-style Digital Signature Properties & Trust Verification Dialog (always openable via top Shield icon)
+    if (showSignatureSheet) {
         AlertDialog(
             onDismissRequest = { showSignatureSheet = false },
             title = { Text("Digital Signature Verification") },
@@ -1279,83 +1368,125 @@ private fun PdfActiveDocumentViewer(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    signatures.forEach { sig ->
-                        val statusColor = when (sig.status) {
-                            SignatureTrustStatus.VALID_TRUSTED -> LumenEmerald
-                            SignatureTrustStatus.VALID_UNTRUSTED -> SigAmber
-                            SignatureTrustStatus.INVALID -> LumenRose
-                        }
-                        val statusLabel = when (sig.status) {
-                            SignatureTrustStatus.VALID_TRUSTED -> "Signature Valid ✓ (Trusted)"
-                            SignatureTrustStatus.VALID_UNTRUSTED -> "Integrity Verified · Certificate Not Yet Trusted (?)"
-                            SignatureTrustStatus.INVALID -> "Signature Invalid ✗ (Document Tampered)"
-                        }
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(statusColor.copy(alpha = 0.12f))
-                                .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                    if (checkingSignatures) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = statusLabel,
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = statusColor
-                            )
-                            Text("Signer: ${sig.signerName}", style = MaterialTheme.typography.bodySmall)
-                            if (sig.signerOrganization.isNotBlank()) {
-                                Text("Organization: ${sig.signerOrganization}", style = MaterialTheme.typography.bodySmall)
-                            }
-                            if (sig.issuerName.isNotBlank()) {
-                                Text("Issuer CA: ${sig.issuerName}", style = MaterialTheme.typography.bodySmall)
-                            }
-                            if (sig.signedDateLabel.isNotBlank()) {
-                                Text("Signed On: ${sig.signedDateLabel}", style = MaterialTheme.typography.bodySmall)
-                            }
-                            if (sig.reason.isNotBlank()) {
-                                Text("Reason: ${sig.reason}", style = MaterialTheme.typography.bodySmall)
-                            }
-                            Text(
-                                text = "Integrity (${sig.digestAlgorithm}): ${if (sig.integrityValid) "PASS · Unmodified" else "FAILED"}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (sig.integrityValid) LumenEmerald else LumenRose
-                            )
-                            Text(
-                                text = "SHA-256: ${sig.sha256Fingerprint.take(35)}…",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-
-                            if (sig.integrityValid && !sig.trustedByUser && !sig.trustedBySystem) {
-                                Spacer(Modifier.height(4.dp))
-                                Button(
-                                    onClick = {
-                                        TrustedCertificateStore.trustCertificate(context, sig)
-                                        signatures = PdfSecurityEngine.refreshTrustStatus(context, signatures)
-                                        pageCache.evictAll()
-                                        trustVersion++
-                                        onFeedback("Certificate trusted! Verified Green Tick ✓ applied.")
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = LumenEmerald),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
-                                    Text(" Trust Certificate & Verify ✓", color = Color.White)
-                                }
-                            } else if (sig.trustedByUser) {
-                                TextButton(
-                                    onClick = {
-                                        TrustedCertificateStore.removeCertificate(context, sig.sha256Fingerprint)
-                                        signatures = PdfSecurityEngine.refreshTrustStatus(context, signatures)
-                                        pageCache.evictAll()
-                                        trustVersion++
-                                        onFeedback("Removed certificate from Trusted list")
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                            Text("Inspecting PKCS#7 digital signatures…", style = MaterialTheme.typography.bodySmall)
+                        }
+                    } else if (signatures.isEmpty()) {
+                        Text(
+                            text = "No embedded PKCS#7 digital signature was found in this PDF.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                checkingSignatures = true
+                                scope.launch {
+                                    try {
+                                        val detected = PdfSecurityEngine.verifySignaturesInBackground(
+                                            context = context,
+                                            sourceFile = File(entry.localFilePath),
+                                            password = activePasswordInMemory
+                                        )
+                                        signatures = detected
+                                        if (detected.any { it.status == SignatureTrustStatus.VALID_TRUSTED }) {
+                                            pageCache.evictAll()
+                                            trustVersion++
+                                        }
+                                    } finally {
+                                        checkingSignatures = false
                                     }
-                                ) {
-                                    Text("Remove from Trusted Certificates", color = LumenRose)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Re-check Digital Signatures")
+                        }
+                    } else {
+                        signatures.forEach { sig ->
+                            val statusColor = when (sig.status) {
+                                SignatureTrustStatus.VALID_TRUSTED -> LumenEmerald
+                                SignatureTrustStatus.VALID_UNTRUSTED -> SigAmber
+                                SignatureTrustStatus.INVALID -> LumenRose
+                            }
+                            val statusLabel = when (sig.status) {
+                                SignatureTrustStatus.VALID_TRUSTED -> "Signature Valid ✓ (Trusted)"
+                                SignatureTrustStatus.VALID_UNTRUSTED -> "Integrity Verified · Certificate Not Yet Trusted (?)"
+                                SignatureTrustStatus.INVALID -> "Signature Check Failed ✗"
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(statusColor.copy(alpha = 0.12f))
+                                    .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    text = statusLabel,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = statusColor
+                                )
+                                Text("Signer: ${sig.signerName}", style = MaterialTheme.typography.bodySmall)
+                                if (sig.signerOrganization.isNotBlank()) {
+                                    Text("Organization: ${sig.signerOrganization}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (sig.issuerName.isNotBlank()) {
+                                    Text("Issuer / Detail: ${sig.issuerName}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (sig.signedDateLabel.isNotBlank()) {
+                                    Text("Signed On: ${sig.signedDateLabel}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (sig.reason.isNotBlank()) {
+                                    Text("Reason: ${sig.reason}", style = MaterialTheme.typography.bodySmall)
+                                }
+                                Text(
+                                    text = "Integrity (${sig.digestAlgorithm}): ${if (sig.integrityValid) "PASS · Unmodified" else "FAILED"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (sig.integrityValid) LumenEmerald else LumenRose
+                                )
+                                if (sig.sha256Fingerprint.isNotBlank()) {
+                                    Text(
+                                        text = "SHA-256: ${sig.sha256Fingerprint.take(35)}…",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                if (sig.integrityValid && !sig.trustedByUser && !sig.trustedBySystem) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Button(
+                                        onClick = {
+                                            TrustedCertificateStore.trustCertificate(context, sig)
+                                            signatures = PdfSecurityEngine.refreshTrustStatus(context, signatures)
+                                            pageCache.evictAll()
+                                            trustVersion++
+                                            onFeedback("Certificate trusted! Verified Green Tick ✓ applied.")
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = LumenEmerald),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
+                                        Text(" Trust Certificate & Verify ✓", color = Color.White)
+                                    }
+                                } else if (sig.trustedByUser) {
+                                    TextButton(
+                                        onClick = {
+                                            TrustedCertificateStore.removeCertificate(context, sig.sha256Fingerprint)
+                                            signatures = PdfSecurityEngine.refreshTrustStatus(context, signatures)
+                                            pageCache.evictAll()
+                                            trustVersion++
+                                            onFeedback("Removed certificate from Trusted list")
+                                        }
+                                    ) {
+                                        Text("Remove from Trusted Certificates", color = LumenRose)
+                                    }
                                 }
                             }
                         }

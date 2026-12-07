@@ -15,7 +15,6 @@ import com.tom_roush.pdfbox.pdmodel.interactive.form.PDSignatureField
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.bouncycastle.cert.X509CertificateHolder
-import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cms.CMSProcessableByteArray
 import org.bouncycastle.cms.CMSSignedData
 import org.bouncycastle.cms.jcajce.JcaSimpleSignerInfoVerifierBuilder
@@ -416,7 +415,7 @@ object PdfSecurityEngine {
         val result = mutableListOf<PdfDigitalSignatureInfo>()
         val dateFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
 
-        // Collect all signature fields with their visual widgets (if any)
+        // 1. Collect all AcroForm signature fields with their visual widgets
         val sigFields: List<PDSignatureField> = runCatching {
             doc.signatureFields.orEmpty()
         }.getOrDefault(emptyList())
@@ -436,26 +435,50 @@ object PdfSecurityEngine {
                 widgetRect = widgetRect,
                 dateFmt = dateFmt
             )
-            if (info != null) result.add(info)
+            result.add(info)
         }
 
-        // Also catch invisible/orphan signature dictionaries not attached to an AcroForm field
+        // 2. Also catch signature dictionaries not linked through doc.signatureFields (e.g., certain e-Aadhaar/Gov exports)
         val extraSigs = runCatching { doc.signatureDictionaries.orEmpty() }.getOrDefault(emptyList())
         extraSigs.forEachIndexed { idx, sig ->
             if (!seenSigObjects.contains(sig.cosObject)) {
+                val (pageIdx, widgetRect) = resolveWidgetBySignatureObject(doc, sig)
                 val info = verifySingleSignature(
                     context = context,
                     originalFile = originalFile,
-                    fieldName = "Signature ${idx + 1}",
+                    fieldName = sig.name?.ifBlank { null } ?: "Signature ${idx + 1}",
                     sig = sig,
-                    pageIndex = -1,
-                    widgetRect = null,
+                    pageIndex = pageIdx,
+                    widgetRect = widgetRect,
                     dateFmt = dateFmt
                 )
-                if (info != null) result.add(info)
+                result.add(info)
             }
         }
         return result
+    }
+
+    private fun resolveWidgetBySignatureObject(
+        doc: PDDocument,
+        sig: com.tom_roush.pdfbox.pdmodel.interactive.digitalsignature.PDSignature
+    ): Pair<Int, NormalizedWidgetRect?> {
+        for (i in 0 until doc.numberOfPages) {
+            val page = doc.getPage(i)
+            val annots = runCatching { page.annotations }.getOrNull() ?: continue
+            for (annot in annots) {
+                val vObj = annot.cosObject.getDictionaryObject(com.tom_roush.pdfbox.cos.COSName.V)
+                val parentV = (annot.cosObject.getDictionaryObject(com.tom_roush.pdfbox.cos.COSName.PARENT)
+                    as? com.tom_roush.pdfbox.cos.COSDictionary)
+                    ?.getDictionaryObject(com.tom_roush.pdfbox.cos.COSName.V)
+                if (vObj == sig.cosObject || parentV == sig.cosObject) {
+                    val rect = annot.rectangle ?: continue
+                    if (rect.width > 2f && rect.height > 2f) {
+                        return i to normalizePdfRect(page, rect)
+                    }
+                }
+            }
+        }
+        return -1 to null
     }
 
     private fun resolveWidgetPosition(
@@ -481,10 +504,16 @@ object PdfSecurityEngine {
             }
         }
         if (pageIndex < 0) return -1 to null
-
         val page = doc.getPage(pageIndex)
-        val box = page.cropBox ?: page.mediaBox ?: return pageIndex to null
-        if (box.width <= 0f || box.height <= 0f) return pageIndex to null
+        return pageIndex to normalizePdfRect(page, rect)
+    }
+
+    private fun normalizePdfRect(
+        page: com.tom_roush.pdfbox.pdmodel.PDPage,
+        rect: PDRectangle
+    ): NormalizedWidgetRect? {
+        val box = page.cropBox ?: page.mediaBox ?: return null
+        if (box.width <= 0f || box.height <= 0f) return null
 
         val nx0 = ((rect.lowerLeftX - box.lowerLeftX) / box.width).coerceIn(0f, 1f)
         val nx1 = ((rect.upperRightX - box.lowerLeftX) / box.width).coerceIn(0f, 1f)
@@ -492,7 +521,7 @@ object PdfSecurityEngine {
         val nyBot = (1f - (rect.lowerLeftY - box.lowerLeftY) / box.height).coerceIn(0f, 1f)
 
         val rot = ((page.rotation % 360) + 360) % 360
-        val mapped = when (rot) {
+        return when (rot) {
             90 -> NormalizedWidgetRect(
                 left = (1f - nyBot).coerceIn(0f, 1f),
                 top = nx0,
@@ -518,7 +547,123 @@ object PdfSecurityEngine {
                 bottom = max(nyTop, nyBot)
             )
         }
-        return pageIndex to mapped
+    }
+
+    /**
+     * Reads exact /ByteRange signed bytes and hex-decoded /Contents directly via RandomAccessFile
+     * so encrypted PDFs (e-Aadhaar, Bank Statements, e-PAN) never suffer FileInputStream.skip() bugs.
+     */
+    private fun readByteRangePayload(
+        originalFile: File,
+        sig: com.tom_roush.pdfbox.pdmodel.interactive.digitalsignature.PDSignature
+    ): Pair<ByteArray, ByteArray> {
+        val br = runCatching { sig.byteRange }.getOrNull()
+        if (br != null && br.size >= 4 && br[1] >= 0 && br[3] >= 0) {
+            val fileLen = originalFile.length()
+            val start1 = br[0].toLong()
+            val len1 = br[1]
+            val start2 = br[2].toLong()
+            val len2 = br[3]
+            if (start1 >= 0 && start2 >= start1 + len1 && start2 + len2 <= fileLen) {
+                java.io.RandomAccessFile(originalFile, "r").use { raf ->
+                    val signed = ByteArray(len1 + len2)
+                    raf.seek(start1)
+                    raf.readFully(signed, 0, len1)
+                    raf.seek(start2)
+                    raf.readFully(signed, len1, len2)
+
+                    val gapStart = start1 + len1
+                    val gapLen = (start2 - gapStart).toInt().coerceAtLeast(0)
+                    val contents = if (gapLen > 2) {
+                        val rawGap = ByteArray(gapLen)
+                        raf.seek(gapStart)
+                        raf.readFully(rawGap)
+                        decodePdfHexContents(rawGap)
+                    } else {
+                        ByteArray(0)
+                    }
+                    if (contents.isNotEmpty() && signed.isNotEmpty()) {
+                        return contents to signed
+                    }
+                }
+            }
+        }
+        // Fallback to PDFBox stream helpers
+        val c = runCatching { FileInputStream(originalFile).use { sig.getContents(it) } }.getOrNull()
+            ?: ByteArray(0)
+        val s = runCatching { FileInputStream(originalFile).use { sig.getSignedContent(it) } }.getOrNull()
+            ?: ByteArray(0)
+        return c to s
+    }
+
+    private fun decodePdfHexContents(raw: ByteArray): ByteArray {
+        val sb = StringBuilder(raw.size)
+        var inside = false
+        for (b in raw) {
+            val c = b.toInt().toChar()
+            if (c == '<') {
+                inside = true
+                continue
+            }
+            if (c == '>') break
+            if (!inside && ((c in '0'..'9') || (c in 'a'..'f') || (c in 'A'..'F'))) {
+                inside = true
+            }
+            if (inside && ((c in '0'..'9') || (c in 'a'..'f') || (c in 'A'..'F'))) {
+                sb.append(c)
+            }
+        }
+        val hex = sb.toString()
+        val evenLen = (hex.length / 2) * 2
+        if (evenLen <= 0) return ByteArray(0)
+        val out = ByteArray(evenLen / 2)
+        var i = 0
+        while (i < evenLen) {
+            val hi = Character.digit(hex[i], 16)
+            val lo = Character.digit(hex[i + 1], 16)
+            out[i / 2] = ((hi shl 4) or lo).toByte()
+            i += 2
+        }
+        return out
+    }
+
+    private fun decodeX509CertificateNative(encoded: ByteArray): X509Certificate {
+        val cf = CertificateFactory.getInstance("X.509")
+        return cf.generateCertificate(java.io.ByteArrayInputStream(encoded)) as X509Certificate
+    }
+
+    private fun verifySignerInfoCryptographically(
+        signer: org.bouncycastle.cms.SignerInformation,
+        signerCert: X509Certificate,
+        signerHolder: X509CertificateHolder
+    ): Boolean {
+        // 1. Primary: Android native Conscrypt / default JCA provider (no BC provider collision!)
+        val nativeOk = runCatching {
+            val v = JcaSimpleSignerInfoVerifierBuilder().build(signerCert)
+            signer.verify(v)
+        }.getOrNull()
+        if (nativeOk == true) return true
+
+        // 2. Fallback: Explicit BouncyCastle provider instance
+        val bcJcaOk = runCatching {
+            val v = JcaSimpleSignerInfoVerifierBuilder()
+                .setProvider(bcProvider)
+                .build(signerCert)
+            signer.verify(v)
+        }.getOrNull()
+        if (bcJcaOk == true) return true
+
+        // 3. Fallback: Pure lightweight BouncyCastle verifier (zero JCA provider registry lookups)
+        val bcLightOk = runCatching {
+            val v = org.bouncycastle.cms.bc.BcRSASignerInfoVerifierBuilder(
+                org.bouncycastle.cms.DefaultCMSSignatureAlgorithmNameGenerator(),
+                org.bouncycastle.operator.DefaultSignatureAlgorithmIdentifierFinder(),
+                org.bouncycastle.operator.DefaultDigestAlgorithmIdentifierFinder(),
+                org.bouncycastle.operator.bc.BcDigestCalculatorProvider()
+            ).build(signerHolder)
+            signer.verify(v)
+        }.getOrNull()
+        return bcLightOk == true
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -530,76 +675,134 @@ object PdfSecurityEngine {
         pageIndex: Int,
         widgetRect: NormalizedWidgetRect?,
         dateFmt: SimpleDateFormat
-    ): PdfDigitalSignatureInfo? = runCatching {
-        val contents = FileInputStream(originalFile).use { sig.getContents(it) }
-        val signedContent = FileInputStream(originalFile).use { sig.getSignedContent(it) }
-        if (contents == null || contents.isEmpty() || signedContent == null || signedContent.isEmpty()) {
-            return null
-        }
-
-        val cms = CMSSignedData(CMSProcessableByteArray(signedContent), contents)
-        val certStore = cms.certificates
-        val signer = cms.signerInfos.signers.firstOrNull() ?: return null
-        val selector = signer.sid as Selector<X509CertificateHolder>
-        val matchedHolders = runCatching { certStore.getMatches(selector) }.getOrNull().orEmpty()
-        val signerHolder = matchedHolders.firstOrNull()
-            ?: runCatching { certStore.getMatches(null).firstOrNull() }.getOrNull()
-            ?: return null
-
-        val converter = JcaX509CertificateConverter().setProvider(bcProvider)
-        val signerCert: X509Certificate = converter.getCertificate(signerHolder)
-
-        // 1. REAL cryptographic verification of PKCS#7/CMS signature over PDF /ByteRange bytes
-        val verifier = JcaSimpleSignerInfoVerifierBuilder()
-            .setProvider(bcProvider)
-            .build(signerCert)
-        val integrityValid = runCatching { signer.verify(verifier) }.getOrDefault(false)
-
-        // Collect all certificates embedded in the signature chain
-        val allCerts = certStore.getMatches(null)
-            .mapNotNull { h -> runCatching { converter.getCertificate(h) }.getOrNull() }
-        val fp = sha256Hex(signerCert.encoded)
-        val userTrusted = TrustedCertificateStore.isTrusted(context, fp) ||
-            allCerts.any { cert -> TrustedCertificateStore.isTrusted(context, sha256Hex(cert.encoded)) }
-
-        val systemTrusted = checkAndroidSystemTrust(signerCert, allCerts)
-
-        val status = when {
-            !integrityValid -> SignatureTrustStatus.INVALID
-            systemTrusted || userTrusted -> SignatureTrustStatus.VALID_TRUSTED
-            else -> SignatureTrustStatus.VALID_UNTRUSTED
-        }
-
-        val subj = signerCert.subjectX500Principal?.name.orEmpty()
-        val iss = signerCert.issuerX500Principal?.name.orEmpty()
-        val cn = extractDnPart(subj, "CN").ifBlank { sig.name.orEmpty().ifBlank { "Digital Signer" } }
-        val org = extractDnPart(subj, "O")
-        val issuerCn = extractDnPart(iss, "CN").ifBlank { extractDnPart(iss, "O").ifBlank { iss } }
-
+    ): PdfDigitalSignatureInfo {
+        val fallbackSigner = sig.name.orEmpty().trim().ifBlank { fieldName.ifBlank { "Digital Signer" } }
         val signedDateStr = sig.signDate?.time?.let { dateFmt.format(it) }.orEmpty()
-        val validFrom = signerCert.notBefore?.let { dateFmt.format(it) }.orEmpty()
-        val validUntil = signerCert.notAfter?.let { dateFmt.format(it) }.orEmpty()
+        val subFilter = sig.subFilter.orEmpty().trim()
 
-        PdfDigitalSignatureInfo(
-            fieldName = fieldName,
-            signerName = cn,
-            signerOrganization = org,
-            issuerName = issuerCn,
-            reason = sig.reason.orEmpty().trim(),
-            location = sig.location.orEmpty().trim(),
-            signedDateLabel = signedDateStr,
-            validFromLabel = validFrom,
-            validUntilLabel = validUntil,
-            sha256Fingerprint = fp,
-            digestAlgorithm = friendlyDigestName(signer.digestAlgOID),
-            integrityValid = integrityValid,
-            trustedBySystem = systemTrusted,
-            trustedByUser = userTrusted,
-            status = status,
-            pageIndex = pageIndex,
-            widgetRect = widgetRect
-        )
-    }.getOrNull()
+        return runCatching {
+            val (contents, signedContent) = readByteRangePayload(originalFile, sig)
+            if (contents.isEmpty() || signedContent.isEmpty()) {
+                return@runCatching PdfDigitalSignatureInfo(
+                    fieldName = fieldName,
+                    signerName = fallbackSigner,
+                    signerOrganization = "",
+                    issuerName = "Signature data incomplete",
+                    reason = sig.reason.orEmpty().trim(),
+                    location = sig.location.orEmpty().trim(),
+                    signedDateLabel = signedDateStr,
+                    validFromLabel = "",
+                    validUntilLabel = "",
+                    sha256Fingerprint = "",
+                    digestAlgorithm = subFilter.ifBlank { "PKCS#7" },
+                    integrityValid = false,
+                    trustedBySystem = false,
+                    trustedByUser = false,
+                    status = SignatureTrustStatus.INVALID,
+                    pageIndex = pageIndex,
+                    widgetRect = widgetRect
+                )
+            }
+
+            // Support both adbe.pkcs7.sha1 (encapsulated SHA-1 digest) and adbe.pkcs7.detached / ETSI.CAdES.detached
+            val isSha1Encapsulated = subFilter.equals("adbe.pkcs7.sha1", ignoreCase = true)
+            val cms: CMSSignedData = if (isSha1Encapsulated) {
+                CMSSignedData(contents)
+            } else {
+                // If the CMS unexpectedly carries encapsulated content, fall back to 1-arg constructor
+                runCatching { CMSSignedData(CMSProcessableByteArray(signedContent), contents) }
+                    .getOrElse { CMSSignedData(contents) }
+            }
+
+            val certStore = cms.certificates
+            val signer = cms.signerInfos.signers.firstOrNull()
+                ?: throw IllegalStateException("No SignerInfo found in PKCS#7 payload")
+
+            val selector = signer.sid as Selector<X509CertificateHolder>
+            val matchedHolders = runCatching { certStore.getMatches(selector) }.getOrNull().orEmpty()
+            val allHolders = runCatching { certStore.getMatches(null) }.getOrNull().orEmpty()
+            val signerHolder = matchedHolders.firstOrNull()
+                ?: allHolders.firstOrNull()
+                ?: throw IllegalStateException("Signer X.509 certificate missing from signature")
+
+            // Decode certificate via Android's built-in X.509 CertificateFactory (zero provider conflict)
+            val signerCert: X509Certificate = decodeX509CertificateNative(signerHolder.encoded)
+
+            // 1. REAL cryptographic verification of PKCS#7/CMS signature over PDF /ByteRange bytes
+            var integrityValid = verifySignerInfoCryptographically(signer, signerCert, signerHolder)
+            if (integrityValid && isSha1Encapsulated) {
+                val encapsulatedHash = (cms.signedContent?.content as? ByteArray)
+                val actualSha1 = MessageDigest.getInstance("SHA-1").digest(signedContent)
+                integrityValid = encapsulatedHash != null && encapsulatedHash.contentEquals(actualSha1)
+            }
+
+            // Collect all certificates embedded in the signature chain
+            val allCerts = allHolders.mapNotNull { h ->
+                runCatching { decodeX509CertificateNative(h.encoded) }.getOrNull()
+            }
+            val fp = sha256Hex(signerCert.encoded)
+            val userTrusted = TrustedCertificateStore.isTrusted(context, fp) ||
+                allCerts.any { cert -> TrustedCertificateStore.isTrusted(context, sha256Hex(cert.encoded)) }
+
+            val systemTrusted = checkAndroidSystemTrust(signerCert, allCerts)
+
+            val status = when {
+                !integrityValid -> SignatureTrustStatus.INVALID
+                systemTrusted || userTrusted -> SignatureTrustStatus.VALID_TRUSTED
+                else -> SignatureTrustStatus.VALID_UNTRUSTED
+            }
+
+            val subj = signerCert.subjectX500Principal?.name.orEmpty()
+            val iss = signerCert.issuerX500Principal?.name.orEmpty()
+            val cn = extractDnPart(subj, "CN").ifBlank { fallbackSigner }
+            val org = extractDnPart(subj, "O")
+            val issuerCn = extractDnPart(iss, "CN").ifBlank { extractDnPart(iss, "O").ifBlank { iss } }
+
+            val validFrom = signerCert.notBefore?.let { dateFmt.format(it) }.orEmpty()
+            val validUntil = signerCert.notAfter?.let { dateFmt.format(it) }.orEmpty()
+
+            PdfDigitalSignatureInfo(
+                fieldName = fieldName,
+                signerName = cn,
+                signerOrganization = org,
+                issuerName = issuerCn,
+                reason = sig.reason.orEmpty().trim(),
+                location = sig.location.orEmpty().trim(),
+                signedDateLabel = signedDateStr,
+                validFromLabel = validFrom,
+                validUntilLabel = validUntil,
+                sha256Fingerprint = fp,
+                digestAlgorithm = friendlyDigestName(signer.digestAlgOID),
+                integrityValid = integrityValid,
+                trustedBySystem = systemTrusted,
+                trustedByUser = userTrusted,
+                status = status,
+                pageIndex = pageIndex,
+                widgetRect = widgetRect
+            )
+        }.getOrElse { err ->
+            // NEVER silently hide a detected signature field! Surface it with exact diagnostic details.
+            PdfDigitalSignatureInfo(
+                fieldName = fieldName,
+                signerName = fallbackSigner,
+                signerOrganization = "",
+                issuerName = err.localizedMessage?.take(80) ?: "Unable to parse certificate",
+                reason = sig.reason.orEmpty().trim(),
+                location = sig.location.orEmpty().trim(),
+                signedDateLabel = signedDateStr,
+                validFromLabel = "",
+                validUntilLabel = "",
+                sha256Fingerprint = "",
+                digestAlgorithm = subFilter.ifBlank { "PKCS#7" },
+                integrityValid = false,
+                trustedBySystem = false,
+                trustedByUser = false,
+                status = SignatureTrustStatus.INVALID,
+                pageIndex = pageIndex,
+                widgetRect = widgetRect
+            )
+        }
+    }
 
     private fun checkAndroidSystemTrust(
         leaf: X509Certificate,
