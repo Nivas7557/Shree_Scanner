@@ -20,12 +20,17 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +52,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.CenterFocusWeak
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -193,6 +199,38 @@ fun CameraCaptureScreen(
     var idFrontBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var shutterFlashNonce by remember { mutableIntStateOf(0) }
     var showShutterFlash by remember { mutableStateOf(false) }
+
+    // Inline Camera Toast for instant ON/OFF & mode shift confirmation
+    var cameraToastText by remember { mutableStateOf<String?>(null) }
+    var cameraToastToneEmerald by remember { mutableStateOf(false) }
+    var cameraToastNonce by remember { mutableIntStateOf(0) }
+    fun showCameraToast(message: String, emeraldAccent: Boolean = false) {
+        cameraToastText = message
+        cameraToastToneEmerald = emeraldAccent
+        cameraToastNonce++
+    }
+    LaunchedEffect(cameraToastNonce) {
+        if (cameraToastNonce > 0) {
+            delay(1850L)
+            cameraToastText = null
+        }
+    }
+
+    fun selectCaptureMode(next: CaptureMode) {
+        if (captureMode == next) return
+        captureMode = next
+        if (next != CaptureMode.ID_CARD) {
+            idFrontBitmap = null
+        }
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        val hint = when (next) {
+            CaptureMode.SINGLE -> "Single Page Mode"
+            CaptureMode.BATCH -> "Batch Mode · Multi-Page Scan"
+            CaptureMode.ID_CARD -> "ID Card · Front + Back"
+            CaptureMode.BOOK_SPLIT -> "Book Mode · 2-Page Auto Split"
+        }
+        showCameraToast(hint, emeraldAccent = false)
+    }
 
     LaunchedEffect(shutterFlashNonce) {
         if (shutterFlashNonce > 0) {
@@ -501,6 +539,23 @@ fun CameraCaptureScreen(
                                     .build()
                                 runCatching { cam.cameraControl.startFocusAndMetering(action) }
                             }
+                        }
+                        .pointerInput(captureMode) {
+                            var swipeDx = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { swipeDx = 0f },
+                                onHorizontalDrag = { _, dragAmount -> swipeDx += dragAmount },
+                                onDragEnd = {
+                                    val modes = CaptureMode.entries
+                                    val idx = modes.indexOf(captureMode)
+                                    if (swipeDx < -72f && idx < modes.lastIndex) {
+                                        selectCaptureMode(modes[idx + 1])
+                                    } else if (swipeDx > 72f && idx > 0) {
+                                        selectCaptureMode(modes[idx - 1])
+                                    }
+                                    swipeDx = 0f
+                                }
+                            )
                         },
                     factory = { previewView }
                 )
@@ -700,6 +755,40 @@ fun CameraCaptureScreen(
                             .border(2.dp, LumenSky, CircleShape)
                     )
                 }
+
+                // Sleek Inline Camera Toast (confirms Auto-Capture ON/OFF, Grid, Flash, MP & Mode shifts)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = cameraToastText != null,
+                    enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 3 },
+                    exit = fadeOut(tween(200)) + slideOutVertically(tween(180)) { it / 3 },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 14.dp, start = 16.dp, end = 16.dp)
+                ) {
+                    val dotColor = if (cameraToastToneEmerald) LumenEmerald else glossPalette.accent
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xDE080E18))
+                            .border(1.dp, dotColor.copy(alpha = 0.65f), RoundedCornerShape(50))
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(dotColor)
+                        )
+                        Text(
+                            text = cameraToastText.orEmpty(),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    }
+                }
             } else {
                 GlossPanel(
                     darkTheme = darkTheme,
@@ -851,6 +940,14 @@ fun CameraCaptureScreen(
                                     FlashState.AUTO -> FlashState.TORCH
                                     FlashState.TORCH -> FlashState.OFF
                                 }
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showCameraToast(
+                                    when (flashState) {
+                                        FlashState.OFF -> "Flash OFF"
+                                        FlashState.AUTO -> "Flash Auto"
+                                        FlashState.TORCH -> "Flash Torch ON"
+                                    }
+                                )
                             }
                             .padding(horizontal = 9.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -884,15 +981,19 @@ fun CameraCaptureScreen(
                             .clip(RoundedCornerShape(10.dp))
                             .background(
                                 if (showGrid) glossPalette.accent.copy(alpha = 0.16f)
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f)
                             )
                             .border(
                                 1.dp,
                                 if (showGrid) glossPalette.accent.copy(alpha = 0.55f)
-                                else glossPalette.rimTop.copy(alpha = 0.6f),
+                                else glossPalette.rimTop.copy(alpha = 0.5f),
                                 RoundedCornerShape(10.dp)
                             )
-                            .clickable { showGrid = !showGrid }
+                            .clickable {
+                                showGrid = !showGrid
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showCameraToast(if (showGrid) "Alignment Grid ON" else "Alignment Grid OFF")
+                            }
                             .padding(horizontal = 9.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -911,35 +1012,49 @@ fun CameraCaptureScreen(
                         )
                     }
 
-                    // Smart Auto-Capture Toggle
+                    // Smart Auto-Capture Toggle (Unmistakable Solid Emerald ON vs Muted OFF + Instant Toast)
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
                             .background(
-                                if (autoCaptureEnabled) LumenEmerald.copy(alpha = 0.18f)
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                if (autoCaptureEnabled) LumenEmerald
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                             )
                             .border(
                                 1.dp,
-                                if (autoCaptureEnabled) LumenEmerald.copy(alpha = 0.65f)
-                                else glossPalette.rimTop.copy(alpha = 0.6f),
+                                if (autoCaptureEnabled) LumenEmerald
+                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
                                 RoundedCornerShape(10.dp)
                             )
-                            .clickable { autoCaptureEnabled = !autoCaptureEnabled }
+                            .clickable {
+                                autoCaptureEnabled = !autoCaptureEnabled
+                                stabilityCount = 0
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showCameraToast(
+                                    message = if (autoCaptureEnabled) {
+                                        "Auto-Capture ON · Hold steady to scan"
+                                    } else {
+                                        "Auto-Capture OFF · Manual shutter"
+                                    },
+                                    emeraldAccent = autoCaptureEnabled
+                                )
+                            }
                             .padding(horizontal = 9.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.CenterFocusStrong,
+                            imageVector = if (autoCaptureEnabled) Icons.Default.CenterFocusStrong else Icons.Default.CenterFocusWeak,
                             contentDescription = "Toggle Auto-Capture",
-                            tint = if (autoCaptureEnabled) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (autoCaptureEnabled) Color.White else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = "Auto",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (autoCaptureEnabled) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = if (autoCaptureEnabled) "Auto ON" else "Auto OFF",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (autoCaptureEnabled) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = if (autoCaptureEnabled) Color.White else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                             maxLines = 1
                         )
                     }
@@ -1022,6 +1137,7 @@ fun CameraCaptureScreen(
                                                 showResolutionMenu = false
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 onSelectResolution(opt.id)
+                                                showCameraToast("Camera: ${opt.mpShortLabel} · ${opt.tierLabel}")
                                             }
                                             .padding(horizontal = 10.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1081,7 +1197,7 @@ fun CameraCaptureScreen(
                     }
                 }
 
-                // Capture mode selector strip
+                // Capture mode selector strip (Tap pill OR swipe left/right on viewfinder/shutter like CamScanner)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1099,12 +1215,7 @@ fun CameraCaptureScreen(
                                     if (active) LumenSky else MaterialTheme.colorScheme.outline,
                                     RoundedCornerShape(10.dp)
                                 )
-                                .clickable {
-                                    captureMode = mode
-                                    if (mode != CaptureMode.ID_CARD) {
-                                        idFrontBitmap = null
-                                    }
-                                }
+                                .clickable { selectCaptureMode(mode) }
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Text(
@@ -1142,9 +1253,27 @@ fun CameraCaptureScreen(
                     }
                 }
 
-                // Shutter Row
+                // Shutter Row (also supports CamScanner-style left/right swipe to shift capture modes!)
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(captureMode) {
+                            var swipeDx = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { swipeDx = 0f },
+                                onHorizontalDrag = { _, dragAmount -> swipeDx += dragAmount },
+                                onDragEnd = {
+                                    val modes = CaptureMode.entries
+                                    val idx = modes.indexOf(captureMode)
+                                    if (swipeDx < -56f && idx < modes.lastIndex) {
+                                        selectCaptureMode(modes[idx + 1])
+                                    } else if (swipeDx > 56f && idx > 0) {
+                                        selectCaptureMode(modes[idx - 1])
+                                    }
+                                    swipeDx = 0f
+                                }
+                            )
+                        },
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {

@@ -1,26 +1,111 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- Deep obsidian studio backdrop -->
     <path
         android:fillColor="#070A10"
         android:pathData="M0,0h108v108h-108z" />
+
+    <!-- Subtle radial ambient glow behind scanner frame -->
+    <path
+        android:pathData="M14,14h80v80h-80z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="54"
+                android:centerY="54"
+                android:gradientRadius="42"
+                android:type="radial">
+                <item android:color="#260EA5E9" android:offset="0.0" />
+                <item android:color="#00070A10" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Luminous inner scan window tint -->
+    <path
+        android:fillColor="#0EA5E9"
+        android:fillAlpha="0.16"
+        android:pathData="M30,30h48v48h-48z" />
+
+    <!-- 4-corner precision laser scan brackets -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M28,36V28H36M72,28H80V36M80,72V80H72M36,80H28V72"
-        android:strokeWidth="5"
+        android:pathData="M24,35V24H35M73,24H84V35M84,73V84H73M35,84H24V73"
+        android:strokeWidth="4.6"
         android:strokeColor="#38BDF8"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />
-    <path
-        android:fillColor="#0EA5E9"
-        android:fillAlpha="0.25"
-        android:pathData="M34,34h40v40h-40z" />
+
+    <!-- Soft dark bronze drop shadow under calligraphic S -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M24,54H84"
-        android:strokeWidth="3.5"
-        android:strokeColor="#7DD3FC"
+        android:pathData="M65.5,39.2 C66.5,33.5 60.5,30.2 53.5,31.4 C46.0,32.7 41.2,37.8 42.5,43.4 C43.8,49.0 52.8,51.2 59.5,54.6 C66.2,58.0 68.5,64.8 64.0,70.6 C59.4,76.4 49.0,78.6 41.8,75.0 C36.2,72.2 34.4,66.2 38.2,62.4 C40.5,60.1 44.2,60.6 45.2,63.2"
+        android:strokeWidth="6.0"
+        android:strokeColor="#55000000"
+        android:strokeLineCap="round" />
+
+    <!-- Ornate top calligraphic flourish loop matching Srinivas script S -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M56.0,32.2 C61.5,27.2 70.5,28.8 70.0,35.6 C69.5,41.2 61.8,44.4 53.5,42.5 C46.8,41.0 43.2,36.8 46.8,33.0"
+        android:strokeWidth="2.1"
+        android:strokeColor="#E8B49A"
+        android:strokeLineCap="round" />
+
+    <!-- Sweeping bottom calligraphic swash tail -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M38.2,65.2 C35.2,71.2 42.0,78.5 52.8,77.6 C62.5,76.8 71.2,71.8 76.2,67.0"
+        android:strokeWidth="2.0"
+        android:strokeColor="#D99B7E"
+        android:strokeLineCap="round" />
+
+    <!-- Primary metallic rose-gold calligraphic S body -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M64.2,38.0 C65.2,32.4 59.4,29.2 52.5,30.4 C45.0,31.7 40.2,36.8 41.5,42.4 C42.8,48.0 51.8,50.2 58.5,53.6 C65.2,57.0 67.5,63.8 63.0,69.6 C58.4,75.4 48.0,77.6 40.8,74.0 C35.2,71.2 33.4,65.2 37.2,61.4 C39.5,59.1 43.2,59.6 44.2,62.2"
+        android:strokeWidth="5.0"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="66"
+                android:endY="75"
+                android:startX="38"
+                android:startY="30"
+                android:type="linear">
+                <item android:color="#FFF3E4" android:offset="0.0" />
+                <item android:color="#E7AE92" android:offset="0.38" />
+                <item android:color="#C98367" android:offset="0.72" />
+                <item android:color="#F4C7AE" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle inner specular highlight along S curve -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M61.8,35.6 C58.0,31.4 48.0,32.0 43.6,37.8 C41.6,40.4 43.2,44.4 48.8,47.4 C54.5,50.4 62.4,54.0 63.8,61.2 C64.8,66.2 60.4,71.4 53.2,73.2"
+        android:strokeWidth="1.4"
+        android:strokeColor="#B8FFFFFF"
+        android:strokeLineCap="round" />
+
+    <!-- Luminous soft cyan laser scan glow band -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M21,54H87"
+        android:strokeWidth="6.4"
+        android:strokeColor="#4038BDF8"
+        android:strokeLineCap="round" />
+
+    <!-- Razor-sharp glowing laser scan beam across the S -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M22,54H86"
+        android:strokeWidth="2.6"
+        android:strokeColor="#BAE6FD"
         android:strokeLineCap="round" />
 </vector>

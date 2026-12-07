@@ -123,6 +123,7 @@ import com.lumenscan.app.ui.components.ScannerHubScreen
 import com.lumenscan.app.ui.components.SettingsScreen
 import com.lumenscan.app.ui.components.ShareInImportDialog
 import com.lumenscan.app.ui.components.SignatureStampDialog
+import com.lumenscan.app.ui.components.SrinivasAnimatedBrandLogo
 import com.lumenscan.app.ui.components.ToastTone
 import com.lumenscan.app.ui.components.WhiteoutRedactDialog
 import com.lumenscan.app.ui.components.WordViewDialog
@@ -1450,15 +1451,16 @@ class MainActivity : ComponentActivity() {
                                         }
                                     },
                                     title = {
-                                        Text(
-                                            text = when {
-                                                activeTab == AppTab.SCANNER && scannerStage == ScannerStage.HUB -> "Scanner"
-                                                activeTab == AppTab.SCANNER && scannerStage == ScannerStage.CROP -> "Adjust Crop"
-                                                activeTab == AppTab.SCANNER && scannerStage == ScannerStage.ENHANCE -> "Filter Studio"
-                                                activeTab == AppTab.SCANNER && scannerStage == ScannerStage.EXPORT_HUB -> "Export Document"
-                                                else -> "LumenScan"
-                                            }
-                                        )
+                                        when {
+                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.HUB -> Text("Scanner")
+                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.CROP -> Text("Adjust Crop")
+                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.ENHANCE -> Text("Filter Studio")
+                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.EXPORT_HUB -> Text("Export Document")
+                                            else -> SrinivasAnimatedBrandLogo(
+                                                darkTheme = appSettings.darkTheme,
+                                                logoHeight = 40.dp
+                                            )
+                                        }
                                     },
                                     actions = {
                                         if (activeTab == AppTab.LIBRARY) {
