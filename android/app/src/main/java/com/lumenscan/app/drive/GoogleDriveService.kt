@@ -30,12 +30,11 @@ object GoogleDriveService {
     private const val DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3"
     private const val FOLDER_NAME = "LumenScan"
 
-    const val OAUTH_SCOPE_STRING =
-        "oauth2:https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly"
+    // Non-sensitive drive.file scope only: 100% free for unlimited public users (zero CASA security audit)
+    const val OAUTH_SCOPE_STRING = "oauth2:https://www.googleapis.com/auth/drive.file"
 
     val SCOPES = listOf(
-        Scope("https://www.googleapis.com/auth/drive.file"),
-        Scope("https://www.googleapis.com/auth/drive.readonly")
+        Scope("https://www.googleapis.com/auth/drive.file")
     )
 
     fun buildAuthorizationRequest(): AuthorizationRequest =
@@ -44,12 +43,32 @@ object GoogleDriveService {
             .build()
 
     /**
-     * Requests a Google Drive OAuth2 access token for a specific manually entered Google account email.
+     * Requests a Google Drive OAuth2 access token for a specific Google account email.
      * Must be called on a background thread. Throws UserRecoverableAuthException when user consent UI is needed.
      */
     suspend fun getTokenForEmail(context: Context, email: String): String = withContext(Dispatchers.IO) {
         val account = Account(email.trim(), "com.google")
         GoogleAuthUtil.getToken(context, account, OAUTH_SCOPE_STRING)
+    }
+
+    /**
+     * Silently refreshes an expired Google Drive OAuth2 token for a remembered account without forcing re-login.
+     * Returns null if interactive consent is required again.
+     */
+    suspend fun silentRefreshToken(
+        context: Context,
+        email: String,
+        staleToken: String? = null
+    ): String? = withContext(Dispatchers.IO) {
+        val cleanEmail = email.trim()
+        if (!cleanEmail.contains("@")) return@withContext null
+        runCatching {
+            if (!staleToken.isNullOrBlank()) {
+                runCatching { GoogleAuthUtil.clearToken(context, staleToken) }
+            }
+            val account = Account(cleanEmail, "com.google")
+            GoogleAuthUtil.getToken(context, account, OAUTH_SCOPE_STRING)
+        }.getOrNull()
     }
 
     /**

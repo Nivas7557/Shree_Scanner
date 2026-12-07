@@ -243,7 +243,9 @@ data class AppSettings(
     // Optional Biometric/PIN protection for the ⭐ Important tab
     val importantLockEnabled: Boolean = false,
     // Persisted Camera2 capture resolution id (e.g. "3264x2448"); empty = Top 2nd device resolution
-    val captureResolutionId: String = ""
+    val captureResolutionId: String = "",
+    // Remembered Google Drive account email (non-secret) for silent background token auto-refresh
+    val savedGoogleDriveEmail: String = ""
 )
 
 data class ScanPage(
@@ -276,13 +278,19 @@ data class SavedDocument(
     val isTrashed: Boolean get() = deletedAt != null
 }
 
+enum class CloudProvider(val label: String) {
+    GOOGLE_DRIVE("Google Drive"),
+    MEGA("MEGA Cloud")
+}
+
 data class DriveFileItem(
     val id: String,
     val name: String,
     val mimeType: String,
     val sizeBytes: Long,
     val modifiedTime: String,
-    val webViewLink: String? = null
+    val webViewLink: String? = null,
+    val provider: CloudProvider = CloudProvider.GOOGLE_DRIVE
 )
 
 enum class DateFilterPreset(val label: String) {

@@ -1,0 +1,883 @@
+package com.lumenscan.app.drive
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import com.lumenscan.app.model.CloudProvider
+import com.lumenscan.app.model.DriveFileItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.math.BigInteger
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.KeyStore
+import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.Cipher
+import javax.crypto.CipherInputStream
+import javax.crypto.KeyGenerator
+import javax.crypto.Mac
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
+data class MegaSession(
+    val email: String,
+    val sid: String,
+    val masterKey: ByteArray
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is MegaSession) return false
+        return email == other.email && sid == other.sid && masterKey.contentEquals(other.masterKey)
+    }
+
+    override fun hashCode(): Int {
+        var result = email.hashCode()
+        result = 31 * result + sid.hashCode()
+        result = 31 * result + masterKey.contentHashCode()
+        return result
+    }
+}
+
+data class MegaFileNode(
+    val item: DriveFileItem,
+    val parentId: String,
+    val aesKey: ByteArray,
+    val nonce: ByteArray
+)
+
+data class MegaQuotaInfo(
+    val usedBytes: Long,
+    val totalBytes: Long
+)
+
+data class MegaCloudSnapshot(
+    val rootHandle: String?,
+    val lumenFolderHandle: String?,
+    val files: List<MegaFileNode>
+)
+
+/**
+ * Pure-Kotlin, zero-bloat End-to-End Encrypted MEGA Cloud client (supports v1 & v2 accounts + TOTP 2FA).
+ * Session tokens & master keys are persisted encrypted via Android Keystore AES-256-GCM; plaintext passwords are never stored.
+ */
+object MegaCloudService {
+    private const val MEGA_API_BASE = "https://g.api.mega.co.nz/cs"
+    private const val FOLDER_NAME = "LumenScan"
+    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+    private const val KEYSTORE_ALIAS = "lumenscan_mega_session_aes_gcm_v1"
+    private const val VAULT_PREFS = "lumenscan_mega_vault"
+    private const val VAULT_KEY = "enc_session"
+
+    private val seqCounter = AtomicInteger(100_000 + SecureRandom().nextInt(800_000))
+    private val secureRandom = SecureRandom()
+
+    class MegaMfaRequiredException :
+        RuntimeException("2FA verification code required for this MEGA account.")
+
+    class MegaSessionExpiredException :
+        RuntimeException("MEGA session expired. Please sign in again.")
+
+    // --- Secure Android Keystore Session Persistence (No plaintext password stored) ---
+
+    fun saveSession(context: Context, session: MegaSession) {
+        runCatching {
+            val payload = JSONObject().apply {
+                put("email", session.email)
+                put("sid", session.sid)
+                put("mk", b64UrlEncode(session.masterKey))
+            }.toString().toByteArray(Charsets.UTF_8)
+
+            val secretKey = getOrCreateVaultKey()
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+            val iv = cipher.iv
+            val enc = cipher.doFinal(payload)
+
+            val combined = ByteArray(1 + iv.size + enc.size)
+            combined[0] = iv.size.toByte()
+            System.arraycopy(iv, 0, combined, 1, iv.size)
+            System.arraycopy(enc, 0, combined, 1 + iv.size, enc.size)
+
+            context.getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(VAULT_KEY, Base64.encodeToString(combined, Base64.NO_WRAP))
+                .apply()
+        }
+    }
+
+    fun loadSavedSession(context: Context): MegaSession? = runCatching {
+        val raw = context.getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE)
+            .getString(VAULT_KEY, null) ?: return null
+        val combined = Base64.decode(raw, Base64.NO_WRAP)
+        if (combined.size < 16) return null
+        val ivLen = combined[0].toInt() and 0xFF
+        if (ivLen < 12 || combined.size <= 1 + ivLen) return null
+        val iv = combined.copyOfRange(1, 1 + ivLen)
+        val enc = combined.copyOfRange(1 + ivLen, combined.size)
+
+        val secretKey = getOrCreateVaultKey()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
+        val plain = String(cipher.doFinal(enc), Charsets.UTF_8)
+        val obj = JSONObject(plain)
+        val email = obj.optString("email").trim()
+        val sid = obj.optString("sid").trim()
+        val mk = b64UrlDecode(obj.optString("mk"))
+        if (email.isBlank() || sid.isBlank() || mk.size != 16) return null
+        MegaSession(email = email, sid = sid, masterKey = mk)
+    }.getOrNull()
+
+    fun clearSavedSession(context: Context) {
+        context.getSharedPreferences(VAULT_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(VAULT_KEY)
+            .apply()
+    }
+
+    private fun getOrCreateVaultKey(): SecretKey {
+        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        val existing = ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+        val spec = KeyGenParameterSpec.Builder(
+            KEYSTORE_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        gen.init(spec)
+        return gen.generateKey()
+    }
+
+    // --- Direct MEGA End-to-End Encrypted Login (v2 PBKDF2-HMAC-SHA512 + v1 fallback + 2FA) ---
+
+    suspend fun login(
+        email: String,
+        password: String,
+        mfaCode: String? = null
+    ): MegaSession = withContext(Dispatchers.IO) {
+        val cleanEmail = email.trim().lowercase(Locale.US)
+        if (!cleanEmail.contains("@") || password.isEmpty()) {
+            throw IllegalArgumentException("Enter your MEGA email and password.")
+        }
+
+        // Step 1: Pre-login account version & salt check (us0)
+        val preReq = JSONArray().put(
+            JSONObject().apply {
+                put("a", "us0")
+                put("user", cleanEmail)
+            }
+        )
+        val preRes = postMegaApi(preReq, sid = null).getJSONObject(0)
+        val version = preRes.optInt("v", 1)
+
+        val passwordKey: ByteArray
+        val userHash: String
+        if (version >= 2) {
+            val saltStr = preRes.optString("s")
+            if (saltStr.isBlank()) {
+                throw RuntimeException("MEGA account not found. Please check your email.")
+            }
+            val salt = b64UrlDecode(saltStr)
+            val derived = derivePbkdf2HmacSha512(password, salt, iterations = 100_000, keyLengthBytes = 32)
+            passwordKey = derived.copyOfRange(0, 16)
+            userHash = b64UrlEncode(derived.copyOfRange(16, 32))
+        } else {
+            passwordKey = prepareKeyV1(password.toByteArray(Charsets.UTF_8))
+            userHash = stringHashV1(cleanEmail.toByteArray(Charsets.UTF_8), passwordKey)
+        }
+
+        // Step 2: Authenticate (us) with optional 6-digit TOTP 2FA code
+        val loginObj = JSONObject().apply {
+            put("a", "us")
+            put("user", cleanEmail)
+            put("uh", userHash)
+            val cleanMfa = mfaCode?.trim().orEmpty()
+            if (cleanMfa.isNotEmpty()) {
+                put("mfa", cleanMfa)
+            }
+        }
+        val loginRes = postMegaApi(JSONArray().put(loginObj), sid = null).getJSONObject(0)
+
+        val encMasterKeyStr = loginRes.optString("k")
+        val encPrivkStr = loginRes.optString("privk")
+        val csidStr = loginRes.optString("csid")
+        if (encMasterKeyStr.isBlank() || encPrivkStr.isBlank() || csidStr.isBlank()) {
+            throw RuntimeException("Unexpected MEGA login response.")
+        }
+
+        val masterKey = aesEcbDecrypt(b64UrlDecode(encMasterKeyStr), passwordKey)
+        val privkPlain = aesEcbDecrypt(b64UrlDecode(encPrivkStr), masterKey)
+
+        // Parse RSA private key MPIs: p, q, d, u
+        var offset = 0
+        val (p, next1) = readMpi(privkPlain, offset)
+        offset = next1
+        val (q, next2) = readMpi(privkPlain, offset)
+        offset = next2
+        val (d, _) = readMpi(privkPlain, offset)
+
+        // Decrypt RSA-encrypted session ID (csid) -> first 43 bytes base64url encoded
+        val csidBytes = b64UrlDecode(csidStr)
+        val (cipherInt, _) = readMpi(csidBytes, 0)
+        val modulus = p.multiply(q)
+        val plainInt = cipherInt.modPow(d, modulus)
+        val modByteLen = (modulus.bitLength() + 7) / 8
+        val plainPadded = bigIntToFixedUnsignedBytes(plainInt, modByteLen)
+        if (plainPadded.size < 43) {
+            throw RuntimeException("Could not decode MEGA session key.")
+        }
+        val sid = b64UrlEncode(plainPadded.copyOfRange(0, 43))
+
+        MegaSession(email = cleanEmail, sid = sid, masterKey = masterKey)
+    }
+
+    suspend fun fetchQuota(session: MegaSession): MegaQuotaInfo? = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = JSONArray().put(
+                JSONObject().apply {
+                    put("a", "uq")
+                    put("strg", 1)
+                }
+            )
+            val res = postMegaApi(req, session.sid).getJSONObject(0)
+            val used = res.optLong("cstrg", 0L).coerceAtLeast(0L)
+            val total = res.optLong("mstrg", 0L).coerceAtLeast(0L)
+            if (total > 0L) MegaQuotaInfo(usedBytes = used, totalBytes = total) else null
+        }.getOrNull()
+    }
+
+    suspend fun fetchCloudSnapshot(
+        session: MegaSession,
+        folderOnly: Boolean,
+        searchQuery: String
+    ): MegaCloudSnapshot = withContext(Dispatchers.IO) {
+        val req = JSONArray().put(
+            JSONObject().apply {
+                put("a", "f")
+                put("c", 1)
+            }
+        )
+        val res = postMegaApi(req, session.sid).getJSONObject(0)
+        val nodes = res.optJSONArray("f") ?: return@withContext MegaCloudSnapshot(null, null, emptyList())
+
+        var rootHandle: String? = null
+        var lumenFolderHandle: String? = null
+        val trashHandles = HashSet<String>()
+        val parentMap = HashMap<String, String>()
+
+        // Pass 1: Locate Cloud Drive root (t=2), Rubbish Bin (t=4), and LumenScan folder
+        for (i in 0 until nodes.length()) {
+            val n = nodes.optJSONObject(i) ?: continue
+            val handle = n.optString("h")
+            val parent = n.optString("p")
+            val type = n.optInt("t", -1)
+            if (handle.isNotEmpty() && parent.isNotEmpty()) {
+                parentMap[handle] = parent
+            }
+            if (type == 2) {
+                rootHandle = handle
+            } else if (type == 4) {
+                trashHandles.add(handle)
+            }
+        }
+
+        fun isInsideTrash(handle: String): Boolean {
+            var cur: String? = handle
+            var hops = 0
+            while (cur != null && hops < 32) {
+                if (trashHandles.contains(cur)) return true
+                cur = parentMap[cur]
+                hops++
+            }
+            return false
+        }
+
+        // Find existing LumenScan folder under Cloud Drive root
+        if (rootHandle != null) {
+            for (i in 0 until nodes.length()) {
+                val n = nodes.optJSONObject(i) ?: continue
+                if (n.optInt("t", -1) != 1) continue
+                if (n.optString("p") != rootHandle) continue
+                val keyPart = n.optString("k").substringAfter(':', "")
+                val attrStr = n.optString("a")
+                if (keyPart.isBlank() || attrStr.isBlank()) continue
+                val folderName = runCatching {
+                    val encKey = b64UrlDecode(keyPart)
+                    if (encKey.size != 16) return@runCatching null
+                    val folderKey = aesEcbDecrypt(encKey, session.masterKey)
+                    decryptAttributesName(attrStr, folderKey)
+                }.getOrNull()
+                if (folderName.equals(FOLDER_NAME, ignoreCase = true)) {
+                    lumenFolderHandle = n.optString("h")
+                    break
+                }
+            }
+        }
+
+        // Pass 2: Decrypt matching PDF & Image file nodes
+        val queryLower = searchQuery.trim().lowercase(Locale.US)
+        val isoFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val fileNodes = mutableListOf<MegaFileNode>()
+
+        for (i in 0 until nodes.length()) {
+            val n = nodes.optJSONObject(i) ?: continue
+            if (n.optInt("t", -1) != 0) continue // files only
+            val handle = n.optString("h")
+            val parent = n.optString("p")
+            if (handle.isBlank() || isInsideTrash(handle)) continue
+            if (folderOnly && lumenFolderHandle != null && parent != lumenFolderHandle) continue
+            if (folderOnly && lumenFolderHandle == null) continue
+
+            val keyPart = n.optString("k").substringAfter(':', "")
+            val attrStr = n.optString("a")
+            if (keyPart.isBlank() || attrStr.isBlank()) continue
+
+            val parsed = runCatching {
+                val encKey = b64UrlDecode(keyPart)
+                if (encKey.size != 32) return@runCatching null
+                val rawKey = aesEcbDecrypt(encKey, session.masterKey)
+                val aesKey = ByteArray(16) { idx ->
+                    (rawKey[idx].toInt() xor rawKey[idx + 16].toInt()).toByte()
+                }
+                val nonce = rawKey.copyOfRange(16, 24)
+                val name = decryptAttributesName(attrStr, aesKey) ?: return@runCatching null
+                val mime = inferMimeType(name) ?: return@runCatching null
+                if (queryLower.isNotEmpty() && !name.lowercase(Locale.US).contains(queryLower)) {
+                    return@runCatching null
+                }
+                val sizeBytes = n.optLong("s", 0L).coerceAtLeast(0L)
+                val tsSec = n.optLong("ts", 0L)
+                val modified = if (tsSec > 0L) isoFmt.format(Date(tsSec * 1000L)) else ""
+                MegaFileNode(
+                    item = DriveFileItem(
+                        id = handle,
+                        name = name,
+                        mimeType = mime,
+                        sizeBytes = sizeBytes,
+                        modifiedTime = modified,
+                        webViewLink = null,
+                        provider = CloudProvider.MEGA
+                    ),
+                    parentId = parent,
+                    aesKey = aesKey,
+                    nonce = nonce
+                )
+            }.getOrNull()
+
+            if (parsed != null) {
+                fileNodes.add(parsed)
+            }
+        }
+
+        // Sort newest first by ISO timestamp
+        fileNodes.sortByDescending { it.item.modifiedTime }
+        MegaCloudSnapshot(
+            rootHandle = rootHandle,
+            lumenFolderHandle = lumenFolderHandle,
+            files = fileNodes
+        )
+    }
+
+    suspend fun ensureLumenScanFolder(session: MegaSession): String = withContext(Dispatchers.IO) {
+        val snap = fetchCloudSnapshot(session, folderOnly = true, searchQuery = "")
+        if (!snap.lumenFolderHandle.isNullOrBlank()) {
+            return@withContext snap.lumenFolderHandle
+        }
+        val rootId = snap.rootHandle ?: throw RuntimeException("Could not locate MEGA Cloud Drive root.")
+        val folderKey = ByteArray(16).also { secureRandom.nextBytes(it) }
+        val encAttr = encryptAttributes(FOLDER_NAME, folderKey)
+        val encKey = aesEcbEncrypt(folderKey, session.masterKey)
+
+        val nodeObj = JSONObject().apply {
+            put("h", "xxxxxxxx")
+            put("t", 1)
+            put("a", encAttr)
+            put("k", b64UrlEncode(encKey))
+        }
+        val req = JSONArray().put(
+            JSONObject().apply {
+                put("a", "p")
+                put("t", rootId)
+                put("n", JSONArray().put(nodeObj))
+            }
+        )
+        val res = postMegaApi(req, session.sid).getJSONObject(0)
+        val createdArr = res.optJSONArray("f")
+        if (createdArr != null && createdArr.length() > 0) {
+            return@withContext createdArr.getJSONObject(0).getString("h")
+        }
+        throw RuntimeException("Failed to create LumenScan folder on MEGA.")
+    }
+
+    suspend fun uploadPdf(
+        session: MegaSession,
+        file: File,
+        displayName: String,
+        targetFolderHandle: String? = null
+    ): DriveFileItem = withContext(Dispatchers.IO) {
+        val folderHandle = targetFolderHandle ?: ensureLumenScanFolder(session)
+        val plainBytes = file.readBytes()
+        val fileSize = plainBytes.size.toLong()
+
+        // 1. Request upload URL from MEGA
+        val upReq = JSONArray().put(
+            JSONObject().apply {
+                put("a", "u")
+                put("s", fileSize)
+            }
+        )
+        val upRes = postMegaApi(upReq, session.sid).getJSONObject(0)
+        val uploadBaseUrl = enforceTrustedMegaHttpsUrl(upRes.getString("p"))
+
+        // 2. Generate random 16-byte AES key + 8-byte CTR nonce
+        val aesKey = ByteArray(16).also { secureRandom.nextBytes(it) }
+        val nonce = ByteArray(8).also { secureRandom.nextBytes(it) }
+
+        // 3. Encrypt payload with AES-128-CTR and compute MEGA condensed chunked CBC-MAC
+        val iv16 = ByteArray(16).apply { System.arraycopy(nonce, 0, this, 0, 8) }
+        val ctrCipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec(aesKey, "AES"), IvParameterSpec(iv16))
+        }
+        val encryptedBytes = ctrCipher.doFinal(plainBytes)
+        val metaMac = computeMegaMetaMac(plainBytes, aesKey, nonce)
+
+        // 4. Upload encrypted stream to MEGA upload endpoint at offset 0
+        val conn = (URL("$uploadBaseUrl/0").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 25_000
+            readTimeout = 60_000
+            setRequestProperty("Content-Type", "application/octet-stream")
+            setFixedLengthStreamingMode(encryptedBytes.size)
+        }
+        conn.outputStream.use { out ->
+            out.write(encryptedBytes)
+            out.flush()
+        }
+        val upCode = conn.responseCode
+        val completionHandle = readStream(if (upCode in 200..299) conn.inputStream else conn.errorStream).trim()
+        if (upCode !in 200..299 || completionHandle.isBlank() || completionHandle.startsWith("-")) {
+            throw RuntimeException("MEGA upload failed ($upCode): $completionHandle")
+        }
+
+        // 5. Pack 32-byte key: [aesKey XOR (nonce||metaMac), nonce, metaMac] -> encrypt with masterKey
+        val rawFileKey = ByteArray(32)
+        for (i in 0 until 8) {
+            rawFileKey[i] = (aesKey[i].toInt() xor nonce[i].toInt()).toByte()
+            rawFileKey[8 + i] = (aesKey[8 + i].toInt() xor metaMac[i].toInt()).toByte()
+            rawFileKey[16 + i] = nonce[i]
+            rawFileKey[24 + i] = metaMac[i]
+        }
+        val encFileKey = aesEcbEncrypt(rawFileKey, session.masterKey)
+        val safeDisplayName = displayName.trim().ifEmpty { "LumenScan.pdf" }
+        val encAttr = encryptAttributes(safeDisplayName, aesKey)
+
+        // 6. Commit uploaded file node into LumenScan folder
+        val commitReq = JSONArray().put(
+            JSONObject().apply {
+                put("a", "p")
+                put("t", folderHandle)
+                put(
+                    "n",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("h", completionHandle)
+                            put("t", 0)
+                            put("a", encAttr)
+                            put("k", b64UrlEncode(encFileKey))
+                        }
+                    )
+                )
+            }
+        )
+        val commitRes = postMegaApi(commitReq, session.sid).getJSONObject(0)
+        val createdHandle = commitRes.optJSONArray("f")?.optJSONObject(0)?.optString("h")
+            ?.ifBlank { completionHandle } ?: completionHandle
+
+        DriveFileItem(
+            id = createdHandle,
+            name = safeDisplayName,
+            mimeType = "application/pdf",
+            sizeBytes = fileSize,
+            modifiedTime = "",
+            webViewLink = null,
+            provider = CloudProvider.MEGA
+        )
+    }
+
+    suspend fun downloadFile(
+        session: MegaSession,
+        node: MegaFileNode,
+        targetFile: File
+    ): File = withContext(Dispatchers.IO) {
+        val req = JSONArray().put(
+            JSONObject().apply {
+                put("a", "g")
+                put("g", 1)
+                put("n", node.item.id)
+            }
+        )
+        val res = postMegaApi(req, session.sid).getJSONObject(0)
+        val downloadUrl = enforceTrustedMegaHttpsUrl(res.getString("g"))
+
+        val conn = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 25_000
+            readTimeout = 60_000
+        }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            throw RuntimeException("MEGA download failed ($code)")
+        }
+
+        val iv16 = ByteArray(16).apply { System.arraycopy(node.nonce, 0, this, 0, 8) }
+        val ctrCipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
+            init(Cipher.DECRYPT_MODE, SecretKeySpec(node.aesKey, "AES"), IvParameterSpec(iv16))
+        }
+        CipherInputStream(conn.inputStream, ctrCipher).use { input ->
+            targetFile.outputStream().use { output -> input.copyTo(output) }
+        }
+        targetFile
+    }
+
+    suspend fun deleteFile(session: MegaSession, nodeHandle: String) = withContext(Dispatchers.IO) {
+        val req = JSONArray().put(
+            JSONObject().apply {
+                put("a", "d")
+                put("n", nodeHandle)
+            }
+        )
+        postMegaApi(req, session.sid)
+    }
+
+    // --- Internal MEGA RPC Transport & Crypto Primitives ---
+
+    private suspend fun postMegaApi(commands: JSONArray, sid: String?): JSONArray {
+        var attempt = 0
+        while (true) {
+            attempt++
+            val seq = seqCounter.incrementAndGet()
+            val urlStr = if (sid.isNullOrBlank()) {
+                "$MEGA_API_BASE?id=$seq"
+            } else {
+                "$MEGA_API_BASE?id=$seq&sid=$sid"
+            }
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 20_000
+                readTimeout = 30_000
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            }
+            conn.outputStream.use { out ->
+                out.write(commands.toString().toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+            val code = conn.responseCode
+            val body = readStream(if (code in 200..299) conn.inputStream else conn.errorStream).trim()
+            if (code !in 200..299) {
+                throw RuntimeException("MEGA network error ($code)")
+            }
+
+            // MEGA returns a single negative integer for top-level errors (e.g. -3 EAGAIN, -15 ESID)
+            val topInt = body.toIntOrNull()
+            if (topInt != null && topInt < 0) {
+                if (topInt == -3 && attempt < 3) {
+                    delay(450L * attempt)
+                    continue
+                }
+                throw mapMegaError(topInt)
+            }
+
+            val arr = JSONArray(body)
+            if (arr.length() > 0) {
+                val first = arr.get(0)
+                if (first is Int && first < 0) {
+                    if (first == -3 && attempt < 3) {
+                        delay(450L * attempt)
+                        continue
+                    }
+                    throw mapMegaError(first)
+                }
+            }
+            return arr
+        }
+    }
+
+    private fun mapMegaError(code: Int): RuntimeException = when (code) {
+        -26 -> MegaMfaRequiredException()
+        -15 -> MegaSessionExpiredException()
+        -9 -> RuntimeException("Invalid MEGA email or password.")
+        -11 -> RuntimeException("Access denied by MEGA.")
+        -16 -> RuntimeException("This MEGA account is currently blocked or suspended.")
+        -17 -> RuntimeException("MEGA storage or transfer quota exceeded.")
+        -4 -> RuntimeException("Too many MEGA requests. Please wait a few seconds.")
+        -3 -> RuntimeException("MEGA server is busy. Please try again.")
+        else -> RuntimeException("MEGA error (code $code).")
+    }
+
+    private fun enforceTrustedMegaHttpsUrl(rawUrl: String): String {
+        val httpsUrl = rawUrl.trim().replaceFirst("http://", "https://", ignoreCase = true)
+        val parsed = URL(httpsUrl)
+        val host = parsed.host.lowercase(Locale.US)
+        val trusted = host == "mega.co.nz" || host == "mega.nz" ||
+            host.endsWith(".mega.co.nz") || host.endsWith(".mega.nz") || host.endsWith(".mega.io")
+        if (!parsed.protocol.equals("https", ignoreCase = true) || !trusted) {
+            throw SecurityException("Refused untrusted MEGA transfer host: $host")
+        }
+        return httpsUrl
+    }
+
+    private fun computeMegaMetaMac(plain: ByteArray, aesKey: ByteArray, nonce: ByteArray): ByteArray {
+        val ecb = Cipher.getInstance("AES/ECB/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec(aesKey, "AES"))
+        }
+        val masterMac = ByteArray(16)
+        var offset = 0
+        var chunkIdx = 0
+
+        if (plain.isEmpty()) {
+            val chunkMac = ByteArray(16).apply {
+                System.arraycopy(nonce, 0, this, 0, 8)
+                System.arraycopy(nonce, 0, this, 8, 8)
+            }
+            for (i in 0 until 16) {
+                masterMac[i] = (masterMac[i].toInt() xor chunkMac[i].toInt()).toByte()
+            }
+            val out = ecb.doFinal(masterMac)
+            return condenseMac(out)
+        }
+
+        while (offset < plain.size) {
+            val chunkSize = if (chunkIdx < 8) (chunkIdx + 1) * 131_072 else 1_048_576
+            val end = minOf(offset + chunkSize, plain.size)
+
+            var chunkMac = ByteArray(16).apply {
+                System.arraycopy(nonce, 0, this, 0, 8)
+                System.arraycopy(nonce, 0, this, 8, 8)
+            }
+            var pos = offset
+            while (pos < end) {
+                val blockLen = minOf(16, end - pos)
+                for (b in 0 until blockLen) {
+                    chunkMac[b] = (chunkMac[b].toInt() xor plain[pos + b].toInt()).toByte()
+                }
+                chunkMac = ecb.doFinal(chunkMac)
+                pos += 16
+            }
+
+            for (i in 0 until 16) {
+                masterMac[i] = (masterMac[i].toInt() xor chunkMac[i].toInt()).toByte()
+            }
+            val nextMaster = ecb.doFinal(masterMac)
+            System.arraycopy(nextMaster, 0, masterMac, 0, 16)
+
+            offset = end
+            chunkIdx++
+        }
+        return condenseMac(masterMac)
+    }
+
+    private fun condenseMac(mac16: ByteArray): ByteArray = ByteArray(8).apply {
+        for (i in 0 until 4) {
+            this[i] = (mac16[i].toInt() xor mac16[4 + i].toInt()).toByte()
+            this[4 + i] = (mac16[8 + i].toInt() xor mac16[12 + i].toInt()).toByte()
+        }
+    }
+
+    private fun decryptAttributesName(attrB64: String, aesKey: ByteArray): String? {
+        val enc = b64UrlDecode(attrB64)
+        if (enc.isEmpty() || enc.size % 16 != 0) return null
+        val cipher = Cipher.getInstance("AES/CBC/NoPadding").apply {
+            init(Cipher.DECRYPT_MODE, SecretKeySpec(aesKey, "AES"), IvParameterSpec(ByteArray(16)))
+        }
+        val plain = cipher.doFinal(enc)
+        var end = plain.size
+        while (end > 0 && plain[end - 1].toInt() == 0) end--
+        val text = String(plain, 0, end, Charsets.UTF_8)
+        if (!text.startsWith("MEGA")) return null
+        val json = JSONObject(text.substring(4))
+        return json.optString("n").takeIf { it.isNotBlank() }
+    }
+
+    private fun encryptAttributes(name: String, aesKey: ByteArray): String {
+        val raw = ("MEGA" + JSONObject().put("n", name).toString()).toByteArray(Charsets.UTF_8)
+        val paddedLen = if (raw.size % 16 == 0) raw.size else raw.size + (16 - raw.size % 16)
+        val padded = raw.copyOf(paddedLen)
+        val cipher = Cipher.getInstance("AES/CBC/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec(aesKey, "AES"), IvParameterSpec(ByteArray(16)))
+        }
+        return b64UrlEncode(cipher.doFinal(padded))
+    }
+
+    private fun inferMimeType(name: String): String? {
+        val lower = name.lowercase(Locale.US)
+        return when {
+            lower.endsWith(".pdf") -> "application/pdf"
+            lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+            lower.endsWith(".png") -> "image/png"
+            lower.endsWith(".webp") -> "image/webp"
+            else -> null
+        }
+    }
+
+    private fun aesEcbDecrypt(data: ByteArray, key: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/ECB/NoPadding").apply {
+            init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"))
+        }
+        return cipher.doFinal(data)
+    }
+
+    private fun aesEcbEncrypt(data: ByteArray, key: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance("AES/ECB/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"))
+        }
+        return cipher.doFinal(data)
+    }
+
+    private fun readMpi(buf: ByteArray, offset: Int): Pair<BigInteger, Int> {
+        if (offset + 2 > buf.size) throw RuntimeException("Malformed MEGA RSA key")
+        val bitLen = ((buf[offset].toInt() and 0xFF) shl 8) or (buf[offset + 1].toInt() and 0xFF)
+        val byteLen = (bitLen + 7) / 8
+        val start = offset + 2
+        val end = start + byteLen
+        if (end > buf.size) throw RuntimeException("Truncated MEGA RSA key")
+        val value = BigInteger(1, buf.copyOfRange(start, end))
+        return value to end
+    }
+
+    private fun bigIntToFixedUnsignedBytes(value: BigInteger, length: Int): ByteArray {
+        val raw = value.toByteArray()
+        val start = if (raw.size > 1 && raw[0].toInt() == 0) 1 else 0
+        val cleanLen = raw.size - start
+        val out = ByteArray(length)
+        if (cleanLen >= length) {
+            System.arraycopy(raw, raw.size - length, out, 0, length)
+        } else {
+            System.arraycopy(raw, start, out, length - cleanLen, cleanLen)
+        }
+        return out
+    }
+
+    // PBKDF2-HMAC-SHA512 with pure-JCA HmacSHA512 fallback for Android API 24-25 compatibility
+    private fun derivePbkdf2HmacSha512(
+        password: String,
+        salt: ByteArray,
+        iterations: Int,
+        keyLengthBytes: Int
+    ): ByteArray {
+        val fast = runCatching {
+            val spec = PBEKeySpec(password.toCharArray(), salt, iterations, keyLengthBytes * 8)
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA512").generateSecret(spec).encoded
+        }.getOrNull()
+        if (fast != null && fast.size == keyLengthBytes) return fast
+
+        val mac = Mac.getInstance("HmacSHA512").apply {
+            init(SecretKeySpec(password.toByteArray(Charsets.UTF_8), "HmacSHA512"))
+        }
+        val hLen = mac.macLength
+        val blocks = (keyLengthBytes + hLen - 1) / hLen
+        val out = ByteArray(blocks * hLen)
+        val blockIdx = ByteArray(4)
+        for (b in 1..blocks) {
+            blockIdx[0] = (b ushr 24).toByte()
+            blockIdx[1] = (b ushr 16).toByte()
+            blockIdx[2] = (b ushr 8).toByte()
+            blockIdx[3] = b.toByte()
+            mac.reset()
+            mac.update(salt)
+            mac.update(blockIdx)
+            var u = mac.doFinal()
+            val t = u.copyOf()
+            for (iter in 1 until iterations) {
+                mac.reset()
+                u = mac.doFinal(u)
+                for (j in t.indices) {
+                    t[j] = (t[j].toInt() xor u[j].toInt()).toByte()
+                }
+            }
+            System.arraycopy(t, 0, out, (b - 1) * hLen, hLen)
+        }
+        return out.copyOf(keyLengthBytes)
+    }
+
+    // Legacy MEGA v1 password key derivation
+    private fun prepareKeyV1(pwBytes: ByteArray): ByteArray {
+        val pkey = byteArrayOf(
+            0x93.toByte(), 0xC4.toByte(), 0x67, 0xE3.toByte(),
+            0x7D, 0xB0.toByte(), 0xC7.toByte(), 0xA4.toByte(),
+            0xD1.toByte(), 0xBE.toByte(), 0x3F, 0x81.toByte(),
+            0x01, 0x52, 0xCB.toByte(), 0x56
+        )
+        val blocks = ((pwBytes.size + 15) / 16).coerceAtLeast(1)
+        val keys = Array(blocks) { b ->
+            ByteArray(16) { j ->
+                val idx = b * 16 + j
+                if (idx < pwBytes.size) pwBytes[idx] else 0
+            }
+        }
+        val ciphers = keys.map { k ->
+            Cipher.getInstance("AES/ECB/NoPadding").apply {
+                init(Cipher.ENCRYPT_MODE, SecretKeySpec(k, "AES"))
+            }
+        }
+        var cur = pkey
+        repeat(65_536) {
+            for (c in ciphers) {
+                cur = c.doFinal(cur)
+            }
+        }
+        return cur
+    }
+
+    private fun stringHashV1(emailBytes: ByteArray, aesKey: ByteArray): String {
+        val s = ByteArray(16)
+        for (i in emailBytes.indices) {
+            s[i and 15] = (s[i and 15].toInt() xor emailBytes[i].toInt()).toByte()
+        }
+        val c = Cipher.getInstance("AES/ECB/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec(aesKey, "AES"))
+        }
+        var cur = s
+        repeat(16_384) {
+            cur = c.doFinal(cur)
+        }
+        val hash = ByteArray(8)
+        System.arraycopy(cur, 0, hash, 0, 4)
+        System.arraycopy(cur, 8, hash, 4, 4)
+        return b64UrlEncode(hash)
+    }
+
+    private fun b64UrlEncode(bytes: ByteArray): String =
+        Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+
+    private fun b64UrlDecode(str: String): ByteArray =
+        Base64.decode(str.trim(), Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+
+    private fun readStream(stream: InputStream?): String {
+        if (stream == null) return ""
+        return BufferedReader(InputStreamReader(stream)).use { it.readText() }
+    }
+}

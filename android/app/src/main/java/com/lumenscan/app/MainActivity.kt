@@ -57,9 +57,9 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -87,6 +87,8 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.lumenscan.app.drive.DriveAccountInfo
 import com.lumenscan.app.drive.GoogleDriveService
+import com.lumenscan.app.drive.MegaCloudService
+import com.lumenscan.app.drive.MegaSession
 import com.lumenscan.app.model.AppSettings
 import com.lumenscan.app.model.BackupCompressionMode
 import com.lumenscan.app.model.BackupOptions
@@ -118,6 +120,7 @@ import com.lumenscan.app.ui.components.LibraryScreen
 import com.lumenscan.app.ui.components.LocalAnimatedVisibilityScope
 import com.lumenscan.app.ui.components.LocalSharedTransitionScope
 import com.lumenscan.app.ui.components.LumenFloatingSnackbarOverlay
+import com.lumenscan.app.ui.components.MegaConnectPanel
 import com.lumenscan.app.ui.components.OcrTextResultDialog
 import com.lumenscan.app.ui.components.ScannerHubScreen
 import com.lumenscan.app.ui.components.SettingsScreen
@@ -287,7 +290,7 @@ class MainActivity : ComponentActivity() {
             // Auto-draft recovery prompt state
             var recoverableDraft by remember { mutableStateOf<SavedDocument?>(null) }
 
-            // Drive authentication & upload state
+            // Drive & MEGA Cloud authentication + upload state
             var driveToken by remember { mutableStateOf<String?>(null) }
             var driveAccountInfo by remember { mutableStateOf<DriveAccountInfo?>(null) }
             var driveAuthBusy by remember { mutableStateOf(false) }
@@ -295,10 +298,29 @@ class MainActivity : ComponentActivity() {
             var showDriveConnectDialog by remember { mutableStateOf(false) }
             var pendingManualEmail by remember { mutableStateOf<String?>(null) }
             var driveUploading by remember { mutableStateOf(false) }
+            var megaSession by remember { mutableStateOf(MegaCloudService.loadSavedSession(this)) }
+            var megaAuthBusy by remember { mutableStateOf(false) }
+            var megaAuthError by remember { mutableStateOf<String?>(null) }
+            var megaMfaRequired by remember { mutableStateOf(false) }
+            var showMegaConnectDialog by remember { mutableStateOf(false) }
+            var pendingMegaAction by remember { mutableStateOf<((MegaSession) -> Unit)?>(null) }
             var processing by remember { mutableStateOf(false) }
             var scanningCropEdges by remember { mutableStateOf(false) }
             var pendingAiScanPageId by remember { mutableStateOf<String?>(null) }
             var pendingDriveAction by remember { mutableStateOf<((String) -> Unit)?>(null) }
+
+            // Silent background Google Drive token auto-refresh for remembered account
+            LaunchedEffect(Unit) {
+                val savedEmail = appSettings.savedGoogleDriveEmail.trim()
+                if (driveToken == null && savedEmail.contains("@")) {
+                    val refreshed = GoogleDriveService.silentRefreshToken(this@MainActivity, savedEmail)
+                    if (!refreshed.isNullOrBlank()) {
+                        driveToken = refreshed
+                        driveAccountInfo = runCatching { GoogleDriveService.fetchAccountInfo(refreshed) }
+                            .getOrDefault(DriveAccountInfo(email = savedEmail))
+                    }
+                }
+            }
 
             // Temporary compiled PDF waiting for System Drive/Files CreateDocument picker URI
             var pendingSystemSavePdf by remember { mutableStateOf<File?>(null) }
@@ -498,16 +520,36 @@ class MainActivity : ComponentActivity() {
                 showDriveConnectDialog = false
                 if (knownInfo != null) {
                     driveAccountInfo = knownInfo
+                    if (knownInfo.email.contains("@") && appSettings.savedGoogleDriveEmail != knownInfo.email) {
+                        updateSettings(appSettings.copy(savedGoogleDriveEmail = knownInfo.email))
+                    }
                 } else {
                     scope.launch {
                         runCatching { GoogleDriveService.fetchAccountInfo(token) }
-                            .onSuccess { driveAccountInfo = it }
+                            .onSuccess { info ->
+                                driveAccountInfo = info
+                                if (info.email.contains("@") && appSettings.savedGoogleDriveEmail != info.email) {
+                                    updateSettings(appSettings.copy(savedGoogleDriveEmail = info.email))
+                                }
+                            }
                     }
                 }
                 val action = pendingDriveAction
                 pendingDriveAction = null
                 action?.invoke(token)
-                showToast("Connected to Cloud Drive")
+                showToast("Connected to Google Drive")
+            }
+
+            suspend fun trySilentGoogleDriveRefresh(staleToken: String? = driveToken): String? {
+                val email = driveAccountInfo?.email?.takeIf { it.contains("@") }
+                    ?: appSettings.savedGoogleDriveEmail.takeIf { it.contains("@") }
+                    ?: return null
+                val fresh = GoogleDriveService.silentRefreshToken(this@MainActivity, email, staleToken)
+                if (!fresh.isNullOrBlank()) {
+                    driveToken = fresh
+                    return fresh
+                }
+                return null
             }
 
             // Maps Play Services ApiException codes (including Error 8 UNREGISTERED_ON_API_CONSOLE) into actionable guidance
@@ -741,6 +783,39 @@ class MainActivity : ComponentActivity() {
                 pendingDriveAction = afterAuth
                 driveAuthError = null
                 showDriveConnectDialog = true
+            }
+
+            fun promptMegaAuth(afterAuth: ((MegaSession) -> Unit)? = null) {
+                pendingMegaAction = afterAuth
+                megaAuthError = null
+                showMegaConnectDialog = true
+            }
+
+            fun requestMegaLogin(email: String, password: String, mfaCode: String?) {
+                megaAuthBusy = true
+                megaAuthError = null
+                scope.launch {
+                    try {
+                        val session = MegaCloudService.login(email, password, mfaCode)
+                        MegaCloudService.saveSession(this@MainActivity, session)
+                        megaSession = session
+                        megaMfaRequired = false
+                        megaAuthBusy = false
+                        megaAuthError = null
+                        showMegaConnectDialog = false
+                        val pending = pendingMegaAction
+                        pendingMegaAction = null
+                        pending?.invoke(session)
+                        showToast("Connected to MEGA Cloud (${session.email})")
+                    } catch (_: MegaCloudService.MegaMfaRequiredException) {
+                        megaAuthBusy = false
+                        megaMfaRequired = true
+                        megaAuthError = "Enter your 6-digit MEGA 2FA authenticator code to finish signing in."
+                    } catch (t: Throwable) {
+                        megaAuthBusy = false
+                        megaAuthError = t.localizedMessage ?: "MEGA sign-in failed."
+                    }
+                }
             }
 
             // Ingests newly captured or imported bitmaps, running native C++ edge detection & Printer Pro v2 processing
@@ -1295,7 +1370,7 @@ class MainActivity : ComponentActivity() {
                 title: String,
                 options: ExportOptions
             ) {
-                val action: (String) -> Unit = { token ->
+                val action: (String) -> Unit = { initialToken ->
                     scope.launch {
                         driveUploading = true
                         try {
@@ -1308,28 +1383,35 @@ class MainActivity : ComponentActivity() {
                                     pageSetup = appSettings.pageSetup
                                 )
                             }
-                            val folderId = GoogleDriveService.ensureLumenScanFolder(token)
-                            val uploaded = GoogleDriveService.uploadPdf(
-                                token = token,
-                                file = pdfFile,
-                                displayName = "${title.trim().ifEmpty { "LumenScan" }}.pdf",
-                                folderId = folderId
-                            )
+                            val displayName = "${title.trim().ifEmpty { "LumenScan" }}.pdf"
+                            val uploaded = try {
+                                val folderId = GoogleDriveService.ensureLumenScanFolder(initialToken)
+                                GoogleDriveService.uploadPdf(initialToken, pdfFile, displayName, folderId)
+                            } catch (_: GoogleDriveService.AuthExpiredException) {
+                                val refreshed = trySilentGoogleDriveRefresh(initialToken)
+                                    ?: throw GoogleDriveService.AuthExpiredException()
+                                val folderId = GoogleDriveService.ensureLumenScanFolder(refreshed)
+                                GoogleDriveService.uploadPdf(refreshed, pdfFile, displayName, folderId)
+                            }
+                            val existing = libraryDocs.firstOrNull { it.id == activeDocId }
                             val saved = SavedDocument(
                                 id = activeDocId,
                                 title = title.trim().ifEmpty { "Scanned Document" },
                                 pages = docPages,
                                 driveFileId = uploaded.id,
-                                folder = documentFolder
+                                folder = documentFolder,
+                                isImportant = existing?.isImportant ?: documentImportant,
+                                expiresAt = existing?.expiresAt ?: documentExpiresAt,
+                                ocrSearchText = existing?.ocrSearchText.orEmpty()
                             )
                             libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
                             ScanStorage.saveDraft(this@MainActivity, null)
-                            showToast("Uploaded ${uploaded.name} (${PdfUtils.formatBytes(pdfFile.length())}) to Cloud Drive")
+                            showToast("Uploaded ${uploaded.name} (${PdfUtils.formatBytes(pdfFile.length())}) to Google Drive")
                         } catch (_: GoogleDriveService.AuthExpiredException) {
                             driveToken = null
-                            showToast("Cloud Drive session expired. Please sign in again.")
+                            showToast("Google Drive session expired. Please sign in again.")
                         } catch (e: Exception) {
-                            showToast(e.message ?: "Cloud Drive upload failed")
+                            showToast(e.message ?: "Google Drive upload failed")
                         } finally {
                             driveUploading = false
                         }
@@ -1337,6 +1419,59 @@ class MainActivity : ComponentActivity() {
                 }
                 val currentToken = driveToken
                 if (currentToken != null) action(currentToken) else promptDriveAuth(action)
+            }
+
+            fun exportDocToMegaWithOptions(
+                docPages: List<ScanPage>,
+                title: String,
+                options: ExportOptions
+            ) {
+                val action: (MegaSession) -> Unit = { session ->
+                    scope.launch {
+                        driveUploading = true
+                        try {
+                            val pdfFile = withContext(Dispatchers.IO) {
+                                PdfUtils.exportPagesToPdfWithOptions(
+                                    context = this@MainActivity,
+                                    pages = docPages,
+                                    title = title,
+                                    options = options,
+                                    pageSetup = appSettings.pageSetup
+                                )
+                            }
+                            val displayName = "${title.trim().ifEmpty { "LumenScan" }}.pdf"
+                            val uploaded = MegaCloudService.uploadPdf(
+                                session = session,
+                                file = pdfFile,
+                                displayName = displayName
+                            )
+                            val existing = libraryDocs.firstOrNull { it.id == activeDocId }
+                            val saved = SavedDocument(
+                                id = activeDocId,
+                                title = title.trim().ifEmpty { "Scanned Document" },
+                                pages = docPages,
+                                driveFileId = existing?.driveFileId ?: "mega:${uploaded.id}",
+                                folder = documentFolder,
+                                isImportant = existing?.isImportant ?: documentImportant,
+                                expiresAt = existing?.expiresAt ?: documentExpiresAt,
+                                ocrSearchText = existing?.ocrSearchText.orEmpty()
+                            )
+                            libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
+                            ScanStorage.saveDraft(this@MainActivity, null)
+                            showToast("Uploaded ${uploaded.name} (${PdfUtils.formatBytes(pdfFile.length())}) to MEGA Cloud")
+                        } catch (_: MegaCloudService.MegaSessionExpiredException) {
+                            MegaCloudService.clearSavedSession(this@MainActivity)
+                            megaSession = null
+                            showToast("MEGA session expired. Please sign in again.")
+                        } catch (e: Exception) {
+                            showToast(e.message ?: "MEGA Cloud upload failed")
+                        } finally {
+                            driveUploading = false
+                        }
+                    }
+                }
+                val activeMega = megaSession
+                if (activeMega != null) action(activeMega) else promptMegaAuth(action)
             }
 
             fun exportDocToDrive(
@@ -1435,8 +1570,8 @@ class MainActivity : ComponentActivity() {
                                         )
                                     )
                             ) {
-                                TopAppBar(
-                                    colors = TopAppBarDefaults.topAppBarColors(
+                                CenterAlignedTopAppBar(
+                                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
                                         containerColor = Color.Transparent,
                                         scrolledContainerColor = Color.Transparent
                                     ),
@@ -1458,7 +1593,7 @@ class MainActivity : ComponentActivity() {
                                             activeTab == AppTab.SCANNER && scannerStage == ScannerStage.EXPORT_HUB -> Text("Export Document")
                                             else -> SrinivasAnimatedBrandLogo(
                                                 darkTheme = appSettings.darkTheme,
-                                                logoHeight = 40.dp
+                                                logoHeight = 52.dp
                                             )
                                         }
                                     },
@@ -2379,6 +2514,7 @@ class MainActivity : ComponentActivity() {
                                             pageSetup = appSettings.pageSetup,
                                             driveUploading = driveUploading,
                                             isDriveConnected = driveToken != null,
+                                            isMegaConnected = megaSession != null,
                                             onTitleChange = { newTitle ->
                                                 documentTitle = newTitle
                                                 val existing = libraryDocs.firstOrNull { it.id == activeDocId }
@@ -2566,6 +2702,9 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onUploadDirectDrive = { options ->
                                                 exportDocToDriveWithOptions(pages, documentTitle, options)
+                                            },
+                                            onUploadDirectMega = { options ->
+                                                exportDocToMegaWithOptions(pages, documentTitle, options)
                                             },
                                             onPrintPdf = { options ->
                                                 scope.launch {
@@ -2934,13 +3073,32 @@ class MainActivity : ComponentActivity() {
                             AppTab.DRIVE -> DriveBrowserScreen(
                                 accessToken = driveToken,
                                 accountInfo = driveAccountInfo,
+                                megaSession = megaSession,
                                 darkTheme = appSettings.darkTheme,
                                 authBusy = driveAuthBusy,
                                 authError = driveAuthError,
+                                megaAuthBusy = megaAuthBusy,
+                                megaAuthError = megaAuthError,
+                                megaMfaRequired = megaMfaRequired,
                                 onConnectAutomatic = { requestAutomaticDriveAuth() },
                                 onConnectManualEmail = { email -> requestManualEmailDriveAuth(email) },
                                 onConnectManualToken = { token -> requestManualTokenDriveAuth(token) },
                                 onAddDeviceAccount = { openAddDeviceAccountSettings() },
+                                onConnectMega = { email, password, mfa ->
+                                    requestMegaLogin(email, password, mfa)
+                                },
+                                onSignOutMega = {
+                                    MegaCloudService.clearSavedSession(this@MainActivity)
+                                    megaSession = null
+                                    megaAuthError = null
+                                    megaMfaRequired = false
+                                    showToast("Signed out of MEGA Cloud")
+                                },
+                                onMegaSessionExpired = {
+                                    MegaCloudService.clearSavedSession(this@MainActivity)
+                                    megaSession = null
+                                    showToast("MEGA session expired. Please sign in again.")
+                                },
                                 onOpenSystemDrivePicker = {
                                     editState.resetSession(emptyList())
                                     activeDocId = UUID.randomUUID().toString()
@@ -2954,12 +3112,20 @@ class MainActivity : ComponentActivity() {
                                     driveToken = null
                                     driveAccountInfo = null
                                     driveAuthError = null
-                                    showToast("Signed out of Cloud Drive")
+                                    if (appSettings.savedGoogleDriveEmail.isNotEmpty()) {
+                                        updateSettings(appSettings.copy(savedGoogleDriveEmail = ""))
+                                    }
+                                    showToast("Signed out of Google Drive")
                                 },
                                 onTokenExpired = {
-                                    driveToken = null
-                                    driveAccountInfo = null
-                                    showToast("Cloud Drive session expired. Please sign in again.")
+                                    scope.launch {
+                                        val refreshed = trySilentGoogleDriveRefresh(driveToken)
+                                        if (refreshed == null) {
+                                            driveToken = null
+                                            driveAccountInfo = null
+                                            showToast("Google Drive session expired. Please sign in again.")
+                                        }
+                                    }
                                 },
                                 onImportBitmaps = { title, bmps ->
                                     scope.launch {
@@ -3269,6 +3435,41 @@ class MainActivity : ComponentActivity() {
                                 onClick = {
                                     showDriveConnectDialog = false
                                     pendingDriveAction = null
+                                }
+                            ) {
+                                Text("Close")
+                            }
+                        }
+                    )
+                }
+
+                // Direct MEGA Cloud Connect Modal (triggered when uploading to MEGA from Export Hub without an active session)
+                if (showMegaConnectDialog) {
+                    AlertDialog(
+                        onDismissRequest = {
+                            if (!megaAuthBusy) {
+                                showMegaConnectDialog = false
+                                pendingMegaAction = null
+                            }
+                        },
+                        text = {
+                            MegaConnectPanel(
+                                darkTheme = appSettings.darkTheme,
+                                authBusy = megaAuthBusy,
+                                authError = megaAuthError,
+                                mfaRequired = megaMfaRequired,
+                                onConnectMega = { email, password, mfa ->
+                                    requestMegaLogin(email, password, mfa)
+                                }
+                            )
+                        },
+                        confirmButton = {},
+                        dismissButton = {
+                            TextButton(
+                                enabled = !megaAuthBusy,
+                                onClick = {
+                                    showMegaConnectDialog = false
+                                    pendingMegaAction = null
                                 }
                             ) {
                                 Text("Close")

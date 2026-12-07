@@ -132,7 +132,7 @@ fun SrinivasAnimatedBrandLogo(
                 scaleY = enterScale
                 alpha = enterAlpha
             },
-        contentAlignment = Alignment.CenterStart
+        contentAlignment = Alignment.Center
     ) {
         if (logoBitmap != null) {
             // Layer 1: Soft contact shadow underneath (excluded from light beam!)

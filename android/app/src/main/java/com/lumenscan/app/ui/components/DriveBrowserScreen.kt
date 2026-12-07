@@ -7,22 +7,30 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Email
@@ -30,11 +38,14 @@ import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,6 +54,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -63,12 +75,22 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.lumenscan.app.drive.DriveAccountInfo
 import com.lumenscan.app.drive.GoogleDriveService
+import com.lumenscan.app.drive.MegaCloudService
+import com.lumenscan.app.drive.MegaFileNode
+import com.lumenscan.app.drive.MegaQuotaInfo
+import com.lumenscan.app.drive.MegaSession
+import com.lumenscan.app.model.CloudProvider
 import com.lumenscan.app.model.DriveFileItem
 import com.lumenscan.app.ui.theme.GlossPanel
+import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
@@ -84,8 +106,12 @@ enum class DriveAuthMode {
     MANUAL
 }
 
-// Cloud Drive connection panel supporting Zero-Setup System Drive Picker, Automatic sign-in,
-// Manual email/token sign-in, and automatic SHA-1 diagnostics for Error 8 / Error 10 / 28444.
+private val MegaCrimson = Color(0xFFD9272E)
+
+/**
+ * Direct Google Drive sign-in panel (Primary 1-tap Play Services sign-in using free public-ready `drive.file` scope,
+ * optional manual email/token sign-in, and automatic SHA-1 diagnostics when Error 8 / 10 / 28444 occurs).
+ */
 @Composable
 fun DriveConnectPanel(
     darkTheme: Boolean,
@@ -105,7 +131,6 @@ fun DriveConnectPanel(
     var manualToken by remember { mutableStateOf("") }
     val appSha1 = remember { GoogleDriveService.getAppSigningSha1(context) }
 
-    // Detect OAuth console registration errors (Error 8, Error 10, 28444, DEVELOPER_ERROR)
     val needsOAuthRegistrationHelp = remember(authError) {
         val msg = authError.orEmpty()
         msg.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ||
@@ -125,40 +150,30 @@ fun DriveConnectPanel(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Icon(
-                Icons.Default.Cloud,
-                contentDescription = null,
-                tint = LumenSky,
-                modifier = Modifier.size(38.dp)
+            Box(
+                modifier = Modifier
+                    .size(50.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(LumenSky.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.Cloud,
+                    contentDescription = null,
+                    tint = LumenSky,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+            Text(
+                text = "Direct Google Drive",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
             Text(
-                text = "Cloud Drive Sync",
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
-            )
-            Text(
-                text = "Import PDFs/photos directly via Android's built-in Drive picker (zero setup), or connect your Drive account for in-app folder browsing.",
+                text = "Connect your Google account directly to sync your private LumenScan folder with silent auto-refresh.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            // Zero-Setup System Drive / Files Picker button (works without API Console SHA-1)
-            Button(
-                onClick = onOpenSystemDrivePicker,
-                colors = ButtonDefaults.buttonColors(containerColor = LumenEmerald),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(
-                    Icons.Default.FolderOpen,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(" Open from Drive / Phone Files (Instant)", color = Color.White, maxLines = 1)
-            }
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-
-            // Mode selector for direct Cloud API sync: Automatic vs Manual
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
@@ -166,35 +181,30 @@ fun DriveConnectPanel(
                 FilterChip(
                     selected = mode == DriveAuthMode.AUTOMATIC,
                     onClick = { mode = DriveAuthMode.AUTOMATIC },
-                    label = { Text("Automatic") },
+                    label = { Text("1-Tap Sign In") },
                     leadingIcon = {
                         Icon(
                             Icons.Default.AccountCircle,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 )
                 FilterChip(
                     selected = mode == DriveAuthMode.MANUAL,
                     onClick = { mode = DriveAuthMode.MANUAL },
-                    label = { Text("Manual") },
+                    label = { Text("Email / Token") },
                     leadingIcon = {
                         Icon(
                             Icons.Default.Email,
                             contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 )
             }
 
             if (mode == DriveAuthMode.AUTOMATIC) {
-                Text(
-                    text = "Uses your phone's signed-in accounts via Android Play Services.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
                 Button(
                     enabled = !authBusy,
                     onClick = onConnectAutomatic,
@@ -208,15 +218,20 @@ fun DriveConnectPanel(
                             modifier = Modifier.size(18.dp)
                         )
                     } else {
-                        Text("Pick System Account", color = Color.White)
+                        Icon(
+                            Icons.Default.AccountCircle,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(" Connect Google Drive", color = Color.White)
                     }
                 }
             } else {
-                // Manual Option 1: Enter Email directly
                 OutlinedTextField(
                     value = manualEmail,
                     onValueChange = { manualEmail = it },
-                    label = { Text("Account Email") },
+                    label = { Text("Google Account Email") },
                     placeholder = { Text("name@gmail.com") },
                     leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
                     singleLine = true,
@@ -240,25 +255,18 @@ fun DriveConnectPanel(
                     ) {
                         Icon(
                             Icons.Default.PersonAdd,
-                            contentDescription = "Add account to phone",
+                            contentDescription = "Add Google account to phone",
                             modifier = Modifier.size(18.dp)
                         )
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
 
-                // Manual Option 2: Direct OAuth Access Token (bypasses Android SHA-1 check)
-                Text(
-                    text = "Or paste an OAuth 2.0 Access Token directly (works without Android SHA-1 setup):",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
-                )
                 OutlinedTextField(
                     value = manualToken,
                     onValueChange = { manualToken = it },
-                    label = { Text("OAuth 2.0 Access Token") },
+                    label = { Text("OAuth 2.0 Access Token (Optional)") },
                     placeholder = { Text("ya29.a0...") },
                     leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
                     singleLine = true,
@@ -282,7 +290,6 @@ fun DriveConnectPanel(
                 )
             }
 
-            // Show APK Package + live SHA-1 card with 1-tap copy whenever OAuth registration error occurs
             if (appSha1 != null && needsOAuthRegistrationHelp) {
                 Column(
                     modifier = Modifier
@@ -295,12 +302,12 @@ fun DriveConnectPanel(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "How to enable Direct Automatic Sign-In:",
+                        text = "1-Time Android OAuth Setup (Free for All Users):",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = LumenSky
                     )
                     Text(
-                        text = "1. Open Cloud Console → APIs & Services → Enable Drive API.\n2. Credentials → Create Android OAuth Client ID.\n3. Package: ${context.packageName} + SHA-1 below.",
+                        text = "1. Google Cloud Console → Enable Google Drive API.\n2. OAuth Consent → Add scope drive.file (free, no audit).\n3. Create Android Client ID with package ${context.packageName} + SHA-1 below.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -333,21 +340,174 @@ fun DriveConnectPanel(
                     }
                 }
             }
+
+            HorizontalDivider(modifier = Modifier.padding(top = 2.dp))
+
+            TextButton(onClick = onOpenSystemDrivePicker) {
+                Icon(
+                    Icons.Default.FolderOpen,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text("  Or import once via Phone File Picker")
+            }
         }
     }
 }
 
+/**
+ * Direct End-to-End Encrypted MEGA Cloud sign-in panel (Zero Console / Zero SHA-1 setup — works immediately for every user).
+ */
+@Composable
+fun MegaConnectPanel(
+    darkTheme: Boolean,
+    authBusy: Boolean,
+    authError: String?,
+    mfaRequired: Boolean,
+    onConnectMega: (email: String, password: String, mfaCode: String?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var mfaCode by remember { mutableStateOf("") }
+
+    GlossPanel(darkTheme = darkTheme, modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp)
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(11.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(50.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MegaCrimson.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "M",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                    color = MegaCrimson
+                )
+            }
+            Text(
+                text = "Direct MEGA Cloud",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+            )
+            Text(
+                text = "20 GB free end-to-end encrypted storage. Works directly for every user with zero external setup.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            OutlinedTextField(
+                value = email,
+                onValueChange = { email = it },
+                label = { Text("MEGA Account Email") },
+                placeholder = { Text("you@example.com") },
+                leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text("MEGA Password") },
+                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                trailingIcon = {
+                    IconButton(onClick = { showPassword = !showPassword }) {
+                        Icon(
+                            imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = if (showPassword) "Hide password" else "Show password"
+                        )
+                    }
+                },
+                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (mfaRequired) {
+                OutlinedTextField(
+                    value = mfaCode,
+                    onValueChange = { raw -> mfaCode = raw.filter { it.isDigit() }.take(8) },
+                    label = { Text("2FA Authenticator Code") },
+                    placeholder = { Text("6-digit code") },
+                    leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Button(
+                enabled = !authBusy && email.trim().contains("@") && password.isNotEmpty() &&
+                    (!mfaRequired || mfaCode.length >= 6),
+                onClick = {
+                    onConnectMega(email.trim(), password, mfaCode.takeIf { it.isNotBlank() })
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = MegaCrimson),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (authBusy) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text("  Decrypting Vault…", color = Color.White)
+                } else {
+                    Text(if (mfaRequired) "Verify 2FA & Connect MEGA" else "Connect MEGA Drive", color = Color.White)
+                }
+            }
+
+            if (!authError.isNullOrBlank()) {
+                Text(
+                    text = authError,
+                    color = LumenRose,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Text(
+                text = "Your password is never stored — only an Android Keystore AES-256 encrypted session key is saved on device.",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/**
+ * Unified Multi-Cloud Hub screen supporting Direct Google Drive and Direct MEGA Cloud side by side.
+ */
 @Composable
 fun DriveBrowserScreen(
     accessToken: String?,
     accountInfo: DriveAccountInfo?,
+    megaSession: MegaSession?,
     darkTheme: Boolean,
     authBusy: Boolean,
     authError: String?,
+    megaAuthBusy: Boolean,
+    megaAuthError: String?,
+    megaMfaRequired: Boolean,
+    initialProvider: CloudProvider = CloudProvider.GOOGLE_DRIVE,
     onConnectAutomatic: () -> Unit,
     onConnectManualEmail: (String) -> Unit,
     onConnectManualToken: (String) -> Unit,
     onAddDeviceAccount: () -> Unit,
+    onConnectMega: (String, String, String?) -> Unit,
+    onSignOutMega: () -> Unit,
+    onMegaSessionExpired: () -> Unit,
     onOpenSystemDrivePicker: () -> Unit,
     onCopyFeedback: (String) -> Unit,
     onSignOut: () -> Unit,
@@ -356,248 +516,510 @@ fun DriveBrowserScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val gloss = LocalGlossPalette.current
 
-    var folderOnly by remember { mutableStateOf(true) }
-    var folderId by remember { mutableStateOf<String?>(null) }
-    var searchQuery by remember { mutableStateOf("") }
-    var files by remember { mutableStateOf<List<DriveFileItem>>(emptyList()) }
-    var loading by remember { mutableStateOf(false) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var selectedProvider by remember(initialProvider) { mutableStateOf(initialProvider) }
+
+    // Google Drive browser state
+    var gFolderOnly by remember { mutableStateOf(true) }
+    var gFolderId by remember { mutableStateOf<String?>(null) }
+    var gSearchQuery by remember { mutableStateOf("") }
+    var gFiles by remember { mutableStateOf<List<DriveFileItem>>(emptyList()) }
+    var gLoading by remember { mutableStateOf(false) }
+    var gErrorMsg by remember { mutableStateOf<String?>(null) }
+
+    // MEGA Cloud browser state
+    var mFolderOnly by remember { mutableStateOf(true) }
+    var mSearchQuery by remember { mutableStateOf("") }
+    var mNodes by remember { mutableStateOf<List<MegaFileNode>>(emptyList()) }
+    var mQuota by remember { mutableStateOf<MegaQuotaInfo?>(null) }
+    var mLoading by remember { mutableStateOf(false) }
+    var mErrorMsg by remember { mutableStateOf<String?>(null) }
+
+    // Shared in-app preview & delete dialogs
     var previewFile by remember { mutableStateOf<DriveFileItem?>(null) }
     var previewBitmaps by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var previewLoading by remember { mutableStateOf(false) }
     var deletingFile by remember { mutableStateOf<DriveFileItem?>(null) }
 
-    fun refresh() {
+    fun refreshGoogleDrive() {
         val token = accessToken ?: return
         scope.launch {
-            loading = true
-            errorMsg = null
+            gLoading = true
+            gErrorMsg = null
             try {
-                if (folderOnly && folderId == null) {
-                    folderId = GoogleDriveService.ensureLumenScanFolder(token)
+                if (gFolderOnly && gFolderId == null) {
+                    gFolderId = GoogleDriveService.ensureLumenScanFolder(token)
                 }
-                files = GoogleDriveService.listFiles(token, folderOnly, folderId, searchQuery)
+                gFiles = GoogleDriveService.listFiles(token, gFolderOnly, gFolderId, gSearchQuery)
             } catch (_: GoogleDriveService.AuthExpiredException) {
                 onTokenExpired()
             } catch (e: Exception) {
-                errorMsg = e.message ?: "Failed to load cloud files."
+                gErrorMsg = e.message ?: "Failed to load Google Drive files."
             } finally {
-                loading = false
+                gLoading = false
             }
         }
     }
 
-    LaunchedEffect(accessToken, folderOnly) {
-        if (accessToken != null) {
-            refresh()
-        } else {
-            files = emptyList()
-            folderId = null
+    fun refreshMegaCloud() {
+        val session = megaSession ?: return
+        scope.launch {
+            mLoading = true
+            mErrorMsg = null
+            try {
+                val snap = MegaCloudService.fetchCloudSnapshot(session, mFolderOnly, mSearchQuery)
+                mNodes = snap.files
+                if (mQuota == null) {
+                    mQuota = MegaCloudService.fetchQuota(session)
+                }
+            } catch (_: MegaCloudService.MegaSessionExpiredException) {
+                onMegaSessionExpired()
+            } catch (e: Exception) {
+                mErrorMsg = e.message ?: "Failed to load MEGA Cloud files."
+            } finally {
+                mLoading = false
+            }
         }
     }
 
-    if (accessToken == null) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            DriveConnectPanel(
-                darkTheme = darkTheme,
-                authBusy = authBusy,
-                authError = authError,
-                onConnectAutomatic = onConnectAutomatic,
-                onConnectManualEmail = onConnectManualEmail,
-                onConnectManualToken = onConnectManualToken,
-                onAddDeviceAccount = onAddDeviceAccount,
-                onOpenSystemDrivePicker = onOpenSystemDrivePicker,
-                onCopyFeedback = onCopyFeedback
-            )
+    LaunchedEffect(accessToken, gFolderOnly) {
+        if (accessToken != null) {
+            refreshGoogleDrive()
+        } else {
+            gFiles = emptyList()
+            gFolderId = null
         }
-        return
+    }
+
+    LaunchedEffect(megaSession, mFolderOnly) {
+        if (megaSession != null) {
+            refreshMegaCloud()
+        } else {
+            mNodes = emptyList()
+            mQuota = null
+        }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(12.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (accountInfo != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = accountInfo.email,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = LumenSky,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = onSignOut) {
-                            Text("Sign out")
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+        // Unified Multi-Cloud Provider Switcher (Direct Google Drive <-> Direct MEGA Cloud)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CloudProviderTabCard(
+                title = "Google Drive",
+                subtitle = if (accessToken != null) "Connected" else "Direct Sync",
+                connected = accessToken != null,
+                selected = selectedProvider == CloudProvider.GOOGLE_DRIVE,
+                accent = LumenSky,
+                darkTheme = darkTheme,
+                onClick = { selectedProvider = CloudProvider.GOOGLE_DRIVE },
+                modifier = Modifier.weight(1f)
+            )
+            CloudProviderTabCard(
+                title = "MEGA Cloud",
+                subtitle = if (megaSession != null) "Connected" else "20 GB Free",
+                connected = megaSession != null,
+                selected = selectedProvider == CloudProvider.MEGA,
+                accent = MegaCrimson,
+                darkTheme = darkTheme,
+                onClick = { selectedProvider = CloudProvider.MEGA },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        if (selectedProvider == CloudProvider.GOOGLE_DRIVE) {
+            if (accessToken == null) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = folderOnly,
-                            onClick = { folderOnly = true },
-                            label = { Text("LumenScan Folder") }
-                        )
-                        FilterChip(
-                            selected = !folderOnly,
-                            onClick = { folderOnly = false },
-                            label = { Text("All Drive") }
-                        )
-                    }
-                    Row {
-                        IconButton(onClick = { refresh() }) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Refresh")
-                        }
-                        if (accountInfo == null) {
+                    DriveConnectPanel(
+                        darkTheme = darkTheme,
+                        authBusy = authBusy,
+                        authError = authError,
+                        onConnectAutomatic = onConnectAutomatic,
+                        onConnectManualEmail = onConnectManualEmail,
+                        onConnectManualToken = onConnectManualToken,
+                        onAddDeviceAccount = onAddDeviceAccount,
+                        onOpenSystemDrivePicker = onOpenSystemDrivePicker,
+                        onCopyFeedback = onCopyFeedback
+                    )
+                }
+            } else {
+                // Connected Google Drive Browser
+                GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.CloudDone,
+                                    contentDescription = null,
+                                    tint = LumenEmerald,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = accountInfo?.email ?: "Google Drive Connected",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = LumenSky,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             TextButton(onClick = onSignOut) {
                                 Text("Sign out")
                             }
                         }
-                    }
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search Drive PDFs & images…") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = { refresh() }) {
-                        Icon(Icons.Default.Search, contentDescription = "Search")
-                    }
-                }
-            }
-        }
-
-        if (errorMsg != null) {
-            Text(errorMsg!!, color = LumenRose, style = MaterialTheme.typography.bodySmall)
-        }
-
-        if (loading && files.isEmpty()) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                CircularProgressIndicator(color = LumenSky)
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(files, key = { it.id }) { file ->
-                    val isPdf = file.mimeType == "application/pdf"
-                    GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = if (isPdf) Icons.Default.PictureAsPdf else Icons.Default.Image,
-                                contentDescription = null,
-                                tint = if (isPdf) LumenRose else LumenSky,
-                                modifier = Modifier.size(28.dp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = gFolderOnly,
+                                    onClick = { gFolderOnly = true },
+                                    label = { Text("LumenScan Folder") }
+                                )
+                                FilterChip(
+                                    selected = !gFolderOnly,
+                                    onClick = { gFolderOnly = false },
+                                    label = { Text("All App Files") }
+                                )
+                            }
+                            IconButton(onClick = { refreshGoogleDrive() }) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Google Drive")
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = gSearchQuery,
+                                onValueChange = { gSearchQuery = it },
+                                placeholder = { Text("Search Google Drive PDFs…") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
                             )
-                            Column(modifier = Modifier.weight(1f)) {
+                            IconButton(onClick = { refreshGoogleDrive() }) {
+                                Icon(Icons.Default.Search, contentDescription = "Search")
+                            }
+                        }
+                    }
+                }
+
+                if (gErrorMsg != null) {
+                    Text(gErrorMsg!!, color = LumenRose, style = MaterialTheme.typography.bodySmall)
+                }
+
+                if (gLoading && gFiles.isEmpty()) {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = LumenSky)
+                    }
+                } else if (gFiles.isEmpty()) {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "No uploaded scans in Google Drive yet.\nUpload any PDF from Export or Library to see it here.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(gFiles, key = { it.id }) { file ->
+                            CloudFileRowCard(
+                                file = file,
+                                darkTheme = darkTheme,
+                                accent = LumenSky,
+                                onView = {
+                                    previewFile = file
+                                    previewBitmaps = emptyList()
+                                    previewLoading = true
+                                    scope.launch {
+                                        try {
+                                            val safeId = file.id.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(40)
+                                            val tmp = File(context.cacheDir, "gdrive_view_$safeId")
+                                            GoogleDriveService.downloadFile(accessToken, file.id, tmp)
+                                            val isPdf = file.mimeType == "application/pdf"
+                                            val bmps = withContext(Dispatchers.IO) {
+                                                if (isPdf) PdfUtils.renderPdfFileToBitmaps(tmp, 8)
+                                                else listOfNotNull(BitmapFactory.decodeFile(tmp.absolutePath))
+                                            }
+                                            tmp.delete()
+                                            previewBitmaps = bmps
+                                        } catch (_: GoogleDriveService.AuthExpiredException) {
+                                            previewFile = null
+                                            onTokenExpired()
+                                        } catch (e: Exception) {
+                                            gErrorMsg = e.message
+                                            previewFile = null
+                                        } finally {
+                                            previewLoading = false
+                                        }
+                                    }
+                                },
+                                onImport = {
+                                    scope.launch {
+                                        gLoading = true
+                                        try {
+                                            val safeId = file.id.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(40)
+                                            val tmp = File(context.cacheDir, "gdrive_imp_$safeId")
+                                            GoogleDriveService.downloadFile(accessToken, file.id, tmp)
+                                            val isPdf = file.mimeType == "application/pdf"
+                                            val bmps = withContext(Dispatchers.IO) {
+                                                if (isPdf) PdfUtils.renderPdfFileToBitmaps(tmp, 10)
+                                                else listOfNotNull(BitmapFactory.decodeFile(tmp.absolutePath))
+                                            }
+                                            tmp.delete()
+                                            if (bmps.isNotEmpty()) {
+                                                onImportBitmaps(file.name.substringBeforeLast('.'), bmps)
+                                            }
+                                        } catch (_: GoogleDriveService.AuthExpiredException) {
+                                            onTokenExpired()
+                                        } catch (e: Exception) {
+                                            gErrorMsg = e.message
+                                        } finally {
+                                            gLoading = false
+                                        }
+                                    }
+                                },
+                                onDelete = { deletingFile = file }
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            // MEGA Cloud Tab
+            if (megaSession == null) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    MegaConnectPanel(
+                        darkTheme = darkTheme,
+                        authBusy = megaAuthBusy,
+                        authError = megaAuthError,
+                        mfaRequired = megaMfaRequired,
+                        onConnectMega = onConnectMega
+                    )
+                }
+            } else {
+                // Connected MEGA Cloud Browser
+                GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.CloudDone,
+                                    contentDescription = null,
+                                    tint = MegaCrimson,
+                                    modifier = Modifier.size(16.dp)
+                                )
                                 Text(
-                                    text = file.name,
-                                    style = MaterialTheme.typography.titleSmall,
+                                    text = megaSession.email,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MegaCrimson,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    text = "${if (isPdf) "PDF" else "Image"} · ${PdfUtils.formatBytes(file.sizeBytes)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            TextButton(onClick = onSignOutMega) {
+                                Text("Sign out")
+                            }
+                        }
+
+                        // Live MEGA Storage Quota Bar
+                        mQuota?.let { quota ->
+                            val frac = (quota.usedBytes.toFloat() / quota.totalBytes.coerceAtLeast(1L).toFloat())
+                                .coerceIn(0f, 1f)
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "MEGA Encrypted Storage",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "${PdfUtils.formatBytes(quota.usedBytes)} / ${PdfUtils.formatBytes(quota.totalBytes)}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = gloss.accent
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { frac },
+                                    color = MegaCrimson,
+                                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(4.dp))
                                 )
                             }
-                            IconButton(onClick = {
-                                previewFile = file
-                                previewBitmaps = emptyList()
-                                previewLoading = true
-                                scope.launch {
-                                    try {
-                                        val tmp = File(context.cacheDir, "drive_view_${file.id}")
-                                        GoogleDriveService.downloadFile(accessToken, file.id, tmp)
-                                        val bmps = withContext(Dispatchers.IO) {
-                                            if (isPdf) PdfUtils.renderPdfFileToBitmaps(tmp, 8)
-                                            else listOfNotNull(BitmapFactory.decodeFile(tmp.absolutePath))
-                                        }
-                                        tmp.delete()
-                                        previewBitmaps = bmps
-                                    } catch (_: GoogleDriveService.AuthExpiredException) {
-                                        previewFile = null
-                                        onTokenExpired()
-                                    } catch (e: Exception) {
-                                        errorMsg = e.message
-                                        previewFile = null
-                                    } finally {
-                                        previewLoading = false
-                                    }
-                                }
-                            }) {
-                                Icon(Icons.Default.Visibility, contentDescription = "View")
-                            }
+                        }
 
-                            IconButton(onClick = {
-                                scope.launch {
-                                    loading = true
-                                    try {
-                                        val tmp = File(context.cacheDir, "drive_imp_${file.id}")
-                                        GoogleDriveService.downloadFile(accessToken, file.id, tmp)
-                                        val bmps = withContext(Dispatchers.IO) {
-                                            if (isPdf) PdfUtils.renderPdfFileToBitmaps(tmp, 10)
-                                            else listOfNotNull(BitmapFactory.decodeFile(tmp.absolutePath))
-                                        }
-                                        tmp.delete()
-                                        if (bmps.isNotEmpty()) {
-                                            onImportBitmaps(file.name.substringBeforeLast('.'), bmps)
-                                        }
-                                    } catch (_: GoogleDriveService.AuthExpiredException) {
-                                        onTokenExpired()
-                                    } catch (e: Exception) {
-                                        errorMsg = e.message
-                                    } finally {
-                                        loading = false
-                                    }
-                                }
-                            }) {
-                                Icon(Icons.Default.FileUpload, contentDescription = "Import", tint = LumenSky)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = mFolderOnly,
+                                    onClick = { mFolderOnly = true },
+                                    label = { Text("LumenScan Folder") }
+                                )
+                                FilterChip(
+                                    selected = !mFolderOnly,
+                                    onClick = { mFolderOnly = false },
+                                    label = { Text("All MEGA") }
+                                )
                             }
+                            IconButton(onClick = { refreshMegaCloud() }) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh MEGA")
+                            }
+                        }
 
-                            IconButton(onClick = { deletingFile = file }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete", tint = LumenRose)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = mSearchQuery,
+                                onValueChange = { mSearchQuery = it },
+                                placeholder = { Text("Search MEGA PDFs & images…") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { refreshMegaCloud() }) {
+                                Icon(Icons.Default.Search, contentDescription = "Search")
                             }
+                        }
+                    }
+                }
+
+                if (mErrorMsg != null) {
+                    Text(mErrorMsg!!, color = LumenRose, style = MaterialTheme.typography.bodySmall)
+                }
+
+                if (mLoading && mNodes.isEmpty()) {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = MegaCrimson)
+                    }
+                } else if (mNodes.isEmpty()) {
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (mFolderOnly) {
+                                "No PDFs in MEGA /LumenScan yet.\nSwitch to \"All MEGA\" or upload a scan from Export."
+                            } else {
+                                "No PDF or image files found in your MEGA Cloud."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(mNodes, key = { it.item.id }) { node ->
+                            val file = node.item
+                            CloudFileRowCard(
+                                file = file,
+                                darkTheme = darkTheme,
+                                accent = MegaCrimson,
+                                onView = {
+                                    previewFile = file
+                                    previewBitmaps = emptyList()
+                                    previewLoading = true
+                                    scope.launch {
+                                        try {
+                                            val safeId = file.id.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(40)
+                                            val tmp = File(context.cacheDir, "mega_view_$safeId")
+                                            MegaCloudService.downloadFile(megaSession, node, tmp)
+                                            val isPdf = file.mimeType == "application/pdf"
+                                            val bmps = withContext(Dispatchers.IO) {
+                                                if (isPdf) PdfUtils.renderPdfFileToBitmaps(tmp, 8)
+                                                else listOfNotNull(BitmapFactory.decodeFile(tmp.absolutePath))
+                                            }
+                                            tmp.delete()
+                                            previewBitmaps = bmps
+                                        } catch (_: MegaCloudService.MegaSessionExpiredException) {
+                                            previewFile = null
+                                            onMegaSessionExpired()
+                                        } catch (e: Exception) {
+                                            mErrorMsg = e.message
+                                            previewFile = null
+                                        } finally {
+                                            previewLoading = false
+                                        }
+                                    }
+                                },
+                                onImport = {
+                                    scope.launch {
+                                        mLoading = true
+                                        try {
+                                            val safeId = file.id.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(40)
+                                            val tmp = File(context.cacheDir, "mega_imp_$safeId")
+                                            MegaCloudService.downloadFile(megaSession, node, tmp)
+                                            val isPdf = file.mimeType == "application/pdf"
+                                            val bmps = withContext(Dispatchers.IO) {
+                                                if (isPdf) PdfUtils.renderPdfFileToBitmaps(tmp, 10)
+                                                else listOfNotNull(BitmapFactory.decodeFile(tmp.absolutePath))
+                                            }
+                                            tmp.delete()
+                                            if (bmps.isNotEmpty()) {
+                                                onImportBitmaps(file.name.substringBeforeLast('.'), bmps)
+                                            }
+                                        } catch (_: MegaCloudService.MegaSessionExpiredException) {
+                                            onMegaSessionExpired()
+                                        } catch (e: Exception) {
+                                            mErrorMsg = e.message
+                                        } finally {
+                                            mLoading = false
+                                        }
+                                    }
+                                },
+                                onDelete = { deletingFile = file }
+                            )
                         }
                     }
                 }
@@ -605,7 +1027,7 @@ fun DriveBrowserScreen(
         }
     }
 
-    // Preview Modal
+    // Shared In-App Preview Modal
     val viewing = previewFile
     if (viewing != null) {
         AlertDialog(
@@ -617,7 +1039,9 @@ fun DriveBrowserScreen(
                         modifier = Modifier.fillMaxWidth().padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        CircularProgressIndicator(color = LumenSky)
+                        CircularProgressIndicator(
+                            color = if (viewing.provider == CloudProvider.MEGA) MegaCrimson else LumenSky
+                        )
                     }
                 } else {
                     Column(
@@ -658,13 +1082,13 @@ fun DriveBrowserScreen(
         )
     }
 
-    // Explicit Delete Confirmation Dialog
+    // Shared Explicit Delete Confirmation Dialog
     val toDelete = deletingFile
     if (toDelete != null) {
         AlertDialog(
             onDismissRequest = { deletingFile = null },
-            title = { Text("Delete Cloud File?") },
-            text = { Text("Are you sure you want to permanently delete \"${toDelete.name}\" from your Drive? This cannot be undone.") },
+            title = { Text("Delete from ${toDelete.provider.label}?") },
+            text = { Text("Permanently delete \"${toDelete.name}\" from ${toDelete.provider.label}? This cannot be undone.") },
             confirmButton = {
                 Button(
                     colors = ButtonDefaults.buttonColors(containerColor = LumenRose),
@@ -672,13 +1096,26 @@ fun DriveBrowserScreen(
                         val target = toDelete
                         deletingFile = null
                         scope.launch {
-                            try {
-                                GoogleDriveService.deleteFile(accessToken, target.id)
-                                files = files.filterNot { it.id == target.id }
-                            } catch (_: GoogleDriveService.AuthExpiredException) {
-                                onTokenExpired()
-                            } catch (e: Exception) {
-                                errorMsg = e.message
+                            if (target.provider == CloudProvider.MEGA) {
+                                val session = megaSession ?: return@launch
+                                try {
+                                    MegaCloudService.deleteFile(session, target.id)
+                                    mNodes = mNodes.filterNot { it.item.id == target.id }
+                                } catch (_: MegaCloudService.MegaSessionExpiredException) {
+                                    onMegaSessionExpired()
+                                } catch (e: Exception) {
+                                    mErrorMsg = e.message
+                                }
+                            } else {
+                                val token = accessToken ?: return@launch
+                                try {
+                                    GoogleDriveService.deleteFile(token, target.id)
+                                    gFiles = gFiles.filterNot { it.id == target.id }
+                                } catch (_: GoogleDriveService.AuthExpiredException) {
+                                    onTokenExpired()
+                                } catch (e: Exception) {
+                                    gErrorMsg = e.message
+                                }
                             }
                         }
                     }
@@ -692,5 +1129,108 @@ fun DriveBrowserScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun CloudProviderTabCard(
+    title: String,
+    subtitle: String,
+    connected: Boolean,
+    selected: Boolean,
+    accent: Color,
+    darkTheme: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val gloss = LocalGlossPalette.current
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                if (selected) accent.copy(alpha = if (darkTheme) 0.22f else 0.14f)
+                else gloss.panelTop
+            )
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) accent else gloss.rimTop,
+                shape = RoundedCornerShape(14.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(9.dp)
+                .clip(CircleShape)
+                .background(if (connected) LumenEmerald else accent.copy(alpha = 0.55f))
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = if (connected) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun CloudFileRowCard(
+    file: DriveFileItem,
+    darkTheme: Boolean,
+    accent: Color,
+    onView: () -> Unit,
+    onImport: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val isPdf = file.mimeType == "application/pdf"
+    GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (isPdf) Icons.Default.PictureAsPdf else Icons.Default.Image,
+                contentDescription = null,
+                tint = if (isPdf) LumenRose else accent,
+                modifier = Modifier.size(28.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = file.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${if (isPdf) "PDF" else "Image"} · ${PdfUtils.formatBytes(file.sizeBytes)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(onClick = onView) {
+                Icon(Icons.Default.Visibility, contentDescription = "View")
+            }
+            IconButton(onClick = onImport) {
+                Icon(Icons.Default.FileUpload, contentDescription = "Import", tint = accent)
+            }
+            IconButton(onClick = onDelete) {
+                Icon(Icons.Default.Delete, contentDescription = "Delete", tint = LumenRose)
+            }
+        }
     }
 }

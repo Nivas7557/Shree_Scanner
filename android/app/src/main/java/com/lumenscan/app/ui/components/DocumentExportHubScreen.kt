@@ -151,6 +151,7 @@ fun DocumentExportHubScreen(
     pageSetup: PageSetupConfig,
     driveUploading: Boolean,
     isDriveConnected: Boolean,
+    isMegaConnected: Boolean = false,
     onTitleChange: (String) -> Unit,
     onFolderChange: (String) -> Unit,
     onRetentionChange: (Boolean, Long?) -> Unit = { _, _ -> },
@@ -165,6 +166,7 @@ fun DocumentExportHubScreen(
     onSharePdf: (ExportOptions) -> Unit,
     onSaveViaSystemPicker: (ExportOptions) -> Unit,
     onUploadDirectDrive: (ExportOptions) -> Unit,
+    onUploadDirectMega: (ExportOptions) -> Unit = {},
     onPrintPdf: (ExportOptions) -> Unit
 ) {
     // Unified export state (50..100% slider, preset or custom KB target, watermark, searchable OCR PDF)
@@ -1233,7 +1235,7 @@ fun DocumentExportHubScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Save to Cloud Drive", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                                Text("Upload to Cloud Drive", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
                                 Icon(
                                     Icons.Default.Close,
                                     contentDescription = "Close",
@@ -1246,20 +1248,9 @@ fun DocumentExportHubScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 SheetActionCard(
-                                    icon = Icons.Default.FolderOpen,
-                                    title = "Drive / Files",
-                                    subtitle = "Instant · No setup",
-                                    accent = LumenEmerald,
-                                    onClick = {
-                                        activeSheet = ExportSheetMode.NONE
-                                        onSaveViaSystemPicker(currentOptions)
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                SheetActionCard(
                                     icon = Icons.Default.CloudUpload,
-                                    title = if (driveUploading) "Uploading…" else "Direct Drive",
-                                    subtitle = if (isDriveConnected) "Connected" else "Sign in & upload",
+                                    title = if (driveUploading) "Uploading…" else "Google Drive",
+                                    subtitle = if (isDriveConnected) "Connected · Direct" else "Sign in & upload",
                                     accent = LumenSky,
                                     onClick = {
                                         if (!driveUploading) {
@@ -1268,6 +1259,45 @@ fun DocumentExportHubScreen(
                                         }
                                     },
                                     modifier = Modifier.weight(1f)
+                                )
+                                SheetActionCard(
+                                    icon = Icons.Default.CloudUpload,
+                                    title = if (driveUploading) "Uploading…" else "MEGA Cloud",
+                                    subtitle = if (isMegaConnected) "Connected · Direct" else "20 GB · Direct",
+                                    accent = Color(0xFFD9272E),
+                                    onClick = {
+                                        if (!driveUploading) {
+                                            activeSheet = ExportSheetMode.NONE
+                                            onUploadDirectMega(currentOptions)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(subtleFill)
+                                    .clickable {
+                                        activeSheet = ExportSheetMode.NONE
+                                        onSaveViaSystemPicker(currentOptions)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.FolderOpen,
+                                    contentDescription = null,
+                                    tint = LumenEmerald,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Or save via Phone File Picker",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
