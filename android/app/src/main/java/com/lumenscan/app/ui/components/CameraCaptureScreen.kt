@@ -14,10 +14,13 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -34,14 +37,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FlashAuto
@@ -49,11 +55,13 @@ import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.GridOff
 import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -86,8 +94,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -95,9 +105,11 @@ import com.lumenscan.app.model.NormPoint
 import com.lumenscan.app.nativebridge.LiveFrameAnalysis
 import com.lumenscan.app.nativebridge.NativeScannerEngine
 import com.lumenscan.app.ui.theme.GlossPanel
+import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
+import com.lumenscan.app.utils.CameraResolutionCatalog
 import kotlinx.coroutines.delay
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -121,6 +133,8 @@ private enum class FlashState {
 @Composable
 fun CameraCaptureScreen(
     darkTheme: Boolean,
+    selectedResolutionId: String = "",
+    onSelectResolution: (String) -> Unit = {},
     onCapturedBitmap: (Bitmap) -> Unit,
     onBatchFinished: (List<Bitmap>) -> Unit,
     onIdCardCaptured: (Bitmap, Bitmap) -> Unit,
@@ -132,6 +146,16 @@ fun CameraCaptureScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
+    val glossPalette = LocalGlossPalette.current
+
+    // Dynamic Camera2 sensor resolution tiers for THIS device (defaults to Top 2nd resolution)
+    val resolutionOptions = remember(context) {
+        CameraResolutionCatalog.queryBackCameraOptions(context)
+    }
+    val activeResolution = remember(resolutionOptions, selectedResolutionId) {
+        CameraResolutionCatalog.resolveSelectedOption(resolutionOptions, selectedResolutionId)
+    }
+    var showResolutionMenu by remember { mutableStateOf(false) }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -222,10 +246,11 @@ fun CameraCaptureScreen(
                     isCapturing = false
                     if (decodedBitmap == null) return
 
-                    // Cap capture dimension at 2600px for 300-DPI-class crisp text & accurate OCR
+                    // Sync capture dimension cleanly with the user's selected MP tier (zero secret downscaling!)
+                    val targetCap = activeResolution.maxProcessingDim.coerceIn(1600, 3800)
                     val maxDim = max(decodedBitmap.width, decodedBitmap.height)
-                    val finalBmp = if (maxDim > 2600) {
-                        val s = 2600f / maxDim
+                    val finalBmp = if (maxDim > targetCap) {
+                        val s = targetCap.toFloat() / maxDim
                         val scaled = Bitmap.createScaledBitmap(
                             decodedBitmap,
                             (decodedBitmap.width * s).roundToInt(),
@@ -276,8 +301,8 @@ fun CameraCaptureScreen(
         }
     }
 
-    // Bind CameraX Preview + ImageCapture + real-time zero-allocation Y-plane ImageAnalysis
-    LaunchedEffect(hasCameraPermission, lensFacing, lifecycleOwner) {
+    // Bind CameraX Preview + Resolution-Synced ImageCapture + real-time zero-allocation Y-plane ImageAnalysis
+    LaunchedEffect(hasCameraPermission, lensFacing, lifecycleOwner, activeResolution.id) {
         if (!hasCameraPermission) return@LaunchedEffect
         val providerFuture = ProcessCameraProvider.getInstance(context)
         val mainExec = ContextCompat.getMainExecutor(context)
@@ -286,8 +311,22 @@ fun CameraCaptureScreen(
             val preview = Preview.Builder().build().also {
                 it.surfaceProvider = previewView.surfaceProvider
             }
+            val resSelector = ResolutionSelector.Builder()
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        activeResolution.size,
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                    )
+                )
+                .build()
+            val captureModeFlag = if (activeResolution.megapixels >= 7.0) {
+                ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+            } else {
+                ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+            }
             val capture = ImageCapture.Builder()
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                .setCaptureMode(captureModeFlag)
+                .setResolutionSelector(resSelector)
                 .build()
             imageCapture = capture
 
@@ -552,117 +591,43 @@ fun CameraCaptureScreen(
                         )
                 )
 
-                // Floating Top Toolbar (Flash / Grid / Auto-Capture / Status Badge)
+                // Clean Top-Right AI Stabilization & Mode Status Pill (Flash / Grid / Auto / MP moved down to Thumb Zone!)
+                val badgeText = when {
+                    isCapturing -> "Capturing ${activeResolution.mpShortLabel}…"
+                    hasDoc && (activeLive?.sharpness ?: 0f) < 0.24f -> "Focusing… hold steady"
+                    hasDoc && autoCaptureEnabled && stabilityCount >= 2 -> "Hold still · Locking…"
+                    captureMode == CaptureMode.BATCH -> if (batchQueue.isEmpty()) "Non-Stop Batch Ready" else "Batch: ${batchQueue.size} pages"
+                    captureMode == CaptureMode.ID_CARD -> if (idFrontBitmap == null) "ID 1/2: Front (85.6×54mm)" else "ID 2/2: Back (85.6×54mm)"
+                    captureMode == CaptureMode.BOOK_SPLIT -> "Align book spine on line"
+                    hasDoc -> "Document Ready"
+                    else -> "Align sheet in frame"
+                }
                 Row(
                     modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xB8070A10))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xA6070A10))
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = {
-                                flashState = when (flashState) {
-                                    FlashState.OFF -> FlashState.AUTO
-                                    FlashState.AUTO -> FlashState.TORCH
-                                    FlashState.TORCH -> FlashState.OFF
-                                }
-                            },
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = when (flashState) {
-                                    FlashState.OFF -> Icons.Default.FlashOff
-                                    FlashState.AUTO -> Icons.Default.FlashAuto
-                                    FlashState.TORCH -> Icons.Default.FlashOn
-                                },
-                                contentDescription = "Toggle flash",
-                                tint = if (flashState == FlashState.TORCH) LumenSky else Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { showGrid = !showGrid },
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (showGrid) Icons.Default.GridOn else Icons.Default.GridOff,
-                                contentDescription = "Toggle grid",
-                                tint = if (showGrid) LumenSky else Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (autoCaptureEnabled) LumenEmerald.copy(alpha = 0.26f)
-                                    else Color.Transparent
-                                )
-                                .clickable { autoCaptureEnabled = !autoCaptureEnabled }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.CenterFocusStrong,
-                                contentDescription = "Toggle Smart Auto-Capture",
-                                tint = if (autoCaptureEnabled) LumenEmerald else Color.White.copy(alpha = 0.72f),
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Auto",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (autoCaptureEnabled) LumenEmerald else Color.White.copy(alpha = 0.8f)
-                            )
-                        }
-                    }
-
-                    // Contextual mode & AI stabilization status badge
-                    val badgeText = when {
-                        isCapturing -> "Capturing crisp scan…"
-                        hasDoc && (activeLive?.sharpness ?: 0f) < 0.24f -> "Focusing… hold steady"
-                        hasDoc && autoCaptureEnabled && stabilityCount >= 2 -> "Hold still · Locking…"
-                        captureMode == CaptureMode.BATCH -> if (batchQueue.isEmpty()) "Non-Stop Batch Ready" else "Batch: ${batchQueue.size} pages"
-                        captureMode == CaptureMode.ID_CARD -> if (idFrontBitmap == null) "ID 1/2: Front (85.6×54mm)" else "ID 2/2: Back (85.6×54mm)"
-                        captureMode == CaptureMode.BOOK_SPLIT -> "Align book spine on line"
-                        hasDoc -> "Document Ready"
-                        else -> "Align sheet in frame"
-                    }
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0xB8070A10))
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (isCapturing || (hasDoc && autoCaptureEnabled && stabilityCount >= 2)) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = LumenEmerald,
-                                modifier = Modifier.size(12.dp)
-                            )
-                        }
-                        Text(
-                            text = badgeText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = when {
-                                isLockedReady -> LumenEmerald
-                                hasDoc -> LumenSky
-                                else -> Color.White
-                            }
+                    if (isCapturing || (hasDoc && autoCaptureEnabled && stabilityCount >= 2)) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = LumenEmerald,
+                            modifier = Modifier.size(12.dp)
                         )
                     }
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = when {
+                            isLockedReady -> LumenEmerald
+                            hasDoc -> LumenSky
+                            else -> Color.White
+                        }
+                    )
                 }
 
                 // Captured ID Card Front mini-preview while waiting for Back capture
@@ -854,12 +819,268 @@ fun CameraCaptureScreen(
             }
         }
 
-        // Bottom Capture Mode Selector + Shutter Deck
+        // Bottom Ergonomic Thumb-Zone Deck: Quick Controls (Flash / Grid / Auto / Dynamic MP) + Capture Modes + Shutter
         GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
             Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                // Thumb-Zone Camera Controls Strip: Flash ⚡ | Grid # | Auto | Real Device MP ▾
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Flash Cycle
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (flashState != FlashState.OFF) glossPalette.accent.copy(alpha = 0.16f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            )
+                            .border(
+                                1.dp,
+                                if (flashState != FlashState.OFF) glossPalette.accent.copy(alpha = 0.55f)
+                                else glossPalette.rimTop.copy(alpha = 0.6f),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable {
+                                flashState = when (flashState) {
+                                    FlashState.OFF -> FlashState.AUTO
+                                    FlashState.AUTO -> FlashState.TORCH
+                                    FlashState.TORCH -> FlashState.OFF
+                                }
+                            }
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = when (flashState) {
+                                FlashState.OFF -> Icons.Default.FlashOff
+                                FlashState.AUTO -> Icons.Default.FlashAuto
+                                FlashState.TORCH -> Icons.Default.FlashOn
+                            },
+                            contentDescription = "Toggle flash",
+                            tint = if (flashState != FlashState.OFF) glossPalette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = when (flashState) {
+                                FlashState.OFF -> "Off"
+                                FlashState.AUTO -> "Auto"
+                                FlashState.TORCH -> "On"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (flashState != FlashState.OFF) glossPalette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+
+                    // Grid Toggle
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (showGrid) glossPalette.accent.copy(alpha = 0.16f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            )
+                            .border(
+                                1.dp,
+                                if (showGrid) glossPalette.accent.copy(alpha = 0.55f)
+                                else glossPalette.rimTop.copy(alpha = 0.6f),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable { showGrid = !showGrid }
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (showGrid) Icons.Default.GridOn else Icons.Default.GridOff,
+                            contentDescription = "Toggle grid",
+                            tint = if (showGrid) glossPalette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "Grid",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (showGrid) glossPalette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+
+                    // Smart Auto-Capture Toggle
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (autoCaptureEnabled) LumenEmerald.copy(alpha = 0.18f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            )
+                            .border(
+                                1.dp,
+                                if (autoCaptureEnabled) LumenEmerald.copy(alpha = 0.65f)
+                                else glossPalette.rimTop.copy(alpha = 0.6f),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable { autoCaptureEnabled = !autoCaptureEnabled }
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CenterFocusStrong,
+                            contentDescription = "Toggle Auto-Capture",
+                            tint = if (autoCaptureEnabled) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Auto",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (autoCaptureEnabled) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+
+                    // Dynamic Real Device MP Resolution Selector (Top 2nd Resolution default + exact px & approx size)
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (showResolutionMenu) glossPalette.navPillFill
+                                    else glossPalette.accent.copy(alpha = 0.15f)
+                                )
+                                .border(
+                                    1.dp,
+                                    if (showResolutionMenu) glossPalette.navPillBorder
+                                    else glossPalette.accent.copy(alpha = 0.5f),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable { showResolutionMenu = true }
+                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.HighQuality,
+                                contentDescription = "Capture resolution",
+                                tint = glossPalette.accent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = activeResolution.mpShortLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowUp,
+                                contentDescription = null,
+                                tint = glossPalette.accent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = showResolutionMenu,
+                            onDismissRequest = { showResolutionMenu = false },
+                            offset = DpOffset(x = 0.dp, y = (-8).dp),
+                            shape = RoundedCornerShape(16.dp),
+                            containerColor = glossPalette.panelBottom.copy(alpha = 0.98f),
+                            border = BorderStroke(1.dp, glossPalette.rimTop),
+                            modifier = Modifier.width(268.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Camera Resolution (Device Sensor)",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = glossPalette.accent,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
+                                resolutionOptions.forEach { opt ->
+                                    val isSelected = opt.id == activeResolution.id
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(
+                                                if (isSelected) glossPalette.accent.copy(alpha = 0.16f)
+                                                else Color.Transparent
+                                            )
+                                            .border(
+                                                width = if (isSelected) 1.dp else 0.dp,
+                                                color = if (isSelected) glossPalette.accent.copy(alpha = 0.55f) else Color.Transparent,
+                                                shape = RoundedCornerShape(12.dp)
+                                            )
+                                            .clickable {
+                                                showResolutionMenu = false
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onSelectResolution(opt.id)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "${opt.mpShortLabel} · ${opt.tierLabel}",
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = if (isSelected) glossPalette.accent else MaterialTheme.colorScheme.onSurface
+                                                )
+                                                if (opt.isRecommendedDefault) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(LumenEmerald.copy(alpha = 0.18f))
+                                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "Default",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold),
+                                                            color = LumenEmerald
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = "${opt.dimensionsLabel} · ${opt.approxFileSizeLabel}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = opt.hint,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                                            )
+                                        }
+                                        if (isSelected) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = "Selected",
+                                                tint = glossPalette.accent,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Capture mode selector strip
                 Row(
                     modifier = Modifier

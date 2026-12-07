@@ -411,6 +411,7 @@ object ScanStorage {
                     put("binValidityDays", settings.binValidityDays)
                     put("libraryGridView", settings.libraryGridView)
                     put("importantLockEnabled", settings.importantLockEnabled)
+                    put("captureResolutionId", settings.captureResolutionId)
                     put("pageSize", settings.pageSetup.pageSize.name)
                     put("orientation", settings.pageSetup.orientation.name)
                     put("margin", settings.pageSetup.margin.name)
@@ -610,6 +611,7 @@ object ScanStorage {
                         binValidityDays = o.optInt("binValidityDays", currentSettings.binValidityDays),
                         libraryGridView = o.optBoolean("libraryGridView", currentSettings.libraryGridView),
                         importantLockEnabled = o.optBoolean("importantLockEnabled", currentSettings.importantLockEnabled),
+                        captureResolutionId = o.optString("captureResolutionId", currentSettings.captureResolutionId),
                         pageSetup = currentSettings.pageSetup.copy(
                             pageSize = runCatching {
                                 PageSizeOption.valueOf(o.optString("pageSize", currentSettings.pageSetup.pageSize.name))

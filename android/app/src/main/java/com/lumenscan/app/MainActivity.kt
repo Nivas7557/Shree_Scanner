@@ -119,6 +119,7 @@ import com.lumenscan.app.ui.components.LocalAnimatedVisibilityScope
 import com.lumenscan.app.ui.components.LocalSharedTransitionScope
 import com.lumenscan.app.ui.components.LumenFloatingSnackbarOverlay
 import com.lumenscan.app.ui.components.OcrTextResultDialog
+import com.lumenscan.app.ui.components.ScannerHubScreen
 import com.lumenscan.app.ui.components.SettingsScreen
 import com.lumenscan.app.ui.components.ShareInImportDialog
 import com.lumenscan.app.ui.components.SignatureStampDialog
@@ -134,6 +135,7 @@ import com.lumenscan.app.ui.theme.LumenScanTheme
 import com.lumenscan.app.ui.theme.LumenSkyDeep
 import com.lumenscan.app.utils.AppPreferences
 import com.lumenscan.app.utils.BiometricVault
+import com.lumenscan.app.utils.CameraResolutionCatalog
 import com.lumenscan.app.utils.FolderImportUtils
 import com.lumenscan.app.utils.OcrUtils
 import com.lumenscan.app.utils.PdfUtils
@@ -149,7 +151,7 @@ import java.io.FileInputStream
 import java.util.UUID
 
 private enum class AppTab { LIBRARY, SCANNER, DRIVE, SETTINGS }
-private enum class ScannerStage { CAPTURE, CROP, ENHANCE, EXPORT_HUB }
+private enum class ScannerStage { HUB, CAPTURE, CROP, ENHANCE, EXPORT_HUB }
 
 class MainActivity : ComponentActivity() {
 
@@ -221,8 +223,25 @@ class MainActivity : ComponentActivity() {
             }
 
             var activeTab by remember { mutableStateOf(AppTab.LIBRARY) }
-            var scannerStage by remember { mutableStateOf(ScannerStage.CAPTURE) }
+            var scannerStage by remember { mutableStateOf(ScannerStage.HUB) }
+            var lastWorkStage by remember { mutableStateOf(ScannerStage.ENHANCE) }
             var openedFromLibrary by remember { mutableStateOf(false) }
+
+            // Dynamic processing dimension synced to the user's selected Camera MP tier
+            val activeMaxDim = remember(appSettings.captureResolutionId) {
+                CameraResolutionCatalog.resolveMaxProcessingDim(
+                    this@MainActivity,
+                    appSettings.captureResolutionId
+                )
+            }
+            LaunchedEffect(scannerStage) {
+                if (scannerStage == ScannerStage.CROP ||
+                    scannerStage == ScannerStage.ENHANCE ||
+                    scannerStage == ScannerStage.EXPORT_HUB
+                ) {
+                    lastWorkStage = scannerStage
+                }
+            }
 
             var activeDocId by remember { mutableStateOf(UUID.randomUUID().toString()) }
             var documentTitle by remember {
@@ -465,7 +484,7 @@ class MainActivity : ComponentActivity() {
                     contrast = contrast,
                     sharpness = sharpness,
                     flatbedDewarp = flatbedDewarp,
-                    maxOutputDim = 2400,
+                    maxOutputDim = activeMaxDim,
                     ocrSkewHintDeg = ocrSkewHint,
                     manualSkewDeg = fineStraightenDeg
                 )
@@ -822,7 +841,7 @@ class MainActivity : ComponentActivity() {
                     if (mime == "application/pdf") {
                         list.addAll(PdfUtils.renderPdfUriToBitmaps(this@MainActivity, uri, 14))
                     } else {
-                        PdfUtils.decodeUriWithExif(this@MainActivity, uri, 2600)?.let { list.add(it) }
+                        PdfUtils.decodeUriWithExif(this@MainActivity, uri, activeMaxDim)?.let { list.add(it) }
                     }
                 }
                 list
@@ -1354,7 +1373,7 @@ class MainActivity : ComponentActivity() {
                             } else if (pages.isNotEmpty()) {
                                 scannerStage = ScannerStage.CROP
                             } else {
-                                scannerStage = ScannerStage.CAPTURE
+                                scannerStage = ScannerStage.HUB
                             }
                         }
                         ScannerStage.CROP -> {
@@ -1364,7 +1383,8 @@ class MainActivity : ComponentActivity() {
                                 scannerStage = ScannerStage.CAPTURE
                             }
                         }
-                        ScannerStage.CAPTURE -> activeTab = AppTab.LIBRARY
+                        ScannerStage.CAPTURE -> scannerStage = ScannerStage.HUB
+                        ScannerStage.HUB -> activeTab = AppTab.LIBRARY
                     }
                     AppTab.DRIVE, AppTab.SETTINGS -> activeTab = AppTab.LIBRARY
                     AppTab.LIBRARY -> {}
@@ -1378,7 +1398,9 @@ class MainActivity : ComponentActivity() {
 
             val toastBottomOffset by animateDpAsState(
                 targetValue = when {
-                    activeTab == AppTab.SCANNER && scannerStage != ScannerStage.CAPTURE -> 112.dp
+                    activeTab == AppTab.SCANNER &&
+                        scannerStage != ScannerStage.CAPTURE &&
+                        scannerStage != ScannerStage.HUB -> 112.dp
                     else -> 92.dp
                 },
                 animationSpec = tween(220),
@@ -1430,6 +1452,7 @@ class MainActivity : ComponentActivity() {
                                     title = {
                                         Text(
                                             text = when {
+                                                activeTab == AppTab.SCANNER && scannerStage == ScannerStage.HUB -> "Scanner"
                                                 activeTab == AppTab.SCANNER && scannerStage == ScannerStage.CROP -> "Adjust Crop"
                                                 activeTab == AppTab.SCANNER && scannerStage == ScannerStage.ENHANCE -> "Filter Studio"
                                                 activeTab == AppTab.SCANNER && scannerStage == ScannerStage.EXPORT_HUB -> "Export Document"
@@ -1491,8 +1514,8 @@ class MainActivity : ComponentActivity() {
                                     NavigationBarItem(
                                         selected = activeTab == AppTab.SCANNER,
                                         onClick = {
-                                            // Never land on an empty Crop/Filter/Export stage when no pages exist
-                                            if (pages.isEmpty()) scannerStage = ScannerStage.CAPTURE
+                                            // Always open Scanner Hub so user sees In Progress draft + Scan/Import quick start
+                                            scannerStage = ScannerStage.HUB
                                             activeTab = AppTab.SCANNER
                                         },
                                         colors = navItemColors,
@@ -1592,8 +1615,80 @@ class MainActivity : ComponentActivity() {
                             when (tabState) {
                                 AppTab.SCANNER -> {
                                     when (stageState) {
+                                        ScannerStage.HUB -> {
+                                            val stageLabel = when (lastWorkStage) {
+                                                ScannerStage.CROP -> "Adjust Crop"
+                                                ScannerStage.ENHANCE -> "Filter Studio"
+                                                ScannerStage.EXPORT_HUB -> "Export Ready"
+                                                else -> "In Progress"
+                                            }
+                                            ScannerHubScreen(
+                                                inProgressPages = pages,
+                                                inProgressTitle = documentTitle,
+                                                inProgressStageLabel = stageLabel,
+                                                selectedResolutionId = appSettings.captureResolutionId,
+                                                onResumeInProgress = {
+                                                    if (pages.isNotEmpty()) {
+                                                        scannerStage = when (lastWorkStage) {
+                                                            ScannerStage.CROP,
+                                                            ScannerStage.ENHANCE,
+                                                            ScannerStage.EXPORT_HUB -> lastWorkStage
+                                                            else -> ScannerStage.ENHANCE
+                                                        }
+                                                    } else {
+                                                        scannerStage = ScannerStage.CAPTURE
+                                                    }
+                                                },
+                                                onDiscardInProgress = {
+                                                    editState.resetSession(emptyList())
+                                                    activeDocId = UUID.randomUUID().toString()
+                                                    documentTitle = appSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
+                                                    documentFolder = DocumentFolders.UNASSIGNED
+                                                    documentImportant = false
+                                                    documentExpiresAt = null
+                                                    openedFromLibrary = false
+                                                    ScanStorage.saveDraft(this@MainActivity, null)
+                                                    showToast("Discarded in-progress scan")
+                                                },
+                                                onStartFreshScan = { saveDraftFirst ->
+                                                    if (saveDraftFirst && pages.isNotEmpty()) {
+                                                        val existing = libraryDocs.firstOrNull { it.id == activeDocId }
+                                                        val saved = SavedDocument(
+                                                            id = activeDocId,
+                                                            title = documentTitle.trim().ifEmpty { "Scanned Document" },
+                                                            pages = pages,
+                                                            folder = documentFolder,
+                                                            isImportant = documentImportant,
+                                                            expiresAt = documentExpiresAt,
+                                                            driveFileId = existing?.driveFileId,
+                                                            ocrSearchText = existing?.ocrSearchText.orEmpty()
+                                                        )
+                                                        libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
+                                                        showToast("Saved \"${saved.title}\" to Library")
+                                                    }
+                                                    editState.resetSession(emptyList())
+                                                    activeDocId = UUID.randomUUID().toString()
+                                                    documentTitle = appSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
+                                                    documentFolder = DocumentFolders.UNASSIGNED
+                                                    documentImportant = false
+                                                    documentExpiresAt = null
+                                                    openedFromLibrary = false
+                                                    ScanStorage.saveDraft(this@MainActivity, null)
+                                                    scannerStage = ScannerStage.CAPTURE
+                                                },
+                                                onImportFiles = {
+                                                    importTargetGroup = DocumentFolders.UNASSIGNED
+                                                    showImportEntryDialog = true
+                                                }
+                                            )
+                                        }
+
                                         ScannerStage.CAPTURE -> CameraCaptureScreen(
                                         darkTheme = appSettings.darkTheme,
+                                        selectedResolutionId = appSettings.captureResolutionId,
+                                        onSelectResolution = { resId ->
+                                            updateSettings(appSettings.copy(captureResolutionId = resId))
+                                        },
                                         onCapturedBitmap = { bmp ->
                                             scope.launch { ingestBitmaps(listOf(bmp), null, true) }
                                         },
@@ -1620,7 +1715,8 @@ class MainActivity : ComponentActivity() {
                                                             brightness = 0f,
                                                             contrast = 6f,
                                                             sharpness = 26f,
-                                                            flatbedDewarp = true
+                                                            flatbedDewarp = true,
+                                                            maxOutputDim = activeMaxDim
                                                         )
                                                         val pBack = NativeScannerEngine.warpAndFilter(
                                                             source = backBmp,
@@ -1629,7 +1725,8 @@ class MainActivity : ComponentActivity() {
                                                             brightness = 0f,
                                                             contrast = 6f,
                                                             sharpness = 26f,
-                                                            flatbedDewarp = true
+                                                            flatbedDewarp = true,
+                                                            maxOutputDim = activeMaxDim
                                                         )
                                                         frontBmp.recycle()
                                                         backBmp.recycle()
@@ -1665,9 +1762,9 @@ class MainActivity : ComponentActivity() {
 
                                     ScannerStage.CROP -> {
                                         val page = pages.getOrNull(activePageIndex)
-                                        val srcBmp = remember(page?.sourcePath, page?.rotation) {
+                                        val srcBmp = remember(page?.sourcePath, page?.rotation, activeMaxDim) {
                                             page?.let {
-                                                ScanStorage.decodeSampledBitmap(it.sourcePath, 2600)
+                                                ScanStorage.decodeSampledBitmap(it.sourcePath, activeMaxDim)
                                                     ?.let { b -> NativeScannerEngine.rotateBitmap(b, it.rotation) }
                                             }
                                         }
@@ -1886,7 +1983,7 @@ class MainActivity : ComponentActivity() {
                                                 try {
                                                     val nextRot = (target.rotation + 90) % 360
                                                     val raw = withContext(Dispatchers.IO) {
-                                                        ScanStorage.decodeSampledBitmap(target.sourcePath, 1800)
+                                                        ScanStorage.decodeSampledBitmap(target.sourcePath, activeMaxDim)
                                                     } ?: return@launch
                                                     val rotated = NativeScannerEngine.rotateBitmap(raw, nextRot)
                                                     val nextMesh = withContext(Dispatchers.Default) {
@@ -1902,7 +1999,7 @@ class MainActivity : ComponentActivity() {
                                                         flatbedDewarp = target.flatbedDewarp
                                                     )
                                                     val outPath = withContext(Dispatchers.IO) {
-                                                        ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 93)
+                                                        ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
                                                     }
                                                     outBmp.recycle()
                                                     if (rotated !== raw) rotated.recycle()
@@ -2095,7 +2192,7 @@ class MainActivity : ComponentActivity() {
                                                 processing = true
                                                 try {
                                                     val raw = withContext(Dispatchers.IO) {
-                                                        ScanStorage.decodeSampledBitmap(target.sourcePath, 2600)
+                                                        ScanStorage.decodeSampledBitmap(target.sourcePath, activeMaxDim)
                                                     } ?: return@launch
                                                     val rotated = NativeScannerEngine.rotateBitmap(raw, target.rotation)
                                                     val outBmp = processPageBitmap(
@@ -2144,7 +2241,7 @@ class MainActivity : ComponentActivity() {
                                                     val updated = mutableListOf<ScanPage>()
                                                     for (p in curPages) {
                                                         val raw = withContext(Dispatchers.IO) {
-                                                            ScanStorage.decodeSampledBitmap(p.sourcePath, 2600)
+                                                            ScanStorage.decodeSampledBitmap(p.sourcePath, activeMaxDim)
                                                         }
                                                         if (raw == null) {
                                                             updated.add(p)
@@ -2184,6 +2281,56 @@ class MainActivity : ComponentActivity() {
                                                         nextPages = updated
                                                     )
                                                     showToast("Applied ${mode.label} to all ${updated.size} pages")
+                                                } finally {
+                                                    processing = false
+                                                }
+                                            }
+                                        },
+                                        onAutoSmartFilter = {
+                                            val targetIdx = editState.activePageIndex
+                                            val target = editState.pages.getOrNull(targetIdx) ?: return@FilterStudioScreen
+                                            scope.launch {
+                                                processing = true
+                                                try {
+                                                    val raw = withContext(Dispatchers.IO) {
+                                                        ScanStorage.decodeSampledBitmap(target.sourcePath, activeMaxDim)
+                                                    } ?: return@launch
+                                                    val rotated = NativeScannerEngine.rotateBitmap(raw, target.rotation)
+                                                    val visuals = withContext(Dispatchers.Default) {
+                                                        NativeScannerEngine.analyzeDocumentVisuals(rotated)
+                                                    }
+                                                    val recFilter = visuals.recommendedFilter
+                                                    val outBmp = processPageBitmap(
+                                                        source = rotated,
+                                                        mesh = target.mesh,
+                                                        filter = recFilter,
+                                                        brightness = 0f,
+                                                        contrast = 0f,
+                                                        sharpness = 28f,
+                                                        flatbedDewarp = target.flatbedDewarp,
+                                                        fineStraightenDeg = target.fineStraightenDeg
+                                                    )
+                                                    val outPath = withContext(Dispatchers.IO) {
+                                                        ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
+                                                    }
+                                                    outBmp.recycle()
+                                                    if (rotated !== raw) rotated.recycle()
+                                                    raw.recycle()
+                                                    editState.commitTransformation(
+                                                        actionLabel = "Auto AI: ${recFilter.label}",
+                                                        nextPages = editState.pages.mapIndexed { idx, p ->
+                                                            if (idx == targetIdx) {
+                                                                p.copy(
+                                                                    filter = recFilter,
+                                                                    brightness = 0f,
+                                                                    contrast = 0f,
+                                                                    sharpness = 28f,
+                                                                    processedPath = outPath
+                                                                )
+                                                            } else p
+                                                        }
+                                                    )
+                                                    showToast("Auto AI selected: ${recFilter.label}")
                                                 } finally {
                                                     processing = false
                                                 }

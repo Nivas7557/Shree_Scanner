@@ -103,7 +103,8 @@ object AppPreferences {
             importedSourceKeys = importedSourceKeys,
             binValidityDays = prefs.getInt("binValidityDays", 30),
             libraryGridView = prefs.getBoolean("libraryGridView", false),
-            importantLockEnabled = prefs.getBoolean("importantLockEnabled", false)
+            importantLockEnabled = prefs.getBoolean("importantLockEnabled", false),
+            captureResolutionId = prefs.getString("captureResolutionId", "") ?: ""
         )
     }
 
@@ -150,6 +151,7 @@ object AppPreferences {
             .putInt("binValidityDays", settings.binValidityDays)
             .putBoolean("libraryGridView", settings.libraryGridView)
             .putBoolean("importantLockEnabled", settings.importantLockEnabled)
+            .putString("captureResolutionId", settings.captureResolutionId)
             .apply()
     }
 }

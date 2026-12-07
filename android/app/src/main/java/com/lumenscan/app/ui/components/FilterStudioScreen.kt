@@ -25,6 +25,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -36,6 +37,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -51,9 +53,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Delete
@@ -90,21 +94,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.lumenscan.app.model.FilterMode
 import com.lumenscan.app.model.ScanPage
 import com.lumenscan.app.nativebridge.NativeScannerEngine
@@ -158,16 +169,21 @@ fun FilterStudioScreen(
     onOpenRedactTool: () -> Unit,
     onApplyFilter: (FilterMode, Float, Float, Float, Boolean, Float) -> Unit,
     onApplyFilterToAll: (FilterMode, Float, Float, Float, Boolean, Float) -> Unit,
+    onAutoSmartFilter: () -> Unit = {},
     onFinishToExportHub: () -> Unit
 ) {
     val activePage = pages.getOrNull(activeIndex) ?: return
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
     var activeOverlay by remember { mutableStateOf(StudioOverlayPanel.FILTERS) }
 
-    // Interactive preview zoom/pan + Before/After original peek + Delete confirmation state
+    // Interactive preview zoom/pan + Before/After split-curtain compare + original peek + Delete confirmation state
     var zoomScale by remember(activePage.id) { mutableFloatStateOf(1f) }
     var panOffset by remember(activePage.id) { mutableStateOf(Offset.Zero) }
     var peekingOriginal by remember { mutableStateOf(false) }
+    var splitCompareMode by remember(activePage.id) { mutableStateOf(false) }
+    var splitRatio by remember(activePage.id) { mutableFloatStateOf(0.5f) }
+    var stageSize by remember { mutableStateOf(IntSize.Zero) }
     var confirmDeletePageIndex by remember { mutableStateOf<Int?>(null) }
 
     val previewBitmap = remember(activePage.processedPath) {
@@ -178,6 +194,25 @@ fun FilterStudioScreen(
             val rot = NativeScannerEngine.rotateBitmap(raw, activePage.rotation)
             if (rot !== raw) raw.recycle()
             rot
+        }
+    }
+    // Pixel-aligned warped Original bitmap generated on-demand for Split-Curtain Compare
+    var alignedOriginalBitmap by remember(activePage.id) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(splitCompareMode, activePage.id, activePage.mesh, activePage.rotation, activePage.flatbedDewarp, activePage.fineStraightenDeg) {
+        if (splitCompareMode && originalBitmap != null) {
+            alignedOriginalBitmap = withContext(Dispatchers.Default) {
+                NativeScannerEngine.warpAndFilter(
+                    source = originalBitmap,
+                    mesh = activePage.mesh,
+                    filter = FilterMode.ORIGINAL,
+                    brightness = 0f,
+                    contrast = 0f,
+                    sharpness = 0f,
+                    flatbedDewarp = activePage.flatbedDewarp,
+                    manualSkewDeg = activePage.fineStraightenDeg,
+                    maxOutputDim = 1400
+                )
+            }
         }
     }
 
@@ -273,6 +308,7 @@ fun FilterStudioScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(start = 6.dp, end = 6.dp, top = 48.dp, bottom = 10.dp)
+                    .onSizeChanged { stageSize = it }
                     .graphicsLayer(scaleX = previewScale, scaleY = previewScale)
                     .lumenSharedElement(
                         key = "doc-cover-$documentId",
@@ -280,29 +316,141 @@ fun FilterStudioScreen(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                AnimatedContent(
-                    targetState = previewKey to displayedBmp,
-                    transitionSpec = {
-                        (fadeIn(tween(180)) + scaleIn(initialScale = 0.985f, animationSpec = tween(180))) togetherWith
-                            (fadeOut(tween(130)) + scaleOut(targetScale = 1.01f, animationSpec = tween(130)))
-                    },
-                    contentKey = { it.first },
-                    label = "studioPreviewSwap"
-                ) { (_, bmp) ->
-                    if (bmp != null) {
+                val beforeBmp = alignedOriginalBitmap ?: originalBitmap
+                if (splitCompareMode && previewBitmap != null && beforeBmp != null) {
+                    // Pixel-aligned Before / After Split-Curtain Compare with draggable vertical slider
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(stageSize) {
+                                detectHorizontalDragGestures { change, _ ->
+                                    change.consume()
+                                    val w = stageSize.width.coerceAtLeast(1).toFloat()
+                                    splitRatio = (change.position.x / w).coerceIn(0.06f, 0.94f)
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        // Right side: Enhanced
                         Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = documentTitle,
+                            bitmap = previewBitmap.asImageBitmap(),
+                            contentDescription = "Enhanced",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        // Left side: Pixel-aligned Original clipped to splitRatio
+                        Image(
+                            bitmap = beforeBmp.asImageBitmap(),
+                            contentDescription = "Original",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .graphicsLayer(
-                                    scaleX = zoomScale,
-                                    scaleY = zoomScale,
-                                    translationX = panOffset.x,
-                                    translationY = panOffset.y
-                                )
+                                .drawWithContent {
+                                    clipRect(right = size.width * splitRatio) {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                }
                         )
+                        // Glowing vertical divider curtain + thumb handle
+                        val accentLine = glossPalette.accent
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val cx = size.width * splitRatio
+                            drawLine(
+                                color = Color.Black.copy(alpha = 0.45f),
+                                start = Offset(cx, 0f),
+                                end = Offset(cx, size.height),
+                                strokeWidth = 5.dp.toPx()
+                            )
+                            drawLine(
+                                color = accentLine,
+                                start = Offset(cx, 0f),
+                                end = Offset(cx, size.height),
+                                strokeWidth = 2.2.dp.toPx()
+                            )
+                        }
+                        if (stageSize.width > 0) {
+                            val handleHalfPx = with(density) { 18.dp.roundToPx() }
+                            val handleX = (stageSize.width * splitRatio).roundToInt() - handleHalfPx
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .offset { IntOffset(handleX, 0) }
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xE80A111F))
+                                    .border(1.5.dp, accentLine, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Compare,
+                                    contentDescription = "Slide to compare",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        // Micro-labels: Original (left) & Enhanced (right)
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color(0xB8090D16))
+                                    .padding(horizontal = 9.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = "Original",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(glossPalette.accent.copy(alpha = 0.88f))
+                                    .padding(horizontal = 9.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = activePage.filter.label,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    AnimatedContent(
+                        targetState = previewKey to displayedBmp,
+                        transitionSpec = {
+                            (fadeIn(tween(180)) + scaleIn(initialScale = 0.985f, animationSpec = tween(180))) togetherWith
+                                (fadeOut(tween(130)) + scaleOut(targetScale = 1.01f, animationSpec = tween(130)))
+                        },
+                        contentKey = { it.first },
+                        label = "studioPreviewSwap"
+                    ) { (_, bmp) ->
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = documentTitle,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer(
+                                        scaleX = zoomScale,
+                                        scaleY = zoomScale,
+                                        translationX = panOffset.x,
+                                        translationY = panOffset.y
+                                    )
+                            )
+                        }
                     }
                 }
 
@@ -465,6 +613,52 @@ fun FilterStudioScreen(
                                     contentPadding = PaddingValues(horizontal = 2.dp),
                                     horizontalArrangement = Arrangement.spacedBy(9.dp)
                                 ) {
+                                    // 1-Tap AI Smart Auto Filter tile
+                                    item(key = "auto_smart_filter") {
+                                        val autoBg = Brush.linearGradient(
+                                            listOf(
+                                                LumenSkyDeep.copy(alpha = 0.24f),
+                                                LumenSky.copy(alpha = 0.14f)
+                                            )
+                                        )
+                                        Column(
+                                            modifier = Modifier
+                                                .width(68.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(autoBg)
+                                                .border(1.2.dp, LumenSky.copy(alpha = 0.62f), RoundedCornerShape(12.dp))
+                                                .clickable(enabled = !processingFilter) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onAutoSmartFilter()
+                                                }
+                                                .padding(vertical = 5.dp, horizontal = 4.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(width = 56.dp, height = 56.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(LumenSkyDeep.copy(alpha = 0.22f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.AutoAwesome,
+                                                    contentDescription = "Auto Smart Filter",
+                                                    tint = LumenSky,
+                                                    modifier = Modifier.size(26.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = "Auto AI",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = LumenSky,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
                                     items(FilterMode.entries) { mode ->
                                         val selected = activePage.filter == mode
                                         val tileScale by animateFloatAsState(
@@ -759,6 +953,29 @@ fun FilterStudioScreen(
                         contentDescription = "Redo transformation",
                         tint = if (canRedo && !processingFilter) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
                         modifier = Modifier.size(17.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        splitCompareMode = !splitCompareMode
+                        if (splitCompareMode) {
+                            zoomScale = 1f
+                            panOffset = Offset.Zero
+                            activeOverlay = StudioOverlayPanel.NONE
+                        }
+                    },
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(if (splitCompareMode) LumenSky.copy(alpha = 0.22f) else Color.Transparent)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Compare,
+                        contentDescription = "Before / After split compare",
+                        tint = if (splitCompareMode) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
 

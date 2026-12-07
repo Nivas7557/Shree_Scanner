@@ -143,6 +143,7 @@ fun CropMeshCanvas(
     var loupeNorm by remember { mutableStateOf<Offset?>(null) }
     var pointerScreenPos by remember { mutableStateOf<Offset?>(null) }
     var edgeAlignedNow by remember { mutableStateOf(false) }
+    var lastLockedMagnetPos by remember { mutableStateOf<Offset?>(null) }
     var lastSnapTickTime by remember { mutableLongStateOf(0L) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var justCompletedAiScan by remember { mutableStateOf(false) }
@@ -401,6 +402,7 @@ fun CropMeshCanvas(
                                     loupeNorm = norm
                                     pointerScreenPos = start
                                     edgeAlignedNow = false
+                                    lastLockedMagnetPos = null
                                 }
                             },
                             onDragEnd = {
@@ -408,47 +410,90 @@ fun CropMeshCanvas(
                                 loupeNorm = null
                                 pointerScreenPos = null
                                 edgeAlignedNow = false
+                                lastLockedMagnetPos = null
                             },
                             onDragCancel = {
                                 activeHandle = null
                                 loupeNorm = null
                                 pointerScreenPos = null
                                 edgeAlignedNow = false
+                                lastLockedMagnetPos = null
                             },
                             onDrag = { change, _ ->
                                 val handle = activeHandle ?: return@detectDragGestures
                                 change.consume()
                                 val pos = change.position
                                 val rawNorm = toNorm(pos)
+                                val m = currentMesh
 
-                                // Query dual-stage paper-contrast Magnet Engine for BOTH Magnet ON and Manual OFF modes!
+                                // Compute REAL local tilted edge direction (edgeDirX, edgeDirY) for orientation-aware C++ magnet!
+                                var edgeDirX = 0f
+                                var edgeDirY = 0f
+                                if (handle is ActiveHandle.EdgeNode && m.corners.size == 4) {
+                                    val sidePts = m.pointsForSide(handle.side)
+                                    val idx = sidePts.indexOfFirst { it.id == handle.id }
+                                    val (startC, endC) = when (handle.side) {
+                                        EdgeSide.TOP -> m.corners[0] to m.corners[1]
+                                        EdgeSide.RIGHT -> m.corners[1] to m.corners[2]
+                                        EdgeSide.BOTTOM -> m.corners[2] to m.corners[3]
+                                        EdgeSide.LEFT -> m.corners[3] to m.corners[0]
+                                    }
+                                    val prevPt = if (idx <= 0) startC else sidePts[idx - 1]
+                                    val nextPt = if (idx < 0 || idx == sidePts.lastIndex) endC else sidePts[idx + 1]
+                                    edgeDirX = nextPt.x - prevPt.x
+                                    edgeDirY = nextPt.y - prevPt.y
+                                }
+
+                                // Query orientation-aware paper-contrast Magnet Engine for BOTH Magnet ON and Manual OFF modes!
                                 val snap = NativeScannerEngine.snapPointToEdge(
                                     bitmap = sourceBitmap,
                                     normX = rawNorm.x,
                                     normY = rawNorm.y,
                                     handleType = handleTypeFor(handle),
-                                    radiusNorm = if (currentMagnetEnabled) 0.064f else 0.028f
+                                    radiusNorm = if (currentMagnetEnabled) 0.064f else 0.028f,
+                                    edgeDirX = edgeDirX,
+                                    edgeDirY = edgeDirY
                                 )
 
                                 val isLockedOnEdge: Boolean
                                 val rawTargetNorm: Offset
                                 if (currentMagnetEnabled) {
+                                    val prevLocked = lastLockedMagnetPos
                                     if (snap.snapped) {
                                         isLockedOnEdge = true
-                                        rawTargetNorm = Offset(snap.x, snap.y)
+                                        val candidate = Offset(snap.x, snap.y)
+                                        // Smooth hysteresis damping avoids micro-jitter when locked along an edge
+                                        rawTargetNorm = if (prevLocked != null &&
+                                            hypot(candidate.x - prevLocked.x, candidate.y - prevLocked.y) < 0.012f
+                                        ) {
+                                            Offset(
+                                                x = (prevLocked.x * 0.45f + candidate.x * 0.55f).coerceIn(0.005f, 0.995f),
+                                                y = (prevLocked.y * 0.45f + candidate.y * 0.55f).coerceIn(0.005f, 0.995f)
+                                            )
+                                        } else {
+                                            candidate
+                                        }
+                                        lastLockedMagnetPos = rawTargetNorm
+                                    } else if (prevLocked != null &&
+                                        hypot(rawNorm.x - prevLocked.x, rawNorm.y - prevLocked.y) < 0.018f
+                                    ) {
+                                        // Sticky magnetic hold inside release threshold prevents snap <-> unsnap flicker
+                                        isLockedOnEdge = true
+                                        rawTargetNorm = prevLocked
                                     } else {
                                         isLockedOnEdge = false
                                         rawTargetNorm = rawNorm
+                                        lastLockedMagnetPos = null
                                     }
                                 } else {
                                     // Manual Mode (Magnet OFF): never pull the user's finger,
                                     // but highlight GREEN whenever manual placement hits a true paper edge!
                                     rawTargetNorm = rawNorm
                                     isLockedOnEdge = snap.alignedOnEdge
+                                    lastLockedMagnetPos = null
                                 }
 
                                 // Stabilize locked magnetic positions to eliminate micro-jitter and keep edge knots smooth
-                                val m = currentMesh
                                 val finalNorm: Offset = if (currentMagnetEnabled && isLockedOnEdge && handle is ActiveHandle.EdgeNode) {
                                     val sidePts = m.pointsForSide(handle.side)
                                     val idx = sidePts.indexOfFirst { it.id == handle.id }
@@ -1278,8 +1323,9 @@ private fun computePchipSlopes1D(h: FloatArray, delta: FloatArray): FloatArray {
     return slope
 }
 
-// Arc-Length PCHIP-2D Hermite curve matching C++ evalBoundaryCurve pixel-for-pixel:
-// Smoothly blends curved segments into straight sub-segments on the SAME edge without wave overshoot.
+// Per-Segment Hybrid Straight/Curve Hermite matching C++ NormalCurveEdge & evalBoundaryCurve pixel-for-pixel:
+// Curved arcs (e.g. TL->1->2->3) render silky PCHIP Hermite while long unsubdivided inclined runs (e.g. 3->TR)
+// render as exact razor-straight lines with zero spline wave or overshoot.
 private fun sampleEdgeCurve(mesh: EdgeMesh, side: EdgeSide, samples: Int): List<Offset> {
     val c = mesh.corners
     val ctrl = when (side) {
@@ -1319,6 +1365,19 @@ private fun sampleEdgeCurve(mesh: EdgeMesh, side: EdgeSide, samples: Int): List<
     }
     s[n - 1] = 1f
 
+    // Identify straight sub-segments matching C++ NormalCurveEdge (long unsubdivided runs stay 100% straight!)
+    val isLinear = BooleanArray(segCount)
+    if (n >= 4) {
+        for (i in 0 until segCount) {
+            var minAdjH = 1f
+            if (i > 0) minAdjH = min(minAdjH, h[i - 1])
+            if (i + 1 < segCount) minAdjH = min(minAdjH, h[i + 1])
+            if (h[i] >= 0.36f || (h[i] >= 0.26f && h[i] >= 2.15f * minAdjH)) {
+                isLinear[i] = true
+            }
+        }
+    }
+
     val tx = computePchipSlopes1D(h, vx)
     val ty = computePchipSlopes1D(h, vy)
 
@@ -1327,6 +1386,10 @@ private fun sampleEdgeCurve(mesh: EdgeMesh, side: EdgeSide, samples: Int): List<
         if (dot > 0.9986f) {
             tx[k] = 0.5f * (vx[k - 1] + vx[k])
             ty[k] = 0.5f * (vy[k - 1] + vy[k])
+        } else if (isLinear[k - 1] != isLinear[k]) {
+            val linSeg = if (isLinear[k]) k else (k - 1)
+            tx[k] = vx[linSeg]
+            ty[k] = vy[linSeg]
         }
     }
     if (segCount >= 2 && (ux[0] * ux[1] + uy[0] * uy[1]) > 0.9986f) {
@@ -1349,17 +1412,23 @@ private fun sampleEdgeCurve(mesh: EdgeMesh, side: EdgeSide, samples: Int): List<
         }
         val span = max(1e-5f, s[seg + 1] - s[seg])
         val u = ((t - s[seg]) / span).coerceIn(0f, 1f)
-        val u2 = u * u
-        val u3 = u2 * u
 
-        val h00 = 2f * u3 - 3f * u2 + 1f
-        val h10 = (u3 - 2f * u2 + u) * span
-        val h01 = -2f * u3 + 3f * u2
-        val h11 = (u3 - u2) * span
-
-        val x = h00 * ctrl[seg].x + h10 * tx[seg] + h01 * ctrl[seg + 1].x + h11 * tx[seg + 1]
-        val y = h00 * ctrl[seg].y + h10 * ty[seg] + h01 * ctrl[seg + 1].y + h11 * ty[seg + 1]
-        Offset(x, y)
+        if (isLinear[seg]) {
+            Offset(
+                x = ctrl[seg].x + (ctrl[seg + 1].x - ctrl[seg].x) * u,
+                y = ctrl[seg].y + (ctrl[seg + 1].y - ctrl[seg].y) * u
+            )
+        } else {
+            val u2 = u * u
+            val u3 = u2 * u
+            val h00 = 2f * u3 - 3f * u2 + 1f
+            val h10 = (u3 - 2f * u2 + u) * span
+            val h01 = -2f * u3 + 3f * u2
+            val h11 = (u3 - u2) * span
+            val x = h00 * ctrl[seg].x + h10 * tx[seg] + h01 * ctrl[seg + 1].x + h11 * tx[seg + 1]
+            val y = h00 * ctrl[seg].y + h10 * ty[seg] + h01 * ctrl[seg + 1].y + h11 * ty[seg + 1]
+            Offset(x, y)
+        }
     }
 }
 

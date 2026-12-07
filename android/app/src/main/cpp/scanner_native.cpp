@@ -201,7 +201,7 @@ inline void computePchipSlopes(
     outSlope[n - 1] = endSlope(h[segCount - 1], h[segCount - 2], delta[segCount - 1], delta[segCount - 2]);
 }
 
-// Arc-Length Tangent-Clamped Hermite (PCHIP-2D) boundary evaluator:
+// Per-Segment Hybrid Straight/Curve Hermite (PCHIP-2D) boundary evaluator:
 // Smoothly blends curved sub-segments into straight stretches on the SAME edge with zero spline wave/overshoot.
 [[maybe_unused]] Pt evalBoundaryCurve(const std::vector<Pt>& pts, float t) {
     int n = static_cast<int>(pts.size());
@@ -244,16 +244,33 @@ inline void computePchipSlopes(
     }
     s[n - 1] = 1.0f;
 
+    // Identify straight sub-segments (e.g., long unsubdivided inclined run like 3 -> TR after curved TL->1->2->3)
+    std::vector<uint8_t> isLinear(segCount, 0);
+    if (n >= 4) {
+        for (int i = 0; i < segCount; ++i) {
+            float minAdjH = 1.0f;
+            if (i > 0) minAdjH = std::min(minAdjH, h[i - 1]);
+            if (i + 1 < segCount) minAdjH = std::min(minAdjH, h[i + 1]);
+            if (h[i] >= 0.36f || (h[i] >= 0.26f && h[i] >= 2.15f * minAdjH)) {
+                isLinear[i] = 1;
+            }
+        }
+    }
+
     std::vector<float> tx, ty;
     computePchipSlopes(h, vx, segCount, tx);
     computePchipSlopes(h, vy, segCount, ty);
 
-    // Collinearity straight-run lock: prevents curved segments from inducing micro-waves in straight stretches
+    // Collinearity & linear-junction lock: prevents curved segments from inducing waves in straight stretches
     for (int k = 1; k < n - 1; ++k) {
         float dot = ux[k - 1] * ux[k] + uy[k - 1] * uy[k];
         if (dot > 0.9986f) {
             tx[k] = 0.5f * (vx[k - 1] + vx[k]);
             ty[k] = 0.5f * (vy[k - 1] + vy[k]);
+        } else if (isLinear[k - 1] != isLinear[k]) {
+            int linSeg = isLinear[k] ? k : (k - 1);
+            tx[k] = vx[linSeg];
+            ty[k] = vy[linSeg];
         }
     }
     if (segCount >= 2 && (ux[0] * ux[1] + uy[0] * uy[1]) > 0.9986f) {
@@ -274,6 +291,14 @@ inline void computePchipSlopes(
     }
     float span = std::max(1e-5f, s[seg + 1] - s[seg]);
     float u = clampf((ct - s[seg]) / span, 0.0f, 1.0f);
+
+    if (isLinear[seg]) {
+        return {
+            pts[seg].x + (pts[seg + 1].x - pts[seg].x) * u,
+            pts[seg].y + (pts[seg + 1].y - pts[seg].y) * u
+        };
+    }
+
     float u2 = u * u;
     float u3 = u2 * u;
 
@@ -517,12 +542,10 @@ inline float sampleLowResBg(const std::vector<float>& bgLow, int lw, int lh, int
 }
 
 // Estimates fine deskew correction angle (in degrees) on a fast 1/4-res preview
-// Universal Projective-Normal 1D PCHIP Boundary Displacement:
-// Evaluates ONLY the signed perpendicular normal offset d(s) relative to the true projective homography edge
-// H(u,0) / H(u,1) / H(0,v) / H(1,v). Guarantees:
-// 1. ZERO tangential shear / tilt when knots are spaced asymmetrically on a perspective trapezoid
-// 2. EXACT 0.000000 displacement on straight collinear sub-segments (identical to pure 4-pt homography!)
-// 3. ~3x faster warping because PCHIP slopes are precomputed once per edge instead of per pixel.
+// Universal Per-Segment Hybrid Straight/Curve Projective-Normal Evaluator:
+// Evaluates ONLY the signed perpendicular normal offset d(s) relative to the true projective homography edge.
+// Independently classifies each sub-segment: curved stretches use smooth monotone PCHIP Hermite,
+// while flat or long unsubdivided inclined runs (e.g. 3 -> TR after curved TL->1->2->3) use exact linear lerp!
 struct NormalCurveEdge {
     Pt a{0.0f, 0.0f};
     Pt b{0.0f, 0.0f};
@@ -532,6 +555,7 @@ struct NormalCurveEdge {
     std::vector<float> sKnots;
     std::vector<float> dKnots;
     std::vector<float> slopes;
+    std::vector<uint8_t> isLinearSeg;
     bool active = false;
 };
 
@@ -596,11 +620,41 @@ NormalCurveEdge buildNormalCurveEdge(const std::vector<Pt>& ctrl) {
     }
     int segCount = n - 1;
     std::vector<float> h(segCount), delta(segCount);
+    edge.isLinearSeg.assign(segCount, 0);
     for (int i = 0; i < segCount; ++i) {
         h[i] = std::max(1e-4f, edge.sKnots[i + 1] - edge.sKnots[i]);
         delta[i] = (edge.dKnots[i + 1] - edge.dKnots[i]) / h[i];
     }
+
+    // Per-segment straight vs curve classification:
+    // 1. Both knots on chord -> exact straight line
+    // 2. Long unsubdivided run in a multi-knot edge (e.g., 3 -> TR after curved TL->1->2->3) -> exact straight line!
+    for (int i = 0; i < segCount; ++i) {
+        bool flatChord = (std::fabs(edge.dKnots[i]) < 0.0018f && std::fabs(edge.dKnots[i + 1]) < 0.0018f);
+        float minAdjH = 1.0f;
+        if (i > 0) minAdjH = std::min(minAdjH, h[i - 1]);
+        if (i + 1 < segCount) minAdjH = std::min(minAdjH, h[i + 1]);
+        bool longStraightRun = (n >= 4) && (h[i] >= 0.36f || (h[i] >= 0.26f && h[i] >= 2.15f * minAdjH));
+        if (flatChord || longStraightRun) {
+            edge.isLinearSeg[i] = 1;
+        }
+    }
+
     computePchipSlopes(h, delta, segCount, edge.slopes);
+
+    // Smoothly align slopes at curved <-> straight junctions so there is zero cubic overshoot
+    for (int k = 1; k < n - 1; ++k) {
+        if (edge.isLinearSeg[k - 1] != edge.isLinearSeg[k]) {
+            int linSeg = edge.isLinearSeg[k] ? k : (k - 1);
+            int curSeg = edge.isLinearSeg[k] ? (k - 1) : k;
+            if (delta[linSeg] * delta[curSeg] > 0.0f) {
+                edge.slopes[k] = delta[linSeg];
+            } else {
+                edge.slopes[k] = 0.0f;
+            }
+        }
+    }
+
     edge.active = true;
     return edge;
 }
@@ -622,16 +676,21 @@ inline Pt evalNormalEdgeDelta(const NormalCurveEdge& e, const Pt& projEdgePt) {
     }
     float span = std::max(1e-4f, e.sKnots[seg + 1] - e.sKnots[seg]);
     float u = clampf((s - e.sKnots[seg]) / span, 0.0f, 1.0f);
-    float u2 = u * u;
-    float u3 = u2 * u;
 
-    float h00 = 2.0f * u3 - 3.0f * u2 + 1.0f;
-    float h10 = (u3 - 2.0f * u2 + u) * span;
-    float h01 = -2.0f * u3 + 3.0f * u2;
-    float h11 = (u3 - u2) * span;
-
-    float d = h00 * e.dKnots[seg] + h10 * e.slopes[seg] +
-              h01 * e.dKnots[seg + 1] + h11 * e.slopes[seg + 1];
+    float d;
+    if (e.isLinearSeg[seg]) {
+        // Pure linear straight segment (zero bow/overshoot on inclined or flat straight runs)
+        d = e.dKnots[seg] + (e.dKnots[seg + 1] - e.dKnots[seg]) * u;
+    } else {
+        float u2 = u * u;
+        float u3 = u2 * u;
+        float h00 = 2.0f * u3 - 3.0f * u2 + 1.0f;
+        float h10 = (u3 - 2.0f * u2 + u) * span;
+        float h01 = -2.0f * u3 + 3.0f * u2;
+        float h11 = (u3 - u2) * span;
+        d = h00 * e.dKnots[seg] + h10 * e.slopes[seg] +
+            h01 * e.dKnots[seg + 1] + h11 * e.slopes[seg + 1];
+    }
     return {e.nx * d, e.ny * d};
 }
 
@@ -1379,8 +1438,8 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
     }
     AndroidBitmap_unlockPixels(env, bitmap);
 
-    // White-Border Full-Frame Bypass:
-    // Digital PDFs / already-cropped scans stay clean 8-point full frame (zero inward table cropping)
+    // White-Border Full-Frame Bypass (tightened against white desks/beds):
+    // Triggers ONLY on truly pure digital white PDF margins with negligible interior paper-shadow border.
     int rimTotal = 0;
     int rimWhite = 0;
     const int rimThick = std::max(2, std::min(w, h) / 48);
@@ -1392,13 +1451,31 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
                 float luma = 0.299f * r + 0.587f * g + 0.114f * b;
                 float chroma = std::max(r, std::max(g, b)) - std::min(r, std::min(g, b));
                 rimTotal++;
-                if (luma >= 205.0f && chroma <= 26.0f) rimWhite++;
+                if (luma >= 232.0f && chroma <= 12.0f) rimWhite++;
             }
         }
     }
-    if (rimTotal > 0 && static_cast<float>(rimWhite) / rimTotal >= 0.72f) {
-        const Pt fullQuad[4] = {{0.004f, 0.004f}, {0.996f, 0.004f}, {0.996f, 0.996f}, {0.004f, 0.996f}};
-        return makeFlat8Array(fullQuad);
+    if (rimTotal > 0 && static_cast<float>(rimWhite) / rimTotal >= 0.88f) {
+        // Verify outer 4%..18% ring does NOT contain a real photographed paper-on-white-table edge
+        int ringTotal = 0, ringEdges = 0;
+        int mIn = std::max(4, std::min(w, h) / 25);
+        int mOut = std::max(mIn + 4, std::min(w, h) / 6);
+        for (int y = mIn; y < h - mIn; y += 2) {
+            for (int x = mIn; x < w - mIn; x += 2) {
+                bool inOuterRing = (x < mOut || x >= w - mOut || y < mOut || y >= h - mOut);
+                if (!inOuterRing) continue;
+                int i = y * w + x;
+                float gx = std::fabs(rawR[i + 1] - rawR[i - 1]) + std::fabs(rawG[i + 1] - rawG[i - 1]);
+                float gy = std::fabs(rawR[i + w] - rawR[i - w]) + std::fabs(rawG[i + w] - rawG[i - w]);
+                ringTotal++;
+                if (gx + gy > 36.0f) ringEdges++;
+            }
+        }
+        float ringEdgeFrac = ringTotal > 0 ? static_cast<float>(ringEdges) / ringTotal : 0.0f;
+        if (ringEdgeFrac < 0.14f) {
+            const Pt fullQuad[4] = {{0.004f, 0.004f}, {0.996f, 0.004f}, {0.996f, 0.996f}, {0.004f, 0.996f}};
+            return makeFlat8Array(fullQuad);
+        }
     }
 
     // 3x3 Gaussian blur on RGB to suppress printed text strokes while preserving physical paper borders
@@ -2162,8 +2239,9 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
 
 // True Paper-Border Magnetic Snap & Manual Alignment Scorer:
 // handleType: 0=TL, 1=TR, 2=BR, 3=BL (corners), 4=Top, 5=Right, 6=Bottom, 7=Left (edges).
-// Averages multi-channel RGB gradients along long boundary segments so single text letters are
-// rejected and ONLY real paper edges/corners lock in!
+// Orientation-Aware (Angled) + Signed Paper-vs-Background Magnet Engine v3:
+// Samples multi-channel RGB gradients perpendicular to the ACTUAL tilted paper border (not just 0/90 deg!)
+// and verifies signed Inside-Paper vs Outside-Desk contrast so drop shadows & interior text lines are rejected!
 // Returns 4 floats: [snappedX, snappedY, edgeConfidence (0..1), directAlignmentScore (0..1)]
 extern "C" JNIEXPORT jfloatArray JNICALL
 Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeSnapPointToEdge(
@@ -2173,7 +2251,9 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeSnapPointToEdge(
     jfloat normX,
     jfloat normY,
     jfloat radiusNorm,
-    jint handleType
+    jint handleType,
+    jfloat edgeDirX,
+    jfloat edgeDirY
 ) {
     jfloat outArr[4] = {normX, normY, 0.0f, 0.0f};
 
@@ -2192,7 +2272,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeSnapPointToEdge(
     const int stride = static_cast<int>(info.stride);
     const uint8_t* srcBytes = static_cast<const uint8_t*>(pixels);
 
-    const float scale = std::min(1.0f, 480.0f / std::max(sw, sh));
+    const float scale = std::min(1.0f, 520.0f / std::max(sw, sh));
     const int w = std::max(80, static_cast<int>(sw * scale));
     const int h = std::max(80, static_cast<int>(sh * scale));
 
@@ -2200,7 +2280,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeSnapPointToEdge(
     const int cy = std::max(4, std::min(h - 5, static_cast<int>(normY * h + 0.5f)));
     const int searchR = std::max(6, static_cast<int>(radiusNorm * std::min(w, h)));
     const int barLen = std::max(10, std::min(w, h) / 22);
-    const int pad = barLen + 4;
+    const int pad = barLen + 6;
 
     int rx0 = std::max(0, cx - searchR - pad);
     int ry0 = std::max(0, cy - searchR - pad);
@@ -2209,14 +2289,14 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeSnapPointToEdge(
     int rw = rx1 - rx0 + 1;
     int rh = ry1 - ry0 + 1;
 
-    if (rw < 12 || rh < 12) {
+    if (rw < 14 || rh < 14) {
         AndroidBitmap_unlockPixels(env, bitmap);
         jfloatArray res = env->NewFloatArray(4);
         env->SetFloatArrayRegion(res, 0, 4, outArr);
         return res;
     }
 
-    std::vector<float> rR(rw * rh), rG(rw * rh), rB(rw * rh);
+    std::vector<float> rR(rw * rh), rG(rw * rh), rB(rw * rh), rL(rw * rh);
     for (int y = 0; y < rh; ++y) {
         int sy = std::min(sh - 1, static_cast<int>(((ry0 + y) + 0.5f) * sh / h));
         const uint8_t* row = srcBytes + sy * stride;
@@ -2227,65 +2307,153 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeSnapPointToEdge(
             rR[i] = p[0];
             rG[i] = p[1];
             rB[i] = p[2];
+            rL[i] = 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2];
         }
     }
     AndroidBitmap_unlockPixels(env, bitmap);
 
-    // Multi-channel local horizontal & vertical gradient magnitudes
-    auto gradV = [&](int lx, int ly) -> float {
-        if (lx <= 0 || lx >= rw - 1 || ly <= 1 || ly >= rh - 2) return 0.0f;
-        int up = (ly - 1) * rw + lx;
-        int dn = (ly + 1) * rw + lx;
-        float dr = std::fabs(rR[dn] - rR[up]);
-        float dg = std::fabs(rG[dn] - rG[up]);
-        float db = std::fabs(rB[dn] - rB[up]);
-        return std::max(dr, std::max(dg, db));
-    };
-    auto gradH = [&](int lx, int ly) -> float {
-        if (lx <= 1 || lx >= rw - 2 || ly <= 0 || ly >= rh - 1) return 0.0f;
-        int lf = ly * rw + (lx - 1);
-        int rt = ly * rw + (lx + 1);
-        float dr = std::fabs(rR[rt] - rR[lf]);
-        float dg = std::fabs(rG[rt] - rG[lf]);
-        float db = std::fabs(rB[rt] - rB[lf]);
-        return std::max(dr, std::max(dg, db));
+    // Safe nearest-sample helper inside ROI
+    auto sampleIdx = [&](float fx, float fy) -> int {
+        int ix = std::max(0, std::min(rw - 1, static_cast<int>(fx + 0.5f)));
+        int iy = std::max(0, std::min(rh - 1, static_cast<int>(fy + 0.5f)));
+        return iy * rw + ix;
     };
 
-    // Evaluates long-segment border coherence around local (lx, ly)
+    // Oriented perpendicular step gradient + signed inside-vs-outside bonus at (fx, fy)
+    // (nx, ny) points INWARD toward the paper interior
+    auto orientedEdgeResponse = [&](float fx, float fy, float nx, float ny, float& outInLuma, float& outOutLuma) -> float {
+        int in1 = sampleIdx(fx + nx * 1.5f, fy + ny * 1.5f);
+        int out1 = sampleIdx(fx - nx * 1.5f, fy - ny * 1.5f);
+        int in2 = sampleIdx(fx + nx * 3.5f, fy + ny * 3.5f);
+        int out2 = sampleIdx(fx - nx * 3.5f, fy - ny * 3.5f);
+
+        float rIn = 0.55f * rR[in1] + 0.45f * rR[in2];
+        float gIn = 0.55f * rG[in1] + 0.45f * rG[in2];
+        float bIn = 0.55f * rB[in1] + 0.45f * rB[in2];
+        float rOut = 0.55f * rR[out1] + 0.45f * rR[out2];
+        float gOut = 0.55f * rG[out1] + 0.45f * rG[out2];
+        float bOut = 0.55f * rB[out1] + 0.45f * rB[out2];
+
+        outInLuma = 0.55f * rL[in1] + 0.45f * rL[in2];
+        outOutLuma = 0.55f * rL[out1] + 0.45f * rL[out2];
+
+        float dr = std::fabs(rIn - rOut);
+        float dg = std::fabs(gIn - gOut);
+        float db = std::fabs(bIn - bOut);
+        return std::min(std::max(dr, std::max(dg, db)), 44.0f);
+    };
+
+    // Determine nominal tangent (tx, ty) in pixel space for edge handles (4=Top, 5=Right, 6=Bottom, 7=Left)
+    float baseTx = (handleType == 4 || handleType == 6) ? 1.0f : 0.0f;
+    float baseTy = (handleType == 4 || handleType == 6) ? 0.0f : 1.0f;
+    if (handleType >= 4 && std::hypot(edgeDirX, edgeDirY) > 0.05f) {
+        float px = edgeDirX * static_cast<float>(w);
+        float py = edgeDirY * static_cast<float>(h);
+        float pl = std::hypot(px, py);
+        if (pl > 1e-3f) {
+            baseTx = px / pl;
+            baseTy = py / pl;
+        }
+    }
+
+    auto makeInwardNormal = [&](float tx, float ty) -> std::pair<float, float> {
+        float nx = -ty;
+        float ny = tx;
+        // Flip so normal always points INTO the document interior
+        if (handleType == 4 && ny < 0.0f) { nx = -nx; ny = -ny; }       // Top -> downward
+        else if (handleType == 6 && ny > 0.0f) { nx = -nx; ny = -ny; }  // Bottom -> upward
+        else if (handleType == 7 && nx < 0.0f) { nx = -nx; ny = -ny; }  // Left -> rightward
+        else if (handleType == 5 && nx > 0.0f) { nx = -nx; ny = -ny; }  // Right -> leftward
+        return {nx, ny};
+    };
+
+    // Micro-angle fan (-6 deg, 0 deg, +6 deg) catches slight perspective/curve tilt automatically
+    const float cosA[3] = {0.9945f, 1.0f, 0.9945f};
+    const float sinA[3] = {-0.1045f, 0.0f, 0.1045f};
+
     auto scoreCandidate = [&](int lx, int ly) -> float {
-        if (handleType == 4 || handleType == 6) {
-            // Horizontal edge (Top/Bottom): average vertical gradient along a horizontal bar
-            float sum = 0.0f;
-            int cnt = 0;
-            for (int dx = -barLen; dx <= barLen; dx += 2) {
-                sum += std::min(gradV(lx + dx, ly), 40.0f);
-                cnt++;
+        if (handleType >= 4 && handleType <= 7) {
+            float bestAngleScore = 0.0f;
+            for (int a = 0; a < 3; ++a) {
+                float tx = baseTx * cosA[a] - baseTy * sinA[a];
+                float ty = baseTx * sinA[a] + baseTy * cosA[a];
+                std::pair<float, float> norm = makeInwardNormal(tx, ty);
+                float nx = norm.first;
+                float ny = norm.second;
+                float sumGrad = 0.0f;
+                float sumInL = 0.0f, sumOutL = 0.0f;
+                int cnt = 0;
+                for (int k = -barLen; k <= barLen; k += 2) {
+                    float fx = static_cast<float>(lx) + tx * static_cast<float>(k);
+                    float fy = static_cast<float>(ly) + ty * static_cast<float>(k);
+                    if (fx < 4.0f || fx >= rw - 4.0f || fy < 4.0f || fy >= rh - 4.0f) continue;
+                    float inL = 0.0f, outL = 0.0f;
+                    sumGrad += orientedEdgeResponse(fx, fy, nx, ny, inL, outL);
+                    sumInL += inL;
+                    sumOutL += outL;
+                    cnt++;
+                }
+                if (cnt < 3) continue;
+                float avgGrad = sumGrad / cnt;
+                float avgInL = sumInL / cnt;
+                float avgOutL = sumOutL / cnt;
+                // Signed Inside-Paper vs Outside-Desk multiplier:
+                // Rewards bright clean paper inside meeting darker desk/shadow outside,
+                // and suppresses uniform bright-to-bright interior text lines or dark-to-dark table shadows!
+                float signMult = 1.0f;
+                if (avgInL > 130.0f && avgInL > avgOutL + 7.0f) {
+                    signMult = 1.24f;
+                } else if (avgInL > 185.0f && avgOutL > 185.0f && std::fabs(avgInL - avgOutL) < 14.0f) {
+                    signMult = 0.52f;
+                } else if (avgOutL > avgInL + 12.0f && avgOutL > 155.0f) {
+                    // Penalize snapping to inverted shadow edge outside bright paper
+                    signMult = 0.68f;
+                }
+                float sc = avgGrad * signMult;
+                if (sc > bestAngleScore) bestAngleScore = sc;
             }
-            return sum / std::max(1, cnt);
-        } else if (handleType == 5 || handleType == 7) {
-            // Vertical edge (Right/Left): average horizontal gradient along a vertical bar
-            float sum = 0.0f;
-            int cnt = 0;
-            for (int dy = -barLen; dy <= barLen; dy += 2) {
-                sum += std::min(gradH(lx, ly + dy), 40.0f);
-                cnt++;
-            }
-            return sum / std::max(1, cnt);
+            return bestAngleScore;
         } else {
-            // Corner handle (0=TL, 1=TR, 2=BR, 3=BL): must have BOTH horizontal and vertical edge segments meeting!
-            int dirX = (handleType == 0 || handleType == 3) ? 1 : -1;
-            int dirY = (handleType == 0 || handleType == 1) ? 1 : -1;
-            float sumH = 0.0f, sumV = 0.0f;
-            int cnt = 0;
-            for (int k = 2; k <= barLen; k += 2) {
-                sumH += std::min(gradV(lx + dirX * k, ly), 40.0f);
-                sumV += std::min(gradH(lx, ly + dirY * k), 40.0f);
-                cnt++;
+            // Corner handle (0=TL, 1=TR, 2=BR, 3=BL): two tilted perspective arms + inside-quadrant contrast!
+            float armDirX = (handleType == 0 || handleType == 3) ? 1.0f : -1.0f;
+            float armDirY = (handleType == 0 || handleType == 1) ? 1.0f : -1.0f;
+            float bestCorner = 0.0f;
+            for (int a = 0; a < 3; ++a) {
+                float hTx = armDirX * cosA[a];
+                float hTy = armDirX * sinA[a];
+                float hNx = 0.0f, hNy = armDirY; // inward toward page
+
+                float vTx = -armDirY * sinA[a];
+                float vTy = armDirY * cosA[a];
+                float vNx = armDirX, vNy = 0.0f; // inward toward page
+
+                float sumH = 0.0f, sumV = 0.0f;
+                float inL = 0.0f, outL = 0.0f;
+                int cnt = 0;
+                for (int k = 2; k <= barLen; k += 2) {
+                    float hfx = lx + hTx * k, hfy = ly + hTy * k;
+                    float vfx = lx + vTx * k, vfy = ly + vTy * k;
+                    if (hfx >= 4 && hfx < rw - 4 && hfy >= 4 && hfy < rh - 4 &&
+                        vfx >= 4 && vfx < rw - 4 && vfy >= 4 && vfy < rh - 4) {
+                        float i1, o1, i2, o2;
+                        sumH += orientedEdgeResponse(hfx, hfy, hNx, hNy, i1, o1);
+                        sumV += orientedEdgeResponse(vfx, vfy, vNx, vNy, i2, o2);
+                        inL += 0.5f * (i1 + i2);
+                        outL += 0.5f * (o1 + o2);
+                        cnt++;
+                    }
+                }
+                if (cnt < 2) continue;
+                float avgH = sumH / cnt;
+                float avgV = sumV / cnt;
+                float avgInL = inL / cnt;
+                float avgOutL = outL / cnt;
+                float signMult = (avgInL > 125.0f && avgInL > avgOutL + 6.0f) ? 1.22f
+                    : ((avgInL > 185.0f && avgOutL > 185.0f && std::fabs(avgInL - avgOutL) < 14.0f) ? 0.55f : 1.0f);
+                float sc = std::sqrt(std::max(0.0f, avgH * avgV)) * signMult;
+                if (sc > bestCorner) bestCorner = sc;
             }
-            float avgH = sumH / std::max(1, cnt);
-            float avgV = sumV / std::max(1, cnt);
-            // Geometric mean forces BOTH corner arms to be real paper borders!
-            return std::sqrt(std::max(0.0f, avgH * avgV));
+            return bestCorner;
         }
     };
 
@@ -2298,15 +2466,14 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeSnapPointToEdge(
 
     for (int dy = -searchR; dy <= searchR; ++dy) {
         int ly = lcy + dy;
-        if (ly < 2 || ly >= rh - 2) continue;
+        if (ly < 3 || ly >= rh - 3) continue;
         for (int dx = -searchR; dx <= searchR; ++dx) {
             if (dx * dx + dy * dy > searchR * searchR) continue;
             int lx = lcx + dx;
-            if (lx < 2 || lx >= rw - 2) continue;
+            if (lx < 3 || lx >= rw - 3) continue;
             float raw = scoreCandidate(lx, ly);
             float dist = std::hypot(static_cast<float>(dx), static_cast<float>(dy));
-            // Gentle distance falloff prefers the closest strong paper edge to the user's finger
-            float weight = 1.0f - 0.30f * (dist / std::max(1, searchR));
+            float weight = 1.0f - 0.28f * (dist / std::max(1, searchR));
             float sc = raw * weight;
             if (sc > bestWeighted) {
                 bestWeighted = sc;
@@ -2317,15 +2484,13 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeSnapPointToEdge(
         }
     }
 
-    // Threshold: continuous paper border average RGB gradient >= 7.5
-    float confidence = clampf((bestRaw - 6.5f) / 16.0f, 0.0f, 1.0f);
+    // Threshold: continuous paper border average oriented RGB gradient >= 7.5
+    float confidence = clampf((bestRaw - 6.8f) / 16.5f, 0.0f, 1.0f);
     if (confidence > 0.25f) {
         outArr[0] = clampf(static_cast<float>(rx0 + bestLx) / static_cast<float>(w), 0.005f, 0.995f);
         outArr[1] = clampf(static_cast<float>(ry0 + bestLy) / static_cast<float>(h), 0.005f, 0.995f);
         outArr[2] = confidence;
 
-        // Direct alignment score for Manual Mode (Magnet OFF):
-        // Lights up GREEN when user's manual finger sits right on top of the detected paper edge!
         float distPx = std::hypot(static_cast<float>(bestLx - lcx), static_cast<float>(bestLy - lcy));
         float alignTolPx = std::max(4.0f, std::min(w, h) * 0.015f);
         if (distPx <= alignTolPx) {
@@ -2529,17 +2694,43 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
         levelSlantedTextBands(warpedRGB, gray, dw, dh);
     }
 
-    // Stage 3: Precompute tight edge-preserving illumination background
+    // Stage 3: Precompute Per-Channel RGB Local Paper Background (eliminates blue/yellow/grey paper tint!)
+    // + Sauvola Variance Integral for spotless speckle-free B&W Crisp
     std::vector<double> integral;
+    std::vector<double> sqIntegral;
     std::vector<float> localBg;
+    std::vector<float> localBgR, localBgG, localBgB;
     int bgW = 0, bgH = 0;
 
     if (filterMode != 0) {
         buildIntegral(gray, dw, dh, integral);
         estimateLocalPaperBg(gray, dw, dh, localBg, bgW, bgH);
+
+        // Per-Channel RGB Paper Background for Printer Pro (5), Magic Color (1), and OCR Clean (6)
+        if (filterMode == 5 || filterMode == 1 || filterMode == 6) {
+            std::vector<float> planeR(dw * dh), planeG(dw * dh), planeB(dw * dh);
+            for (int i = 0; i < dw * dh; ++i) {
+                planeR[i] = warpedRGB[i * 3];
+                planeG[i] = warpedRGB[i * 3 + 1];
+                planeB[i] = warpedRGB[i * 3 + 2];
+            }
+            int tmpW = 0, tmpH = 0;
+            estimateLocalPaperBg(planeR, dw, dh, localBgR, bgW, bgH);
+            estimateLocalPaperBg(planeG, dw, dh, localBgG, tmpW, tmpH);
+            estimateLocalPaperBg(planeB, dw, dh, localBgB, tmpW, tmpH);
+        }
+
+        // Sauvola local-variance integral of squares for B&W Crisp (2)
+        if (filterMode == 2) {
+            std::vector<float> graySq(dw * dh);
+            for (int i = 0; i < dw * dh; ++i) {
+                graySq[i] = gray[i] * gray[i];
+            }
+            buildIntegral(graySq, dw, dh, sqIntegral);
+        }
     }
 
-    int bwRadius = std::max(14, static_cast<int>(std::min(dw, dh) * 0.028f));
+    int bwRadius = std::max(14, static_cast<int>(std::min(dw, dh) * 0.026f));
     float contrastFactor = (100.0f + contrast) / 100.0f;
     float brightOffset = brightness * 1.35f;
 
@@ -2557,45 +2748,57 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
             float outR = r, outG = g, outB = b;
 
             if (filterMode == 5) {
-                // PRINTER PRO v4 + Smooth Color-Ink & Official Seal Shield:
-                // Dual-scale Retinex illumination -> pure snow-white paper background,
-                // seamless chroma blend protecting thin blue/green cursive pen strokes & official seals,
-                // and crisp anti-aliased jet-black printed typography.
-                float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
-                float ratio = luma / std::max(58.0f, bg);
-                float gain = 255.0f / std::max(64.0f, bg);
+                // PRINTER PRO v5 (Per-Channel RGB Retinex + Official Seal & Blue-Pen Shield):
+                // Independently neutralizes blue/yellow/grey tinted paper to 100% pure snow-white (chroma -> 0)
+                // while keeping genuine blue/green pen handwriting & purple/red stamps crisp and vivid!
+                float bgR = std::max(54.0f, sampleLowResBg(localBgR, bgW, bgH, x, y, dw, dh));
+                float bgG = std::max(54.0f, sampleLowResBg(localBgG, bgW, bgH, x, y, dw, dh));
+                float bgB = std::max(54.0f, sampleLowResBg(localBgB, bgW, bgH, x, y, dw, dh));
 
-                float nr = clampf(r * gain, 0.0f, 255.0f);
-                float ng = clampf(g * gain, 0.0f, 255.0f);
-                float nb = clampf(b * gain, 0.0f, 255.0f);
+                float rRat = r / bgR;
+                float gRat = g / bgG;
+                float bRat = b / bgB;
+
+                float nr = clampf(rRat * 255.0f, 0.0f, 255.0f);
+                float ng = clampf(gRat * 255.0f, 0.0f, 255.0f);
+                float nb = clampf(bRat * 255.0f, 0.0f, 255.0f);
+
                 float maxC = std::max(nr, std::max(ng, nb));
                 float minC = std::min(nr, std::min(ng, nb));
                 float normChroma = maxC - minC;
 
-                if (ratio >= 0.885f && normChroma < 14.0f) {
-                    // Pure snow-white paper background (zero grain, zero crease or shadow tint)
+                // Blend luminance ratio with minimum-channel ratio so light blue/purple ink strokes stay crisp
+                float lumaRatio = (0.299f * rRat + 0.587f * gRat + 0.114f * bRat);
+                float minRatio = std::min(rRat, std::min(gRat, bRat));
+                float ratio = (normChroma > 16.0f)
+                    ? (lumaRatio * 0.62f + minRatio * 0.38f)
+                    : lumaRatio;
+
+                if (ratio >= 0.875f && normChroma < 16.0f) {
+                    // Pure snow-white flatbed paper (zero blue/yellow tint, zero crease shadow)
                     outR = 255.0f;
                     outG = 255.0f;
                     outB = 255.0f;
                 } else {
-                    // Laser black ink curve (anti-aliased, preserves delicate serifs)
-                    float tBlack = clampf((ratio - 0.50f) / 0.385f, 0.0f, 1.0f);
+                    // Laser jet-black printed typography curve (anti-aliased, preserves fine serifs)
+                    float tBlack = clampf((ratio - 0.48f) / 0.395f, 0.0f, 1.0f);
                     float smoothBlack = tBlack * tBlack * (3.0f - 2.0f * tBlack);
                     float inkGray = 6.0f + smoothBlack * 249.0f;
 
-                    // Smooth chromatic ink preservation (zero hard cutoff jitter on thin blue pen strokes!)
-                    float cw = clampf((normChroma - 13.0f) / 13.0f, 0.0f, 1.0f);
+                    // Smooth chromatic ink & stamp preservation (activates ONLY on true relative chroma vs paper!)
+                    float cw = clampf((normChroma - 15.0f) / 16.0f, 0.0f, 1.0f);
                     cw = cw * cw * (3.0f - 2.0f * cw);
-                    if (ratio >= 0.945f) {
-                        float fade = clampf((0.975f - ratio) / 0.030f, 0.0f, 1.0f);
+                    if (ratio >= 0.915f) {
+                        float fade = clampf((0.955f - ratio) / 0.040f, 0.0f, 1.0f);
                         cw *= fade;
                     }
 
                     if (cw > 0.005f) {
                         float meanC = (nr + ng + nb) / 3.0f;
-                        float colR = clampf(meanC + (nr - meanC) * 1.46f - 6.0f, 0.0f, 255.0f);
-                        float colG = clampf(meanC + (ng - meanC) * 1.46f - 6.0f, 0.0f, 255.0f);
-                        float colB = clampf(meanC + (nb - meanC) * 1.46f - 6.0f, 0.0f, 255.0f);
+                        // Rich, legible pen & rubber-stamp color without glowing cyan smudges
+                        float colR = clampf(meanC + (nr - meanC) * 1.38f - 8.0f, 0.0f, 255.0f);
+                        float colG = clampf(meanC + (ng - meanC) * 1.38f - 8.0f, 0.0f, 255.0f);
+                        float colB = clampf(meanC + (nb - meanC) * 1.38f - 8.0f, 0.0f, 255.0f);
                         outR = inkGray + (colR - inkGray) * cw;
                         outG = inkGray + (colG - inkGray) * cw;
                         outB = inkGray + (colB - inkGray) * cw;
@@ -2606,19 +2809,19 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                     }
                 }
             } else if (filterMode == 6) {
-                // AI INK-PRESERVING OCR RENDER v2:
-                // Extracts minimum-channel chromatic darkness so blue/green/purple cursive handwriting
-                // becomes just as dark, continuous, and crisp as black printed text against clean white paper!
-                float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
-                float gain = 255.0f / std::max(60.0f, bg);
-                float nr = clampf(r * gain, 0.0f, 255.0f);
-                float ng = clampf(g * gain, 0.0f, 255.0f);
-                float nb = clampf(b * gain, 0.0f, 255.0f);
-                float normLuma = clampf(luma * gain, 0.0f, 255.0f);
+                // AI INK-PRESERVING OCR RENDER v3 (Per-Channel RGB Normalized):
+                // Eliminates colored paper casts while making blue/green/purple cursive handwriting just as
+                // dark, continuous, and crisp as black printed text against clean white paper!
+                float bgR = std::max(54.0f, sampleLowResBg(localBgR, bgW, bgH, x, y, dw, dh));
+                float bgG = std::max(54.0f, sampleLowResBg(localBgG, bgW, bgH, x, y, dw, dh));
+                float bgB = std::max(54.0f, sampleLowResBg(localBgB, bgW, bgH, x, y, dw, dh));
+                float nr = clampf((r / bgR) * 255.0f, 0.0f, 255.0f);
+                float ng = clampf((g / bgG) * 255.0f, 0.0f, 255.0f);
+                float nb = clampf((b / bgB) * 255.0f, 0.0f, 255.0f);
+                float normLuma = 0.299f * nr + 0.587f * ng + 0.114f * nb;
                 float minCh = std::min(nr, std::min(ng, nb));
                 float chroma = std::max(nr, std::max(ng, nb)) - minCh;
 
-                // Darken colored pen strokes proportionally to chromaticity without breaking anti-aliasing
                 float inkLuma = (chroma > 14.0f)
                     ? std::min(normLuma, minCh * 0.72f + normLuma * 0.28f)
                     : normLuma;
@@ -2627,40 +2830,64 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                 if (inkLuma >= 228.0f && chroma < 16.0f) {
                     v = 255.0f;
                 } else {
-                    // Gentle contrast stretch keeping cursive loops & lowercase tails intact
                     v = clampf((inkLuma - 122.0f) * 1.24f + 132.0f, 0.0f, 255.0f);
                 }
                 outR = v;
                 outG = v;
                 outB = v;
             } else if (filterMode == 1) {
-                // MAGIC COLOR v2 (Retinex Flatbed Vivid + Soft Glare Guard):
-                // Removes shadows & yellow casts while keeping photos, IDs, and official seals vibrant
-                float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
-                float ratio = luma / std::max(58.0f, bg);
-                float gain = 252.0f / std::max(64.0f, bg);
-                float nr = clampf(r * gain, 0.0f, 255.0f);
-                float ng = clampf(g * gain, 0.0f, 255.0f);
-                float nb = clampf(b * gain, 0.0f, 255.0f);
+                // MAGIC COLOR v3 (Per-Channel White-Balanced Flatbed Vivid):
+                // Neutralizes blue/yellow paper cast & indoor lighting while keeping photos, IDs, and seals rich!
+                float bgL = std::max(58.0f, sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh));
+                float bgR = std::max(54.0f, sampleLowResBg(localBgR, bgW, bgH, x, y, dw, dh));
+                float bgG = std::max(54.0f, sampleLowResBg(localBgG, bgW, bgH, x, y, dw, dh));
+                float bgB = std::max(54.0f, sampleLowResBg(localBgB, bgW, bgH, x, y, dw, dh));
+
+                // 82% per-channel white balance + 18% luminance anchor keeps skin tones & ID photos natural
+                float effBgR = bgR * 0.82f + bgL * 0.18f;
+                float effBgG = bgG * 0.82f + bgL * 0.18f;
+                float effBgB = bgB * 0.82f + bgL * 0.18f;
+
+                float nr = clampf((r / effBgR) * 252.0f, 0.0f, 255.0f);
+                float ng = clampf((g / effBgG) * 252.0f, 0.0f, 255.0f);
+                float nb = clampf((b / effBgB) * 252.0f, 0.0f, 255.0f);
+                float normL = 0.299f * nr + 0.587f * ng + 0.114f * nb;
                 float normChroma = std::max(nr, std::max(ng, nb)) - std::min(nr, std::min(ng, nb));
 
-                if (ratio >= 0.895f && normChroma < 16.0f) {
-                    float t = clampf((ratio - 0.895f) / 0.055f, 0.0f, 1.0f);
+                if (normL >= 224.0f && normChroma < 18.0f) {
+                    float t = clampf((normL - 224.0f) / 16.0f, 0.0f, 1.0f);
                     nr += (255.0f - nr) * t;
                     ng += (255.0f - ng) * t;
                     nb += (255.0f - nb) * t;
                 }
                 float meanC = (nr + ng + nb) / 3.0f;
-                outR = clampf(((meanC + (nr - meanC) * 1.28f) - 128.0f) * 1.18f + 130.0f, 0.0f, 255.0f);
-                outG = clampf(((meanC + (ng - meanC) * 1.28f) - 128.0f) * 1.18f + 130.0f, 0.0f, 255.0f);
-                outB = clampf(((meanC + (nb - meanC) * 1.28f) - 128.0f) * 1.18f + 130.0f, 0.0f, 255.0f);
+                outR = clampf(((meanC + (nr - meanC) * 1.24f) - 128.0f) * 1.15f + 130.0f, 0.0f, 255.0f);
+                outG = clampf(((meanC + (ng - meanC) * 1.24f) - 128.0f) * 1.15f + 130.0f, 0.0f, 255.0f);
+                outB = clampf(((meanC + (nb - meanC) * 1.24f) - 128.0f) * 1.15f + 130.0f, 0.0f, 255.0f);
             } else if (filterMode == 2) {
-                // B&W CRISP: Adaptive local threshold for pure high-contrast monochrome
+                // B&W CRISP v2 (Sauvola Adaptive Local-Variance Threshold):
+                // Uses local mean & standard deviation so flat/textured paper backgrounds stay 100% spotless white
+                // (zero salt-and-pepper noise dots!) while thin text & blue pen ink stay jet-black!
                 float localMean = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, bwRadius));
+                float localMeanSq = static_cast<float>(queryIntegralMean(sqIntegral, dw, dh, x, y, bwRadius));
+                float variance = std::max(0.0f, localMeanSq - localMean * localMean);
+                float stdDev = std::sqrt(variance);
                 float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
-                float ref = std::min(bg, localMean * 1.05f);
-                float diff = ref - luma;
-                float t = clampf((diff - 10.0f) / 14.0f, 0.0f, 1.0f);
+
+                // Sauvola threshold: drops safely below localMean in low-variance paper regions
+                float sauvolaT = localMean * (1.0f + 0.28f * ((stdDev / 128.0f) - 1.0f));
+                // Guard against high-contrast ink bleeding or faint fold triggers
+                float maxAllowedT = std::min(bg * 0.90f, localMean - 10.0f);
+                float thresh = std::min(sauvolaT, maxAllowedT);
+
+                // Include minimum RGB channel lightly so blue ballpoint ink doesn't drop out in B&W
+                float minRgb = std::min(r, std::min(g, b));
+                float effLuma = std::min(luma, luma * 0.72f + minRgb * 0.28f);
+
+                // Smooth 10-level anti-aliased transition eliminates jagged stair-step text edges
+                float diff = thresh - effLuma;
+                float t = clampf((diff + 4.0f) / 12.0f, 0.0f, 1.0f);
+                t = t * t * (3.0f - 2.0f * t);
                 float v = 255.0f * (1.0f - t);
                 outR = v;
                 outG = v;

@@ -75,14 +75,17 @@ object NativeScannerEngine {
         maskH: Int
     ): FloatArray
 
-    // Evaluates nearby paper border gradient for magnetic snapping & manual green-alignment feedback
+    // Evaluates nearby paper border gradient for orientation-aware magnetic snapping & manual green-alignment feedback
     // handleType: 0=TL, 1=TR, 2=BR, 3=BL, 4=Top, 5=Right, 6=Bottom, 7=Left
+    // edgeDirX/edgeDirY: normalized tangent vector of the tilted edge (0,0 = auto axis-aligned fallback)
     external fun nativeSnapPointToEdge(
         bitmap: Bitmap,
         normX: Float,
         normY: Float,
         radiusNorm: Float,
-        handleType: Int
+        handleType: Int,
+        edgeDirX: Float,
+        edgeDirY: Float
     ): FloatArray
 
     // Analyzes raw CameraX Y-plane bytes directly in C++ for live polygon overlay & focus sharpness guard
@@ -450,13 +453,15 @@ object NativeScannerEngine {
         normX: Float,
         normY: Float,
         handleType: Int,
-        radiusNorm: Float = 0.055f
+        radiusNorm: Float = 0.055f,
+        edgeDirX: Float = 0f,
+        edgeDirY: Float = 0f
     ): MagnetSnapResult {
         val rgba = ensureArgb8888(bitmap)
         try {
             val isMagnetPullMode = radiusNorm >= 0.04f
             val stage1Radius = if (isMagnetPullMode) max(radiusNorm, 0.064f) else radiusNorm
-            val raw1 = nativeSnapPointToEdge(rgba, normX, normY, stage1Radius, handleType)
+            val raw1 = nativeSnapPointToEdge(rgba, normX, normY, stage1Radius, handleType, edgeDirX, edgeDirY)
             if (raw1.size < 4) return MagnetSnapResult(normX, normY, 0f, 0f)
 
             var bestX = raw1[0]
@@ -466,7 +471,7 @@ object NativeScannerEngine {
 
             // Stage 2: Sub-pixel precision refinement around strong coarse lock
             if (isMagnetPullMode && bestConf >= 0.28f) {
-                val raw2 = nativeSnapPointToEdge(rgba, bestX, bestY, 0.018f, handleType)
+                val raw2 = nativeSnapPointToEdge(rgba, bestX, bestY, 0.018f, handleType, edgeDirX, edgeDirY)
                 if (raw2.size >= 4 && raw2[2] >= bestConf * 0.82f) {
                     bestX = raw2[0]
                     bestY = raw2[1]

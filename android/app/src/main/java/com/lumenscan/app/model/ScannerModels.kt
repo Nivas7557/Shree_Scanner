@@ -241,7 +241,9 @@ data class AppSettings(
     val binValidityDays: Int = 30,
     val libraryGridView: Boolean = false,
     // Optional Biometric/PIN protection for the ⭐ Important tab
-    val importantLockEnabled: Boolean = false
+    val importantLockEnabled: Boolean = false,
+    // Persisted Camera2 capture resolution id (e.g. "3264x2448"); empty = Top 2nd device resolution
+    val captureResolutionId: String = ""
 )
 
 data class ScanPage(
