@@ -57,8 +57,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumenscan.app.model.ScanPage
+import com.lumenscan.app.ui.theme.GlossPanel
 import com.lumenscan.app.ui.theme.LocalGlossPalette
-import com.lumenscan.app.ui.theme.LumenGlossCard
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
@@ -78,6 +78,7 @@ fun ScannerHubScreen(
     inProgressTitle: String,
     inProgressStageLabel: String,
     selectedResolutionId: String,
+    darkTheme: Boolean = false,
     onResumeInProgress: () -> Unit,
     onDiscardInProgress: () -> Unit,
     onStartFreshScan: (saveCurrentDraftToLibrary: Boolean) -> Unit,
@@ -159,15 +160,15 @@ fun ScannerHubScreen(
             }
 
             if (inProgressPages.isNotEmpty()) {
-                LumenGlossCard(
+                GlossPanel(
+                    darkTheme = darkTheme,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onResumeInProgress()
                         },
-                    cornerRadius = 18.dp,
-                    elevated = true
+                    cornerRadius = 18.dp
                 ) {
                     Row(
                         modifier = Modifier
@@ -181,7 +182,7 @@ fun ScannerHubScreen(
                             modifier = Modifier
                                 .size(width = 62.dp, height = 82.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(gloss.chipBg)
+                                .background(gloss.surfaceVariant)
                                 .border(1.dp, accent.copy(alpha = 0.32f), RoundedCornerShape(12.dp)),
                             contentAlignment = Alignment.Center
                         ) {
@@ -270,7 +271,8 @@ fun ScannerHubScreen(
                     }
                 }
             } else {
-                LumenGlossCard(
+                GlossPanel(
+                    darkTheme = darkTheme,
                     modifier = Modifier.fillMaxWidth(),
                     cornerRadius = 16.dp
                 ) {
@@ -396,7 +398,8 @@ fun ScannerHubScreen(
                 }
 
                 // Import Card (matches Home style)
-                LumenGlossCard(
+                GlossPanel(
+                    darkTheme = darkTheme,
                     modifier = Modifier
                         .weight(1f)
                         .height(128.dp)
@@ -404,8 +407,7 @@ fun ScannerHubScreen(
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onImportFiles()
                         },
-                    cornerRadius = 18.dp,
-                    elevated = true
+                    cornerRadius = 18.dp
                 ) {
                     Column(
                         modifier = Modifier

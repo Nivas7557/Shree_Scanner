@@ -233,7 +233,7 @@ fun DocumentExportHubScreen(
 
     val cardBg = glossPalette.panelTop
     val sheetBg = glossPalette.panelBottom.copy(alpha = 0.96f)
-    val subtleFill = if (darkTheme) glossPalette.panelBottom.copy(alpha = 0.85f) else glossPalette.bgMid.copy(alpha = 0.72f)
+    val subtleFill = if (darkTheme) glossPalette.panelBottom.copy(alpha = 0.85f) else glossPalette.surfaceVariant.copy(alpha = 0.72f)
     val borderCol = glossPalette.rimTop
 
     Box(modifier = Modifier.fillMaxSize()) {

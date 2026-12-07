@@ -1627,6 +1627,7 @@ class MainActivity : ComponentActivity() {
                                                 inProgressTitle = documentTitle,
                                                 inProgressStageLabel = stageLabel,
                                                 selectedResolutionId = appSettings.captureResolutionId,
+                                                darkTheme = appSettings.darkTheme,
                                                 onResumeInProgress = {
                                                     if (pages.isNotEmpty()) {
                                                         scannerStage = when (lastWorkStage) {
