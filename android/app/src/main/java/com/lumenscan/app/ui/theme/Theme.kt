@@ -161,82 +161,83 @@ fun resolveGlossPalette(style: GlossThemeStyle, darkTheme: Boolean): GlossPalett
             )
         }
     } else {
+        // Eye-comfort tinted glossy light palettes (zero harsh pure-white glare, rich frosted depth)
         when (style) {
             GlossThemeStyle.LIQUID_GLASS -> GlossPalette(
                 accent = SeedLiquidSkyDeep,
                 accentDeep = Color(0xFF0369A1),
                 secondaryGlow = SeedLiquidSky,
-                bgBase = Color(0xFFF2F7FC),
-                surfaceBase = Color(0xFFFFFFFF),
-                surfaceVariant = Color(0xFFE3EEF8),
-                panelTop = Color(0xF4FFFFFF),
-                panelBottom = Color(0xE4ECF5FD),
-                specularTop = Color(0xB8FFFFFF),
-                rimTop = Color(0xE6FFFFFF),
-                rimBottom = Color(0x6694B8D8),
-                ambientPrimary = Color(0x2838BDF8),
-                ambientSecondary = Color(0x1E0EA5E9),
-                chromeBgTop = Color(0xF2FFFFFF),
-                chromeBgBottom = Color(0xEAF0F6FC),
-                navPillFill = Color(0x240284C7),
-                navPillBorder = Color(0x660284C7)
+                bgBase = Color(0xFFDCE9F5),
+                surfaceBase = Color(0xFFEAF2FA),
+                surfaceVariant = Color(0xFFD0E3F4),
+                panelTop = Color(0xF0F1F7FD),
+                panelBottom = Color(0xE8D8E8F7),
+                specularTop = Color(0xA8FFFFFF),
+                rimTop = Color(0xCCFFFFFF),
+                rimBottom = Color(0x886EA6D4),
+                ambientPrimary = Color(0x4A0EA5E9),
+                ambientSecondary = Color(0x3A38BDF8),
+                chromeBgTop = Color(0xF2E5F0FA),
+                chromeBgBottom = Color(0xECD4E5F5),
+                navPillFill = Color(0x2E0284C7),
+                navPillBorder = Color(0x780284C7)
             )
             GlossThemeStyle.NEON_CYBER -> GlossPalette(
                 accent = Color(0xFF0284C7),
                 accentDeep = Color(0xFF0369A1),
                 secondaryGlow = Color(0xFF06B6D4),
-                bgBase = Color(0xFFECF8FE),
-                surfaceBase = Color(0xFFFFFFFF),
-                surfaceVariant = Color(0xFFD9F2FC),
-                panelTop = Color(0xF5FFFFFF),
-                panelBottom = Color(0xE4E2F6FF),
-                specularTop = Color(0xCCFFFFFF),
-                rimTop = Color(0x9906B6D4),
-                rimBottom = Color(0x520284C7),
-                ambientPrimary = Color(0x3206B6D4),
-                ambientSecondary = Color(0x2638BDF8),
-                chromeBgTop = Color(0xF4FFFFFF),
-                chromeBgBottom = Color(0xECE6F7FF),
-                navPillFill = Color(0x2806B6D4),
-                navPillBorder = Color(0x8806B6D4)
+                bgBase = Color(0xFFD4ECF5),
+                surfaceBase = Color(0xFFE4F4FA),
+                surfaceVariant = Color(0xFFC3E6F4),
+                panelTop = Color(0xF0ECF8FD),
+                panelBottom = Color(0xE8CBEAF6),
+                specularTop = Color(0xB4FFFFFF),
+                rimTop = Color(0xB806B6D4),
+                rimBottom = Color(0x780284C7),
+                ambientPrimary = Color(0x5206B6D4),
+                ambientSecondary = Color(0x3E38BDF8),
+                chromeBgTop = Color(0xF2DFEFF7),
+                chromeBgBottom = Color(0xECC8E7F4),
+                navPillFill = Color(0x3206B6D4),
+                navPillBorder = Color(0x9406B6D4)
             )
             GlossThemeStyle.AURORA_EMERALD -> GlossPalette(
                 accent = Color(0xFF059669),
                 accentDeep = Color(0xFF047857),
                 secondaryGlow = Color(0xFF14B8A6),
-                bgBase = Color(0xFFEEFBF6),
-                surfaceBase = Color(0xFFFFFFFF),
-                surfaceVariant = Color(0xFFDDF5EC),
-                panelTop = Color(0xF5FFFFFF),
-                panelBottom = Color(0xE4E7F9F1),
-                specularTop = Color(0xCCFFFFFF),
-                rimTop = Color(0x8010B981),
-                rimBottom = Color(0x4D059669),
-                ambientPrimary = Color(0x2A10B981),
-                ambientSecondary = Color(0x2014B8A6),
-                chromeBgTop = Color(0xF4FFFFFF),
-                chromeBgBottom = Color(0xECE9F9F2),
-                navPillFill = Color(0x24059669),
-                navPillBorder = Color(0x75059669)
+                bgBase = Color(0xFFD5EDE4),
+                surfaceBase = Color(0xFFE6F5EF),
+                surfaceVariant = Color(0xFFC5E7DA),
+                panelTop = Color(0xF0EEF9F5),
+                panelBottom = Color(0xE8CEEBE0),
+                specularTop = Color(0xACFFFFFF),
+                rimTop = Color(0xA610B981),
+                rimBottom = Color(0x70059669),
+                ambientPrimary = Color(0x4C10B981),
+                ambientSecondary = Color(0x3814B8A6),
+                chromeBgTop = Color(0xF2E0F2EB),
+                chromeBgBottom = Color(0xECCDE8DE),
+                navPillFill = Color(0x2E059669),
+                navPillBorder = Color(0x88059669)
             )
             GlossThemeStyle.ROYAL_AMETHYST -> GlossPalette(
                 accent = LumenAmethystDeep,
                 accentDeep = Color(0xFF6D28D9),
                 secondaryGlow = Color(0xFF6366F1),
-                bgBase = Color(0xFFF5F3FF),
-                surfaceBase = Color(0xFFFFFFFF),
-                surfaceVariant = Color(0xFFEBE5FF),
-                panelTop = Color(0xF5FFFFFF),
-                panelBottom = Color(0xE5F0ECFF),
-                specularTop = Color(0xCCFFFFFF),
-                rimTop = Color(0x858B5CF6),
-                rimBottom = Color(0x4D7C3AED),
-                ambientPrimary = Color(0x2A8B5CF6),
-                ambientSecondary = Color(0x2060A5FA),
-                chromeBgTop = Color(0xF4FFFFFF),
-                chromeBgBottom = Color(0xECF2EEFF),
-                navPillFill = Color(0x227C3AED),
-                navPillBorder = Color(0x757C3AED)
+                bgBase = Color(0xFFE2DCF5),
+                surfaceBase = Color(0xFFEEEAFA),
+                surfaceVariant = Color(0xFFD6CCF2),
+                panelTop = Color(0xF0F4F1FC),
+                panelBottom = Color(0xE8DDD5F5),
+                specularTop = Color(0xACFFFFFF),
+                rimTop = Color(0xA88B5CF6),
+                rimBottom = Color(0x727C3AED),
+                ambientPrimary = Color(0x4A8B5CF6),
+                ambientSecondary = Color(0x386366F1),
+                chromeBgTop = Color(0xF2EAE5F8),
+                chromeBgBottom = Color(0xECDAD2F3),
+                navPillFill = Color(0x2C7C3AED),
+                navPillBorder = Color(0x857C3AED)
             )
         }
     }
@@ -332,25 +333,29 @@ fun LumenGlossBackdrop(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(palette.bgBase)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(palette.bgBase, palette.surfaceVariant, palette.bgBase)
+                )
+            )
             .drawBehind {
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(palette.ambientPrimary, Color.Transparent),
-                        center = Offset(size.width * 0.88f, size.height * 0.08f),
-                        radius = size.width * 0.82f
+                        center = Offset(size.width * 0.86f, size.height * 0.08f),
+                        radius = size.width * 0.92f
                     ),
-                    radius = size.width * 0.82f,
-                    center = Offset(size.width * 0.88f, size.height * 0.08f)
+                    radius = size.width * 0.92f,
+                    center = Offset(size.width * 0.86f, size.height * 0.08f)
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(palette.ambientSecondary, Color.Transparent),
-                        center = Offset(size.width * 0.12f, size.height * 0.90f),
-                        radius = size.width * 0.78f
+                        center = Offset(size.width * 0.14f, size.height * 0.88f),
+                        radius = size.width * 0.88f
                     ),
-                    radius = size.width * 0.78f,
-                    center = Offset(size.width * 0.12f, size.height * 0.90f)
+                    radius = size.width * 0.88f,
+                    center = Offset(size.width * 0.14f, size.height * 0.88f)
                 )
             },
         content = content

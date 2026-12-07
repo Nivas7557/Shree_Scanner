@@ -305,9 +305,9 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Glossy Dark Mode", style = MaterialTheme.typography.titleSmall)
+                            Text("Dark Mode", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                text = "Toggle between dark studio glass and bright light UI.",
+                                text = "Switch between dark studio and eye-comfort light UI.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -325,7 +325,7 @@ fun SettingsScreen(
                     // Single compact row of 4 glossy theme mini-tiles
                     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         Text(
-                            text = "Glossy Theme Style",
+                            text = "Theme Style",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                         )
                         Row(

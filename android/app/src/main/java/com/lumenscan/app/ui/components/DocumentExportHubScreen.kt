@@ -1,16 +1,20 @@
 package com.lumenscan.app.ui.components
 
 import android.graphics.Bitmap
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,7 +33,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -38,6 +44,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
@@ -50,6 +57,9 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -59,21 +69,29 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -82,6 +100,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.lumenscan.app.model.DocumentFolders
 import com.lumenscan.app.model.ExportOptions
 import com.lumenscan.app.model.PageMarginOption
@@ -90,7 +109,9 @@ import com.lumenscan.app.model.PageSizeOption
 import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.model.ScanPage
 import com.lumenscan.app.model.TargetPdfSize
+import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenEmerald
+import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
 import com.lumenscan.app.utils.ExportSizeEstimate
@@ -135,6 +156,8 @@ fun DocumentExportHubScreen(
     onRetentionChange: (Boolean, Long?) -> Unit = { _, _ -> },
     onPageSetupChange: (PageSetupConfig) -> Unit,
     onEditPageInStudio: (Int) -> Unit,
+    onMovePage: (Int, Int) -> Unit = { _, _ -> },
+    onDeletePage: (Int) -> Unit = {},
     onAddMorePages: () -> Unit,
     onSaveToGalleryJpg: (ExportOptions) -> Unit,
     onSavePdfToDownloads: (ExportOptions) -> Unit,
@@ -198,10 +221,20 @@ fun DocumentExportHubScreen(
         estimating = false
     }
 
-    val cardBg = if (darkTheme) Color(0xFF101724) else Color(0xFFFFFFFF)
-    val sheetBg = if (darkTheme) Color(0xF20D1320) else Color(0xFAFFFFFF)
-    val subtleFill = if (darkTheme) Color(0xFF162032) else Color(0xFFF1F5F9)
-    val borderCol = if (darkTheme) Color(0xFF223047) else Color(0xFFE2E8F0)
+    val glossPalette = LocalGlossPalette.current
+    val haptic = LocalHapticFeedback.current
+    val gridState = rememberLazyGridState()
+    val currentPages by rememberUpdatedState(pages)
+    val currentOnMovePage by rememberUpdatedState(onMovePage)
+
+    var draggingPageId by remember { mutableStateOf<String?>(null) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    var deletingPageIndex by remember { mutableStateOf<Int?>(null) }
+
+    val cardBg = glossPalette.panelTop
+    val sheetBg = glossPalette.panelBottom.copy(alpha = 0.96f)
+    val subtleFill = if (darkTheme) glossPalette.panelBottom.copy(alpha = 0.85f) else glossPalette.bgMid.copy(alpha = 0.72f)
+    val borderCol = glossPalette.rimTop
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -358,17 +391,89 @@ fun DocumentExportHubScreen(
                 }
             }
 
-            // 3. Clean 2-Column Visual Page Grid (takes 70%+ of screen, zero cluttered button walls!)
+            // 3. Clean 2-Column Visual Page Grid (Long-press + drag to reorder, bottom-left page #, bottom-right Delete)
+            if (pages.size > 1) {
+                Text(
+                    text = if (draggingPageId != null) "Drop onto any position to reorder page" else "Long-press & drag any page to reorder · Tap page to edit",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = if (draggingPageId != null) glossPalette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Fixed(2),
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { downPos ->
+                                val hitItem = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                    info.index in currentPages.indices &&
+                                        downPos.x >= info.offset.x &&
+                                        downPos.x <= info.offset.x + info.size.width &&
+                                        downPos.y >= info.offset.y &&
+                                        downPos.y <= info.offset.y + info.size.height
+                                }
+                                if (hitItem != null) {
+                                    draggingPageId = currentPages[hitItem.index].id
+                                    dragOffset = Offset.Zero
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
+                            },
+                            onDragEnd = {
+                                draggingPageId = null
+                                dragOffset = Offset.Zero
+                            },
+                            onDragCancel = {
+                                draggingPageId = null
+                                dragOffset = Offset.Zero
+                            },
+                            onDrag = { change, dragAmount ->
+                                val activeId = draggingPageId ?: return@detectDragGesturesAfterLongPress
+                                change.consume()
+                                dragOffset += dragAmount
+
+                                val curIdx = currentPages.indexOfFirst { it.id == activeId }
+                                if (curIdx < 0) return@detectDragGesturesAfterLongPress
+                                val draggedInfo = gridState.layoutInfo.visibleItemsInfo
+                                    .firstOrNull { it.index == curIdx } ?: return@detectDragGesturesAfterLongPress
+
+                                val centerX = draggedInfo.offset.x + draggedInfo.size.width * 0.5f + dragOffset.x
+                                val centerY = draggedInfo.offset.y + draggedInfo.size.height * 0.5f + dragOffset.y
+
+                                val targetInfo = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                    info.index in currentPages.indices &&
+                                        info.index != curIdx &&
+                                        centerX >= info.offset.x &&
+                                        centerX <= info.offset.x + info.size.width &&
+                                        centerY >= info.offset.y &&
+                                        centerY <= info.offset.y + info.size.height
+                                }
+
+                                if (targetInfo != null) {
+                                    val shiftX = (targetInfo.offset.x - draggedInfo.offset.x).toFloat()
+                                    val shiftY = (targetInfo.offset.y - draggedInfo.offset.y).toFloat()
+                                    currentOnMovePage(curIdx, targetInfo.index)
+                                    dragOffset = Offset(dragOffset.x - shiftX, dragOffset.y - shiftY)
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            }
+                        )
+                    },
                 contentPadding = PaddingValues(vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                itemsIndexed(pages, key = { idx, p -> "${p.id}_$idx" }) { index, page ->
+                itemsIndexed(pages, key = { _, p -> p.id }) { index, page ->
+                    val isDraggingThis = draggingPageId == page.id
+                    val liftScale by animateFloatAsState(
+                        targetValue = if (isDraggingThis) 1.05f else 1f,
+                        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+                        label = "exportPageLift"
+                    )
                     val thumb: Bitmap? = remember(page.processedPath) {
                         ScanStorage.decodeSampledBitmap(page.processedPath, 540)
                     }
@@ -376,8 +481,24 @@ fun DocumentExportHubScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
+                            .then(if (!isDraggingThis) Modifier.animateItem() else Modifier)
+                            .zIndex(if (isDraggingThis) 12f else 0f)
+                            .graphicsLayer {
+                                if (isDraggingThis) {
+                                    translationX = dragOffset.x
+                                    translationY = dragOffset.y
+                                }
+                                scaleX = liftScale
+                                scaleY = liftScale
+                            }
+                            .shadow(
+                                elevation = if (isDraggingThis) 18.dp else 0.dp,
+                                shape = RoundedCornerShape(12.dp),
+                                ambientColor = glossPalette.accent.copy(alpha = 0.35f),
+                                spotColor = glossPalette.accent.copy(alpha = 0.45f)
+                            )
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { onEditPageInStudio(index) }
+                            .clickable(enabled = draggingPageId == null) { onEditPageInStudio(index) }
                     ) {
                         Box(
                             modifier = Modifier
@@ -385,11 +506,15 @@ fun DocumentExportHubScreen(
                                 .aspectRatio(0.74f)
                                 .lumenSharedElement(
                                     key = "doc-cover-$documentId",
-                                    enabled = documentId.isNotEmpty() && index == 0
+                                    enabled = documentId.isNotEmpty() && index == 0 && !isDraggingThis
                                 )
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Color.White)
-                                .border(1.dp, borderCol, RoundedCornerShape(12.dp))
+                                .border(
+                                    width = if (isDraggingThis) 2.2.dp else 1.dp,
+                                    color = if (isDraggingThis) glossPalette.accent else borderCol,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
                         ) {
                             if (thumb != null) {
                                 Image(
@@ -399,33 +524,56 @@ fun DocumentExportHubScreen(
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
-                            // Subtle page badge & tap-to-edit icon
+                            // Subtle Top-Right Edit pill (tap anywhere on card also opens Filter Studio)
                             Box(
                                 modifier = Modifier
-                                    .align(Alignment.BottomStart)
+                                    .align(Alignment.TopEnd)
                                     .padding(6.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xC8080D16))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = String.format("%02d", index + 1),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = Color.White
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(6.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xB8080D16))
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(Color(0xA6080D16))
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             ) {
                                 Text(
                                     text = "Edit",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                    color = LumenSky
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
+                                    color = Color.White
+                                )
+                            }
+                            // Bottom-Left (lb): Page Number Badge
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(6.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(Color(0xCC080D16))
+                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = String.format("%02d", index + 1),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White
+                                )
+                            }
+                            // Bottom-Right (rb): Quick Delete Page Icon (with confirmation dialog)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(6.dp)
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xCC160B12))
+                                    .border(1.dp, LumenRose.copy(alpha = 0.65f), CircleShape)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        deletingPageIndex = index
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = "Delete page ${index + 1}",
+                                    tint = LumenRose,
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
@@ -433,14 +581,14 @@ fun DocumentExportHubScreen(
                 }
 
                 // Inline "+ Add Pages" card right beside scanned pages
-                item {
+                item(key = "add_more_pages_tile") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(0.74f)
                             .clip(RoundedCornerShape(12.dp))
                             .background(subtleFill)
-                            .border(1.2.dp, LumenSky.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                            .border(1.2.dp, LumenSky.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                             .clickable(onClick = onAddMorePages),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1171,6 +1319,40 @@ fun DocumentExportHubScreen(
                 }
             }
         }
+    }
+
+    // Confirmation Dialog before deleting a page from All Pages grid
+    deletingPageIndex?.let { delIdx ->
+        val isLastPage = pages.size <= 1
+        AlertDialog(
+            onDismissRequest = { deletingPageIndex = null },
+            title = { Text("Delete Page ${delIdx + 1}?") },
+            text = {
+                Text(
+                    if (isLastPage) {
+                        "This is the only page in \"$documentTitle\". Deleting it will move this scan to Expiry Bin."
+                    } else {
+                        "Remove page ${delIdx + 1} of ${pages.size} from \"$documentTitle\"?"
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        deletingPageIndex = null
+                        onDeletePage(delIdx)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = LumenRose)
+                ) {
+                    Text("Delete", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingPageIndex = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

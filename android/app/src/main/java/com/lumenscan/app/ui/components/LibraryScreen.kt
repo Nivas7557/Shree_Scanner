@@ -4,12 +4,18 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -19,6 +25,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +38,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -96,6 +104,7 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -105,17 +114,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import com.lumenscan.app.model.DateFilterPreset
 import com.lumenscan.app.model.DocumentFolders
 import com.lumenscan.app.model.LibraryFilterState
@@ -437,6 +455,13 @@ fun LibraryScreen(
                 }
             }
 
+            var tabBoxSize by remember { mutableStateOf(IntSize.Zero) }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { tabBoxSize = it }
+            ) {
             Column(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -474,84 +499,25 @@ fun LibraryScreen(
                             )
                         }
 
-                        // Optional Lock 🔐 Controls right inside the ⭐ Important tab
-                        if (isImportantTab) {
+                        // Subtle Disable option in header only when Vault Lock is active & unlocked;
+                        // primary Lock/Unlock interaction lives in the large draggable thumb-zone orb below.
+                        if (isImportantTab && importantLockEnabled && importantUnlocked) {
                             Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
+                                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                    .clickable { onToggleImportantLock(false) }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                if (!importantLockEnabled) {
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(glossPalette.accent.copy(alpha = 0.14f))
-                                            .border(1.dp, glossPalette.accent.copy(alpha = 0.42f), RoundedCornerShape(10.dp))
-                                            .clickable { onToggleImportantLock(true) }
-                                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(Icons.Default.LockOpen, contentDescription = null, tint = glossPalette.accent, modifier = Modifier.size(13.dp))
-                                        Text(
-                                            text = "Lock OFF",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = glossPalette.accent
-                                        )
-                                    }
-                                } else if (importantUnlocked) {
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(LumenAmber.copy(alpha = 0.16f))
-                                            .border(1.dp, LumenAmber.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                                            .clickable { onRelockImportant() }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(Icons.Default.Lock, contentDescription = "Lock now", tint = LumenAmber, modifier = Modifier.size(13.dp))
-                                        Text(
-                                            text = "Lock",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = LumenAmber
-                                        )
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-                                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                                            .clickable { onToggleImportantLock(false) }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                    ) {
-                                        Icon(Icons.Default.LockOpen, contentDescription = "Turn off lock", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(13.dp))
-                                        Text(
-                                            text = "Disable",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                } else {
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(LumenAmber.copy(alpha = 0.18f))
-                                            .border(1.dp, LumenAmber.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                                            .clickable { onRequestUnlockImportant() }
-                                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(Icons.Default.Lock, contentDescription = "Unlock", tint = LumenAmber, modifier = Modifier.size(13.dp))
-                                        Text(
-                                            text = "Locked",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = LumenAmber
-                                        )
-                                    }
-                                }
+                                Icon(Icons.Default.LockOpen, contentDescription = "Turn off lock", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(13.dp))
+                                Text(
+                                    text = "Disable Lock",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         } else if (isCustomTab) {
                             Row(
@@ -720,7 +686,7 @@ fun LibraryScreen(
                 } else {
                     LazyColumn(
                         modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(bottom = 4.dp),
+                        contentPadding = PaddingValues(bottom = if (isImportantTab) 84.dp else 4.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (showTimeline) {
@@ -953,6 +919,197 @@ fun LibraryScreen(
                         }
                     }
                 }
+            }
+
+            // Large Draggable Floating Animated Thumb-Zone Lock Orb inside ⭐ Important Tab
+            if (isImportantTab) {
+                val density = LocalDensity.current
+                val orbSizeDp = 66.dp
+                val marginDp = 12.dp
+                val orbSizePx = with(density) { orbSizeDp.toPx() }
+                val marginPx = with(density) { marginDp.toPx() }
+
+                var dragOffsetX by remember { mutableFloatStateOf(0f) }
+                var dragOffsetY by remember { mutableFloatStateOf(0f) }
+                var isDraggingOrb by remember { mutableStateOf(false) }
+
+                val orbScale by animateFloatAsState(
+                    targetValue = if (isDraggingOrb) 1.12f else 1f,
+                    animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
+                    label = "lockOrbScale"
+                )
+                val lockRotation by animateFloatAsState(
+                    targetValue = when {
+                        isImportantLockedNow -> 0f
+                        importantLockEnabled -> -10f
+                        else -> 8f
+                    },
+                    animationSpec = spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow),
+                    label = "lockOrbTilt"
+                )
+                val pulseTransition = rememberInfiniteTransition(label = "lockOrbPulse")
+                val haloScale by pulseTransition.animateFloat(
+                    initialValue = 0.96f,
+                    targetValue = 1.16f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(1400),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "lockHaloScale"
+                )
+                val haloAlpha by pulseTransition.animateFloat(
+                    initialValue = 0.34f,
+                    targetValue = 0.08f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(1400),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "lockHaloAlpha"
+                )
+
+                val orbBaseColor by animateColorAsState(
+                    targetValue = when {
+                        isImportantLockedNow -> LumenAmber
+                        importantLockEnabled -> glossPalette.accentDeep
+                        else -> glossPalette.panelTop
+                    },
+                    animationSpec = tween(240),
+                    label = "lockOrbBaseColor"
+                )
+                val orbAccentColor by animateColorAsState(
+                    targetValue = when {
+                        isImportantLockedNow -> Color(0xFFD97706)
+                        importantLockEnabled -> glossPalette.accent
+                        else -> glossPalette.panelBottom
+                    },
+                    animationSpec = tween(240),
+                    label = "lockOrbAccentColor"
+                )
+                val orbContentColor = when {
+                    importantLockEnabled -> Color.White
+                    else -> glossPalette.accent
+                }
+                val orbBorderColor = when {
+                    isImportantLockedNow -> Color(0xFFFDE68A).copy(alpha = 0.85f)
+                    importantLockEnabled -> glossPalette.rimTop.copy(alpha = 0.9f)
+                    else -> glossPalette.accent.copy(alpha = 0.58f)
+                }
+                val orbLabel = when {
+                    !importantLockEnabled -> "Lock"
+                    importantUnlocked -> "Lock"
+                    else -> "Unlock"
+                }
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = marginDp, bottom = marginDp)
+                        .offset { IntOffset(dragOffsetX.roundToInt(), dragOffsetY.roundToInt()) }
+                        .pointerInput(tabBoxSize) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    isDraggingOrb = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                },
+                                onDragEnd = { isDraggingOrb = false },
+                                onDragCancel = { isDraggingOrb = false },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val minX = -((tabBoxSize.width - orbSizePx - marginPx * 2f).coerceAtLeast(0f))
+                                    val minY = -((tabBoxSize.height - orbSizePx - marginPx * 2f).coerceAtLeast(0f))
+                                    dragOffsetX = (dragOffsetX + dragAmount.x).coerceIn(minX, 0f)
+                                    dragOffsetY = (dragOffsetY + dragAmount.y).coerceIn(minY, 0f)
+                                }
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    // Animated pulsing halo ring when vault lock is active
+                    if (importantLockEnabled) {
+                        Box(
+                            modifier = Modifier
+                                .size(orbSizeDp)
+                                .graphicsLayer {
+                                    scaleX = haloScale
+                                    scaleY = haloScale
+                                }
+                                .clip(CircleShape)
+                                .background(
+                                    (if (isImportantLockedNow) LumenAmber else glossPalette.accent)
+                                        .copy(alpha = haloAlpha)
+                                )
+                        )
+                    }
+
+                    // Main Draggable Glossy Floating Lock/Unlock Orb
+                    Box(
+                        modifier = Modifier
+                            .size(orbSizeDp)
+                            .graphicsLayer {
+                                scaleX = orbScale
+                                scaleY = orbScale
+                            }
+                            .shadow(
+                                elevation = if (isDraggingOrb) 18.dp else 10.dp,
+                                shape = CircleShape,
+                                ambientColor = orbBaseColor.copy(alpha = 0.45f),
+                                spotColor = orbBaseColor.copy(alpha = 0.55f)
+                            )
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(orbBaseColor, orbAccentColor)
+                                )
+                            )
+                            .border(1.5.dp, orbBorderColor, CircleShape)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                when {
+                                    !importantLockEnabled -> onToggleImportantLock(true)
+                                    importantUnlocked -> onRelockImportant()
+                                    else -> onRequestUnlockImportant()
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AnimatedContent(
+                            targetState = Triple(importantLockEnabled, importantUnlocked, isImportantLockedNow),
+                            transitionSpec = {
+                                (scaleIn(initialScale = 0.72f, animationSpec = tween(220)) + fadeIn(tween(180))) togetherWith
+                                    (scaleOut(targetScale = 0.72f, animationSpec = tween(160)) + fadeOut(tween(140)))
+                            },
+                            label = "lockOrbIconMorph"
+                        ) { (enabled, unlocked, lockedNow) ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                            ) {
+                                Icon(
+                                    imageVector = when {
+                                        lockedNow -> Icons.Default.Lock
+                                        enabled && unlocked -> Icons.Default.Lock
+                                        else -> Icons.Default.LockOpen
+                                    },
+                                    contentDescription = orbLabel,
+                                    tint = orbContentColor,
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .graphicsLayer { rotationZ = lockRotation }
+                                )
+                                Text(
+                                    text = orbLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp
+                                    ),
+                                    color = orbContentColor,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             }
         }
 

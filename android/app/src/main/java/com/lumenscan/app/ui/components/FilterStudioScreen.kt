@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -65,6 +66,7 @@ import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewColumn
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -77,6 +79,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -161,10 +164,11 @@ fun FilterStudioScreen(
     val haptic = LocalHapticFeedback.current
     var activeOverlay by remember { mutableStateOf(StudioOverlayPanel.FILTERS) }
 
-    // Interactive preview zoom/pan + Before/After original peek state
+    // Interactive preview zoom/pan + Before/After original peek + Delete confirmation state
     var zoomScale by remember(activePage.id) { mutableFloatStateOf(1f) }
     var panOffset by remember(activePage.id) { mutableStateOf(Offset.Zero) }
     var peekingOriginal by remember { mutableStateOf(false) }
+    var confirmDeletePageIndex by remember { mutableStateOf<Int?>(null) }
 
     val previewBitmap = remember(activePage.processedPath) {
         BitmapFactory.decodeFile(activePage.processedPath)
@@ -369,88 +373,33 @@ fun FilterStudioScreen(
                 }
             }
 
-            // Floating Translucent Top Title Bar (Inline Rename + Page indicator + Re-Crop)
-            Surface(
+            // Floating Bottom-Right Delete Page Icon (sits right above Crop in thumb reach, asks confirmation)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = activeOverlay == StudioOverlayPanel.NONE && !processingFilter,
+                enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.85f),
+                exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.85f),
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                shape = RoundedCornerShape(14.dp),
-                color = overlayBg,
-                border = BorderStroke(1.dp, overlayBorder)
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 12.dp, bottom = 10.dp)
             ) {
-                Row(
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(overlayBg)
+                        .border(1.dp, LumenRose.copy(alpha = 0.65f), CircleShape)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            confirmDeletePageIndex = activeIndex
+                        },
+                    contentAlignment = Alignment.Center
                 ) {
-                    BasicTextField(
-                        value = documentTitle,
-                        onValueChange = onTitleChange,
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.titleSmall.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        cursorBrush = SolidColor(LumenSky),
-                        modifier = Modifier
-                            .weight(1f)
-                            .lumenSharedBounds("doc-title-$documentId", enabled = documentId.isNotEmpty())
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = "Delete page",
+                        tint = LumenRose,
+                        modifier = Modifier.size(19.dp)
                     )
-
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(LumenSky.copy(alpha = 0.16f))
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            text = if (peekingOriginal) "Original" else "P${activeIndex + 1}/${pages.size}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = LumenSky
-                        )
-                    }
-
-                    IconButton(
-                        enabled = canUndo && !processingFilter,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onUndo()
-                        },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Undo,
-                            contentDescription = "Undo transformation",
-                            tint = if (canUndo && !processingFilter) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    IconButton(
-                        enabled = canRedo && !processingFilter,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onRedo()
-                        },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Redo,
-                            contentDescription = "Redo transformation",
-                            tint = if (canRedo && !processingFilter) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { onEditCrop(activeIndex) },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(Icons.Default.Crop, contentDescription = "Re-edit crop", tint = LumenSky, modifier = Modifier.size(19.dp))
-                    }
                 }
             }
 
@@ -721,13 +670,11 @@ fun FilterStudioScreen(
                                         }
                                     }
 
-                                    if (pages.size > 1) {
-                                        IconButton(
-                                            onClick = { onDeletePage(activeIndex) },
-                                            modifier = Modifier.size(34.dp)
-                                        ) {
-                                            Icon(Icons.Default.Delete, contentDescription = "Delete page", tint = LumenRose, modifier = Modifier.size(19.dp))
-                                        }
+                                    IconButton(
+                                        onClick = { confirmDeletePageIndex = activeIndex },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Delete page", tint = LumenRose, modifier = Modifier.size(19.dp))
                                     }
                                 }
                             }
@@ -740,13 +687,107 @@ fun FilterStudioScreen(
             }
         }
 
+        // Ergonomic Thumb-Zone Title & Controls Bar (Moved down right ABOVE Permanent | Short-Term | Important ribbon!)
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+            shape = RoundedCornerShape(13.dp),
+            color = overlayBg,
+            border = BorderStroke(1.dp, overlayBorder)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicTextField(
+                    value = documentTitle,
+                    onValueChange = onTitleChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.titleSmall.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    cursorBrush = SolidColor(LumenSky),
+                    modifier = Modifier
+                        .weight(1f)
+                        .lumenSharedBounds("doc-title-$documentId", enabled = documentId.isNotEmpty())
+                )
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(LumenSky.copy(alpha = 0.16f))
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (peekingOriginal) "Original" else "P${activeIndex + 1}/${pages.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LumenSky
+                    )
+                }
+
+                IconButton(
+                    enabled = canUndo && !processingFilter,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onUndo()
+                    },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Undo,
+                        contentDescription = "Undo transformation",
+                        tint = if (canUndo && !processingFilter) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+
+                IconButton(
+                    enabled = canRedo && !processingFilter,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRedo()
+                    },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Redo,
+                        contentDescription = "Redo transformation",
+                        tint = if (canRedo && !processingFilter) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = { onEditCrop(activeIndex) },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(Icons.Default.Crop, contentDescription = "Re-edit crop", tint = LumenSky, modifier = Modifier.size(18.dp))
+                }
+
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        confirmDeletePageIndex = activeIndex
+                    },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = "Delete page", tint = LumenRose, modifier = Modifier.size(17.dp))
+                }
+            }
+        }
+
         // Compact Retention Strip right before Done: Permanent | Short-Term (with expiry) | Important
         DocumentRetentionStrip(
             isImportant = isImportant,
             expiresAt = expiresAt,
             darkTheme = darkTheme,
             onRetentionChange = onRetentionChange,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
 
         // Fixed Slim Bottom Dock Bar (normal crisp icons + text, never shifts preview)
@@ -810,6 +851,40 @@ fun FilterStudioScreen(
                 }
             }
         }
+    }
+
+    // Confirmation Dialog before deleting an unwanted page
+    confirmDeletePageIndex?.let { delIdx ->
+        val isLastPage = pages.size <= 1
+        AlertDialog(
+            onDismissRequest = { confirmDeletePageIndex = null },
+            title = { Text("Delete Page ${delIdx + 1}?") },
+            text = {
+                Text(
+                    if (isLastPage) {
+                        "This is the only page in \"$documentTitle\". Deleting it will discard this scan."
+                    } else {
+                        "Remove page ${delIdx + 1} of ${pages.size} from \"$documentTitle\"?"
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDeletePageIndex = null
+                        onDeletePage(delIdx)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = LumenRose)
+                ) {
+                    Text("Delete", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeletePageIndex = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

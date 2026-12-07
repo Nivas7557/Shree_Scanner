@@ -421,30 +421,66 @@ fun CropMeshCanvas(
                                 val pos = change.position
                                 val rawNorm = toNorm(pos)
 
-                                // Query native directional paper-border engine for BOTH Magnet ON and Manual OFF modes!
+                                // Query dual-stage paper-contrast Magnet Engine for BOTH Magnet ON and Manual OFF modes!
                                 val snap = NativeScannerEngine.snapPointToEdge(
                                     bitmap = sourceBitmap,
                                     normX = rawNorm.x,
                                     normY = rawNorm.y,
                                     handleType = handleTypeFor(handle),
-                                    radiusNorm = if (currentMagnetEnabled) 0.052f else 0.028f
+                                    radiusNorm = if (currentMagnetEnabled) 0.064f else 0.028f
                                 )
 
                                 val isLockedOnEdge: Boolean
-                                val finalNorm: Offset
+                                val rawTargetNorm: Offset
                                 if (currentMagnetEnabled) {
                                     if (snap.snapped) {
                                         isLockedOnEdge = true
-                                        finalNorm = Offset(snap.x, snap.y)
+                                        rawTargetNorm = Offset(snap.x, snap.y)
                                     } else {
                                         isLockedOnEdge = false
-                                        finalNorm = rawNorm
+                                        rawTargetNorm = rawNorm
                                     }
                                 } else {
                                     // Manual Mode (Magnet OFF): never pull the user's finger,
                                     // but highlight GREEN whenever manual placement hits a true paper edge!
-                                    finalNorm = rawNorm
+                                    rawTargetNorm = rawNorm
                                     isLockedOnEdge = snap.alignedOnEdge
+                                }
+
+                                // Stabilize locked magnetic positions to eliminate micro-jitter and keep edge knots smooth
+                                val m = currentMesh
+                                val finalNorm: Offset = if (currentMagnetEnabled && isLockedOnEdge && handle is ActiveHandle.EdgeNode) {
+                                    val sidePts = m.pointsForSide(handle.side)
+                                    val idx = sidePts.indexOfFirst { it.id == handle.id }
+                                    if (idx >= 0 && m.corners.size == 4) {
+                                        val (startC, endC) = when (handle.side) {
+                                            EdgeSide.TOP -> m.corners[0] to m.corners[1]
+                                            EdgeSide.RIGHT -> m.corners[1] to m.corners[2]
+                                            EdgeSide.BOTTOM -> m.corners[2] to m.corners[3]
+                                            EdgeSide.LEFT -> m.corners[3] to m.corners[0]
+                                        }
+                                        val prevPt = if (idx == 0) startC else sidePts[idx - 1]
+                                        val nextPt = if (idx == sidePts.lastIndex) endC else sidePts[idx + 1]
+                                        val dx = nextPt.x - prevPt.x
+                                        val dy = nextPt.y - prevPt.y
+                                        val segLen = hypot(dx, dy).coerceAtLeast(1e-4f)
+                                        // Project snap onto perpendicular line through user's drag progress along segment
+                                        val nx = -dy / segLen
+                                        val ny = dx / segLen
+                                        val userT = (((rawNorm.x - prevPt.x) * dx + (rawNorm.y - prevPt.y) * dy) / (segLen * segLen))
+                                            .coerceIn(0.12f, 0.88f)
+                                        val baseX = prevPt.x + dx * userT
+                                        val baseY = prevPt.y + dy * userT
+                                        val perpDist = (rawTargetNorm.x - baseX) * nx + (rawTargetNorm.y - baseY) * ny
+                                        val projX = (baseX + nx * perpDist).coerceIn(0.005f, 0.995f)
+                                        val projY = (baseY + ny * perpDist).coerceIn(0.005f, 0.995f)
+                                        Offset(
+                                            x = (projX * 0.72f + rawTargetNorm.x * 0.28f).coerceIn(0.005f, 0.995f),
+                                            y = (projY * 0.72f + rawTargetNorm.y * 0.28f).coerceIn(0.005f, 0.995f)
+                                        )
+                                    } else rawTargetNorm
+                                } else {
+                                    rawTargetNorm
                                 }
 
                                 if (isLockedOnEdge) {
@@ -468,7 +504,6 @@ fun CropMeshCanvas(
                                 pointerScreenPos = pos
                                 isFullFrame = false
 
-                                val m = currentMesh
                                 when (handle) {
                                     is ActiveHandle.Corner -> {
                                         currentOnMeshChange(
@@ -759,7 +794,7 @@ fun CropMeshCanvas(
         val activeModeLabel = when {
             isFullFrame -> "Full"
             isPure4Flat -> "4-Pt"
-            else -> "Curve"
+            else -> "Smart"
         }
         val activeModeIcon: ImageVector = when {
             isFullFrame -> Icons.Default.CropFree
@@ -874,8 +909,8 @@ fun CropMeshCanvas(
                         ) {
                             CropModePopupItem(
                                 icon = Icons.Default.AutoFixHigh,
-                                title = "AI Auto Curve",
-                                subtitle = "Adaptive 8–20 pts for curved pages",
+                                title = "AI Smart Fit",
+                                subtitle = "Straight on flat edges · curves only where bent",
                                 selected = !isFullFrame && !isPure4Flat,
                                 accent = glossPalette.accent,
                                 onClick = {

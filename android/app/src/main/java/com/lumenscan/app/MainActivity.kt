@@ -1928,8 +1928,22 @@ class MainActivity : ComponentActivity() {
                                                 else -> editState.activePageIndex
                                             }
                                             editState.commitTransformation("Delete Page", next, nextIdx)
+                                            val existing = libraryDocs.firstOrNull { it.id == activeDocId }
                                             if (next.isEmpty()) {
+                                                if (existing != null) {
+                                                    libraryDocs = ScanStorage.moveDocumentsToTrash(this@MainActivity, listOf(activeDocId))
+                                                    showToast("Moved scan to Expiry Bin")
+                                                    activeTab = AppTab.LIBRARY
+                                                } else {
+                                                    showToast("Page deleted")
+                                                }
                                                 scannerStage = ScannerStage.CAPTURE
+                                            } else {
+                                                if (existing != null) {
+                                                    val updated = existing.copy(pages = next, updatedAt = System.currentTimeMillis())
+                                                    libraryDocs = ScanStorage.saveDocument(this@MainActivity, updated)
+                                                }
+                                                showToast("Deleted page ${idx + 1}")
                                             }
                                         },
                                         onAddPage = { scannerStage = ScannerStage.CAPTURE },
@@ -2267,6 +2281,52 @@ class MainActivity : ComponentActivity() {
                                             onEditPageInStudio = { idx ->
                                                 editState.selectPage(idx)
                                                 scannerStage = ScannerStage.ENHANCE
+                                            },
+                                            onMovePage = { fromIdx, toIdx ->
+                                                val curPages = editState.pages
+                                                if (fromIdx in curPages.indices && toIdx in curPages.indices && fromIdx != toIdx) {
+                                                    val mutable = curPages.toMutableList()
+                                                    val item = mutable.removeAt(fromIdx)
+                                                    mutable.add(toIdx, item)
+                                                    editState.commitTransformation(
+                                                        actionLabel = "Reorder Pages",
+                                                        nextPages = mutable,
+                                                        nextActiveIndex = toIdx
+                                                    )
+                                                    val existing = libraryDocs.firstOrNull { it.id == activeDocId }
+                                                    if (existing != null) {
+                                                        val updated = existing.copy(pages = mutable, updatedAt = System.currentTimeMillis())
+                                                        libraryDocs = ScanStorage.saveDocument(this@MainActivity, updated)
+                                                    }
+                                                }
+                                            },
+                                            onDeletePage = { idx ->
+                                                val curPages = editState.pages
+                                                if (idx !in curPages.indices) return@DocumentExportHubScreen
+                                                val next = curPages.filterIndexed { i, _ -> i != idx }
+                                                val nextIdx = when {
+                                                    next.isEmpty() -> 0
+                                                    editState.activePageIndex >= next.size -> next.lastIndex
+                                                    else -> editState.activePageIndex
+                                                }
+                                                editState.commitTransformation("Delete Page", next, nextIdx)
+                                                val existing = libraryDocs.firstOrNull { it.id == activeDocId }
+                                                if (next.isEmpty()) {
+                                                    if (existing != null) {
+                                                        libraryDocs = ScanStorage.moveDocumentsToTrash(this@MainActivity, listOf(activeDocId))
+                                                        showToast("Moved scan to Expiry Bin")
+                                                        activeTab = AppTab.LIBRARY
+                                                    } else {
+                                                        showToast("Page deleted")
+                                                    }
+                                                    scannerStage = ScannerStage.CAPTURE
+                                                } else {
+                                                    if (existing != null) {
+                                                        val updated = existing.copy(pages = next, updatedAt = System.currentTimeMillis())
+                                                        libraryDocs = ScanStorage.saveDocument(this@MainActivity, updated)
+                                                    }
+                                                    showToast("Deleted page ${idx + 1}")
+                                                }
                                             },
                                             onAddMorePages = {
                                                 scannerStage = ScannerStage.CAPTURE
