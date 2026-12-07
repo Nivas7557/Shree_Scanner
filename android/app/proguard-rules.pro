@@ -13,3 +13,17 @@
 -keepclassmembers class * implements android.os.Parcelable {
     public static final ** CREATOR;
 }
+
+# Keep PDFBox-Android encryption handlers and BouncyCastle CMS/PKCS#7 signature verification classes under R8
+-dontwarn com.tom_roush.pdfbox.**
+-dontwarn org.bouncycastle.**
+-dontwarn java.awt.**
+-dontwarn javax.imageio.**
+-dontwarn javax.naming.**
+-keep class com.tom_roush.pdfbox.pdmodel.encryption.** { *; }
+-keep class com.tom_roush.pdfbox.pdmodel.interactive.digitalsignature.** { *; }
+-keep class org.bouncycastle.jcajce.provider.** { *; }
+-keep class org.bouncycastle.jce.provider.** { *; }
+-keep class org.bouncycastle.cms.** { *; }
+-keep class org.bouncycastle.cert.** { *; }
+

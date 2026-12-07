@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -103,6 +104,8 @@ import com.lumenscan.app.model.SavedDocument
 import com.lumenscan.app.model.ScanPage
 import com.lumenscan.app.model.TargetPdfSize
 import com.lumenscan.app.nativebridge.NativeScannerEngine
+import com.lumenscan.app.reader.PdfReaderRepository
+import com.lumenscan.app.reader.RecentPdfEntry
 import com.lumenscan.app.state.rememberDocumentEditStateManager
 import com.lumenscan.app.ui.components.BackupBuilderDialog
 import com.lumenscan.app.ui.components.CameraCaptureScreen
@@ -121,6 +124,7 @@ import com.lumenscan.app.ui.components.LocalSharedTransitionScope
 import com.lumenscan.app.ui.components.LumenFloatingSnackbarOverlay
 import com.lumenscan.app.ui.components.MegaConnectPanel
 import com.lumenscan.app.ui.components.OcrTextResultDialog
+import com.lumenscan.app.ui.components.PdfReaderScreen
 import com.lumenscan.app.ui.components.ScannerHubScreen
 import com.lumenscan.app.ui.components.SettingsScreen
 import com.lumenscan.app.ui.components.ShareInImportDialog
@@ -153,13 +157,16 @@ import java.io.File
 import java.io.FileInputStream
 import java.util.UUID
 
-private enum class AppTab { LIBRARY, SCANNER, DRIVE, SETTINGS }
+private enum class AppTab { LIBRARY, SCANNER, READER, DRIVE, SETTINGS }
 private enum class ScannerStage { HUB, CAPTURE, CROP, ENHANCE, EXPORT_HUB }
 
 class MainActivity : ComponentActivity() {
 
     // Holds image/PDF URIs shared into LumenScan from external apps via ACTION_SEND / ACTION_SEND_MULTIPLE
     private val incomingSharedUris = mutableStateOf<List<Uri>>(emptyList())
+
+    // Holds PDF URI opened directly via Android "Open with..." (Intent.ACTION_VIEW for application/pdf)
+    private val incomingViewPdfUri = mutableStateOf<Uri?>(null)
 
     // Holds launcher long-press shortcut actions (Quick Scan, ⭐ Important, Import Files)
     private val pendingShortcutAction = mutableStateOf<String?>(null)
@@ -171,6 +178,18 @@ class MainActivity : ComponentActivity() {
         else -> null
     }
 
+    private fun extractViewPdfUri(intent: Intent?): Uri? {
+        if (intent?.action != Intent.ACTION_VIEW) return null
+        val data = intent.data ?: return null
+        val mime = intent.type?.lowercase().orEmpty()
+        val path = data.toString().lowercase()
+        return if (mime.contains("pdf") || path.endsWith(".pdf") || contentResolver.getType(data)?.contains("pdf") == true) {
+            data
+        } else {
+            null
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -178,6 +197,7 @@ class MainActivity : ComponentActivity() {
         if (uris.isNotEmpty()) {
             incomingSharedUris.value = uris
         }
+        extractViewPdfUri(intent)?.let { incomingViewPdfUri.value = it }
         extractShortcutAction(intent)?.let { pendingShortcutAction.value = it }
     }
 
@@ -216,6 +236,7 @@ class MainActivity : ComponentActivity() {
         if (initialShared.isNotEmpty()) {
             incomingSharedUris.value = initialShared
         }
+        extractViewPdfUri(intent)?.let { incomingViewPdfUri.value = it }
         extractShortcutAction(intent)?.let { pendingShortcutAction.value = it }
 
         setContent {
@@ -257,6 +278,8 @@ class MainActivity : ComponentActivity() {
             val pages = editState.pages
             val activePageIndex = editState.activePageIndex
             var libraryDocs by remember { mutableStateOf(ScanStorage.loadLibrary(this)) }
+            var readerRecents by remember { mutableStateOf(PdfReaderRepository.loadRecents(this)) }
+            var activeReaderEntry by remember { mutableStateOf<RecentPdfEntry?>(null) }
 
             // Expiry Bin (Trash) + Built-in Android Screen Lock verification state for ⭐ Important docs
             var showExpiryBinSheet by remember { mutableStateOf(false) }
@@ -1040,6 +1063,38 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Handle incoming Android "Open with..." PDF intents directly in the inbuilt Pro PDF Reader
+            val viewPdfUri = incomingViewPdfUri.value
+            LaunchedEffect(viewPdfUri) {
+                val uri = viewPdfUri ?: return@LaunchedEffect
+                incomingViewPdfUri.value = null
+                val ingested = PdfReaderRepository.ingestPdfUri(this@MainActivity, uri)
+                if (ingested != null) {
+                    readerRecents = PdfReaderRepository.loadRecents(this@MainActivity)
+                    activeReaderEntry = ingested
+                    activeTab = AppTab.READER
+                } else {
+                    showToast("Unable to open PDF file")
+                }
+            }
+
+            // Dedicated PDF file picker for the inbuilt Pro PDF Reader
+            val readerPdfPickerLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri: Uri? ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                scope.launch {
+                    val ingested = PdfReaderRepository.ingestPdfUri(this@MainActivity, uri)
+                    if (ingested != null) {
+                        readerRecents = PdfReaderRepository.loadRecents(this@MainActivity)
+                        activeReaderEntry = ingested
+                        activeTab = AppTab.READER
+                    } else {
+                        showToast("Unable to open selected PDF")
+                    }
+                }
+            }
+
             // Handle Android App Icon Long-Press Shortcuts (Quick Scan, ⭐ Important, Import Files)
             val shortcutAction = pendingShortcutAction.value
             LaunchedEffect(shortcutAction) {
@@ -1434,11 +1489,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            // Full-screen work stages hide bottom navigation bar so Crop & Filter Studio maximize vertical space
+            // Full-screen work stages hide bottom navigation bar so Crop, Filter Studio & Active PDF Reading maximize space
             val isFullScreenWork = activeTab == AppTab.SCANNER &&
                 (scannerStage == ScannerStage.CROP ||
                     scannerStage == ScannerStage.ENHANCE ||
                     scannerStage == ScannerStage.EXPORT_HUB)
+            val isImmersiveReader = activeTab == AppTab.READER && activeReaderEntry != null
 
             fun handleStepBack() {
                 when (activeTab) {
@@ -1463,18 +1519,26 @@ class MainActivity : ComponentActivity() {
                         ScannerStage.CAPTURE -> scannerStage = ScannerStage.HUB
                         ScannerStage.HUB -> activeTab = AppTab.LIBRARY
                     }
+                    AppTab.READER -> {
+                        if (activeReaderEntry != null) {
+                            activeReaderEntry = null
+                        } else {
+                            activeTab = AppTab.LIBRARY
+                        }
+                    }
                     AppTab.DRIVE, AppTab.SETTINGS -> activeTab = AppTab.LIBRARY
                     AppTab.LIBRARY -> {}
                 }
             }
 
-            // Hardware / gesture Back button follows the natural studio flow instead of exiting the app
+            // Hardware / gesture Back button follows the natural studio & reader flow instead of exiting the app
             BackHandler(enabled = activeTab != AppTab.LIBRARY) {
                 handleStepBack()
             }
 
             val toastBottomOffset by animateDpAsState(
                 targetValue = when {
+                    isImmersiveReader -> 84.dp
                     activeTab == AppTab.SCANNER &&
                         scannerStage != ScannerStage.CAPTURE &&
                         scannerStage != ScannerStage.HUB -> 112.dp
@@ -1502,118 +1566,129 @@ class MainActivity : ComponentActivity() {
                         containerColor = Color.Transparent,
                         contentColor = MaterialTheme.colorScheme.onBackground,
                         topBar = {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(
-                                        Brush.verticalGradient(
-                                            listOf(glossPalette.chromeBgTop, glossPalette.chromeBgBottom)
+                            if (!isImmersiveReader) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(glossPalette.chromeBgTop, glossPalette.chromeBgBottom)
+                                            )
                                         )
-                                    )
-                            ) {
-                                CenterAlignedTopAppBar(
-                                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                                        containerColor = Color.Transparent,
-                                        scrolledContainerColor = Color.Transparent
-                                    ),
-                                    navigationIcon = {
-                                        if (isFullScreenWork) {
-                                            IconButton(onClick = { handleStepBack() }) {
+                                ) {
+                                    CenterAlignedTopAppBar(
+                                        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                                            containerColor = Color.Transparent,
+                                            scrolledContainerColor = Color.Transparent
+                                        ),
+                                        navigationIcon = {
+                                            if (isFullScreenWork) {
+                                                IconButton(onClick = { handleStepBack() }) {
+                                                    Icon(
+                                                        Icons.AutoMirrored.Filled.ArrowBack,
+                                                        contentDescription = "Back"
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        title = {
+                                            when {
+                                                activeTab == AppTab.SCANNER && scannerStage == ScannerStage.HUB -> Text("Scanner")
+                                                activeTab == AppTab.SCANNER && scannerStage == ScannerStage.CROP -> Text("Adjust Crop")
+                                                activeTab == AppTab.SCANNER && scannerStage == ScannerStage.ENHANCE -> Text("Filter Studio")
+                                                activeTab == AppTab.SCANNER && scannerStage == ScannerStage.EXPORT_HUB -> Text("Export Document")
+                                                else -> SrinivasAnimatedBrandLogo(
+                                                    darkTheme = appSettings.darkTheme,
+                                                    logoHeight = 52.dp
+                                                )
+                                            }
+                                        },
+                                        actions = {
+                                            if (activeTab == AppTab.LIBRARY) {
+                                                GlowingExpiryBinAction(
+                                                    trashedCount = trashedLibraryDocs.size,
+                                                    hasExpiringToday = hasBinExpiringToday,
+                                                    onClick = { showExpiryBinSheet = true }
+                                                )
+                                            }
+                                            IconButton(onClick = {
+                                                updateSettings(appSettings.copy(darkTheme = !appSettings.darkTheme))
+                                            }) {
                                                 Icon(
-                                                    Icons.AutoMirrored.Filled.ArrowBack,
-                                                    contentDescription = "Back"
+                                                    imageVector = if (appSettings.darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                                    contentDescription = "Toggle theme",
+                                                    tint = glossPalette.accent
                                                 )
                                             }
                                         }
-                                    },
-                                    title = {
-                                        when {
-                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.HUB -> Text("Scanner")
-                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.CROP -> Text("Adjust Crop")
-                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.ENHANCE -> Text("Filter Studio")
-                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.EXPORT_HUB -> Text("Export Document")
-                                            else -> SrinivasAnimatedBrandLogo(
-                                                darkTheme = appSettings.darkTheme,
-                                                logoHeight = 52.dp
-                                            )
-                                        }
-                                    },
-                                    actions = {
-                                        if (activeTab == AppTab.LIBRARY) {
-                                            GlowingExpiryBinAction(
-                                                trashedCount = trashedLibraryDocs.size,
-                                                hasExpiringToday = hasBinExpiringToday,
-                                                onClick = { showExpiryBinSheet = true }
-                                            )
-                                        }
-                                        IconButton(onClick = {
-                                            updateSettings(appSettings.copy(darkTheme = !appSettings.darkTheme))
-                                        }) {
-                                            Icon(
-                                                imageVector = if (appSettings.darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                                                contentDescription = "Toggle theme",
-                                                tint = glossPalette.accent
-                                            )
-                                        }
-                                    }
-                                )
-                                HorizontalDivider(
-                                    thickness = 0.75.dp,
-                                    color = glossPalette.rimTop.copy(alpha = 0.4f)
-                                )
+                                    )
+                                    HorizontalDivider(
+                                        thickness = 0.75.dp,
+                                        color = glossPalette.rimTop.copy(alpha = 0.4f)
+                                    )
+                                }
                             }
                         },
                         bottomBar = {
-                            // Translucent Liquid-Glass Bottom Navigation Bar with luminous theme-matched active pill
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(
-                                        Brush.verticalGradient(
-                                            listOf(glossPalette.chromeBgTop, glossPalette.chromeBgBottom)
+                            if (!isImmersiveReader) {
+                                // Translucent Liquid-Glass Bottom Navigation Bar with 5 compact tabs
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(glossPalette.chromeBgTop, glossPalette.chromeBgBottom)
+                                            )
                                         )
-                                    )
-                            ) {
-                                HorizontalDivider(
-                                    thickness = 0.75.dp,
-                                    color = glossPalette.rimTop.copy(alpha = 0.45f)
-                                )
-                                NavigationBar(
-                                    containerColor = Color.Transparent,
-                                    tonalElevation = 0.dp
                                 ) {
-                                    NavigationBarItem(
-                                        selected = activeTab == AppTab.LIBRARY,
-                                        onClick = { activeTab = AppTab.LIBRARY },
-                                        colors = navItemColors,
-                                        icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
-                                        label = { Text("Library") }
+                                    HorizontalDivider(
+                                        thickness = 0.75.dp,
+                                        color = glossPalette.rimTop.copy(alpha = 0.45f)
                                     )
-                                    NavigationBarItem(
-                                        selected = activeTab == AppTab.SCANNER,
-                                        onClick = {
-                                            // Always open Scanner Hub so user sees In Progress draft + Scan/Import quick start
-                                            scannerStage = ScannerStage.HUB
-                                            activeTab = AppTab.SCANNER
-                                        },
-                                        colors = navItemColors,
-                                        icon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
-                                        label = { Text("Scanner") }
-                                    )
-                                    NavigationBarItem(
-                                        selected = activeTab == AppTab.DRIVE,
-                                        onClick = { activeTab = AppTab.DRIVE },
-                                        colors = navItemColors,
-                                        icon = { Icon(Icons.Default.Cloud, contentDescription = null) },
-                                        label = { Text("Drive") }
-                                    )
-                                    NavigationBarItem(
-                                        selected = activeTab == AppTab.SETTINGS,
-                                        onClick = { activeTab = AppTab.SETTINGS },
-                                        colors = navItemColors,
-                                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                                        label = { Text("Settings") }
-                                    )
+                                    NavigationBar(
+                                        containerColor = Color.Transparent,
+                                        tonalElevation = 0.dp
+                                    ) {
+                                        NavigationBarItem(
+                                            selected = activeTab == AppTab.LIBRARY,
+                                            onClick = { activeTab = AppTab.LIBRARY },
+                                            colors = navItemColors,
+                                            icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+                                            label = { Text("Library", maxLines = 1) }
+                                        )
+                                        NavigationBarItem(
+                                            selected = activeTab == AppTab.SCANNER,
+                                            onClick = {
+                                                // Always open Scanner Hub so user sees In Progress draft + Scan/Import quick start
+                                                scannerStage = ScannerStage.HUB
+                                                activeTab = AppTab.SCANNER
+                                            },
+                                            colors = navItemColors,
+                                            icon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
+                                            label = { Text("Scanner", maxLines = 1) }
+                                        )
+                                        NavigationBarItem(
+                                            selected = activeTab == AppTab.READER,
+                                            onClick = { activeTab = AppTab.READER },
+                                            colors = navItemColors,
+                                            icon = { Icon(Icons.Default.MenuBook, contentDescription = null) },
+                                            label = { Text("Reader", maxLines = 1) }
+                                        )
+                                        NavigationBarItem(
+                                            selected = activeTab == AppTab.DRIVE,
+                                            onClick = { activeTab = AppTab.DRIVE },
+                                            colors = navItemColors,
+                                            icon = { Icon(Icons.Default.Cloud, contentDescription = null) },
+                                            label = { Text("Cloud", maxLines = 1) }
+                                        )
+                                        NavigationBarItem(
+                                            selected = activeTab == AppTab.SETTINGS,
+                                            onClick = { activeTab = AppTab.SETTINGS },
+                                            colors = navItemColors,
+                                            icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                                            label = { Text("Settings", maxLines = 1) }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3009,6 +3084,65 @@ class MainActivity : ComponentActivity() {
                                         onFailure = { err -> showToast(err) }
                                     )
                                 }
+                            )
+
+                            AppTab.READER -> PdfReaderScreen(
+                                activeEntry = activeReaderEntry,
+                                recentPdfs = readerRecents,
+                                libraryDocs = activeLibraryDocs,
+                                darkTheme = appSettings.darkTheme,
+                                onPickPdfFromPhone = {
+                                    readerPdfPickerLauncher.launch(arrayOf("application/pdf"))
+                                },
+                                onOpenRecentEntry = { entry ->
+                                    activeReaderEntry = entry
+                                },
+                                onOpenLibraryDocAsPdf = { doc ->
+                                    scope.launch {
+                                        showToast("Preparing ${doc.title} for Reader…", durationMs = 1300L)
+                                        val entry = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                val pdfFile = PdfUtils.exportPagesToPdfFile(
+                                                    context = this@MainActivity,
+                                                    pages = doc.pages,
+                                                    title = doc.title,
+                                                    quality = appSettings.defaultQuality
+                                                )
+                                                PdfReaderRepository.ingestLocalFile(
+                                                    context = this@MainActivity,
+                                                    sourceFile = pdfFile,
+                                                    displayName = "${doc.title}.pdf"
+                                                )
+                                            }.getOrNull()
+                                        }
+                                        if (entry != null) {
+                                            readerRecents = PdfReaderRepository.loadRecents(this@MainActivity)
+                                            activeReaderEntry = entry
+                                        } else {
+                                            showToast("Could not open document as PDF")
+                                        }
+                                    }
+                                },
+                                onCloseActiveEntry = {
+                                    activeReaderEntry = null
+                                },
+                                onRecentsUpdated = { updated ->
+                                    readerRecents = updated
+                                },
+                                onSendPageToScanner = { title, bmp ->
+                                    activeReaderEntry = null
+                                    scope.launch {
+                                        editState.resetSession(emptyList())
+                                        activeDocId = UUID.randomUUID().toString()
+                                        openedFromLibrary = false
+                                        activeTab = AppTab.SCANNER
+                                        ingestBitmaps(listOf(bmp), title, openCropIfSingle = true)
+                                    }
+                                },
+                                onSharePdfFile = { file, _ ->
+                                    sharePdfFile(file)
+                                },
+                                onFeedback = { msg -> showToast(msg) }
                             )
 
                             AppTab.DRIVE -> DriveBrowserScreen(

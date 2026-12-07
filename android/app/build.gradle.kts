@@ -107,7 +107,15 @@ android {
 
     packaging {
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "META-INF/DEPENDENCIES",
+                "META-INF/NOTICE",
+                "META-INF/NOTICE.txt",
+                "META-INF/LICENSE",
+                "META-INF/LICENSE.txt",
+                "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+            )
         }
     }
 }
@@ -146,6 +154,11 @@ dependencies {
 
     // Play-Services-hosted Neural Subject Segmentation (~200 KB client) for real pixel-accurate document contour masks
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
+
+    // Compact JVM PDFBox + matching BouncyCastle CMS for Password PDF unlock & real Digital Signature verification
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    implementation("org.bouncycastle:bcprov-jdk15to18:1.78.1")
+    implementation("org.bouncycastle:bcpkix-jdk15to18:1.78.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
