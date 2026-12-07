@@ -79,13 +79,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
-import com.google.android.gms.auth.UserRecoverableAuthException
-import com.google.android.gms.auth.api.identity.Identity
-import com.google.android.gms.common.api.ApiException
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.lumenscan.app.drive.DriveAccountInfo
+import com.lumenscan.app.drive.DriveAuthResult
+import com.lumenscan.app.drive.GoogleDriveAuthManager
 import com.lumenscan.app.drive.GoogleDriveService
 import com.lumenscan.app.drive.MegaCloudService
 import com.lumenscan.app.drive.MegaSession
@@ -291,6 +290,7 @@ class MainActivity : ComponentActivity() {
             var recoverableDraft by remember { mutableStateOf<SavedDocument?>(null) }
 
             // Drive & MEGA Cloud authentication + upload state
+            val driveAuthManager = remember { GoogleDriveAuthManager(this@MainActivity) }
             var driveToken by remember { mutableStateOf<String?>(null) }
             var driveAccountInfo by remember { mutableStateOf<DriveAccountInfo?>(null) }
             var driveAuthBusy by remember { mutableStateOf(false) }
@@ -313,7 +313,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 val savedEmail = appSettings.savedGoogleDriveEmail.trim()
                 if (driveToken == null && savedEmail.contains("@")) {
-                    val refreshed = GoogleDriveService.silentRefreshToken(this@MainActivity, savedEmail)
+                    val refreshed = driveAuthManager.silentRefresh(savedEmail)
                     if (!refreshed.isNullOrBlank()) {
                         driveToken = refreshed
                         driveAccountInfo = runCatching { GoogleDriveService.fetchAccountInfo(refreshed) }
@@ -544,7 +544,7 @@ class MainActivity : ComponentActivity() {
                 val email = driveAccountInfo?.email?.takeIf { it.contains("@") }
                     ?: appSettings.savedGoogleDriveEmail.takeIf { it.contains("@") }
                     ?: return null
-                val fresh = GoogleDriveService.silentRefreshToken(this@MainActivity, email, staleToken)
+                val fresh = driveAuthManager.silentRefresh(email, staleToken)
                 if (!fresh.isNullOrBlank()) {
                     driveToken = fresh
                     return fresh
@@ -552,59 +552,28 @@ class MainActivity : ComponentActivity() {
                 return null
             }
 
-            // Maps Play Services ApiException codes (including Error 8 UNREGISTERED_ON_API_CONSOLE) into actionable guidance
-            fun formatAuthError(t: Throwable): String {
-                val raw = t.localizedMessage.orEmpty()
-                if (t is ApiException) {
-                    return when {
-                        t.statusCode == 8 || raw.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ->
-                            "Direct Drive Sign-In requires registering this APK's SHA-1 (Error 8: UNREGISTERED_ON_API_CONSOLE). Copy the SHA-1 below, or use the green Instant Drive/Files button."
-                        t.statusCode == 10 || t.statusCode == 28444 ->
-                            "OAuth client not configured for this APK's SHA-1 (Error ${t.statusCode}: DEVELOPER_ERROR). Copy the SHA-1 below, or use the green Instant Drive/Files button."
-                        t.statusCode == 16 -> "Cloud Drive sign-in was cancelled."
-                        t.statusCode == 7 -> "Network error while signing in. Check your internet connection."
-                        else -> "Cloud sign-in failed (Error ${t.statusCode}): ${raw.ifBlank { "Unknown error" }}"
-                    }
-                }
-                return raw.ifBlank { "Cloud Drive sign-in failed" }
-            }
-
             val authIntentLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.StartIntentSenderForResult()
             ) { result ->
-                driveAuthBusy = false
-                val data = result.data
-                if (data == null) {
-                    pendingDriveAction = null
-                    driveAuthError = "Cloud Drive sign-in was cancelled."
-                    showToast("Cloud Drive sign-in cancelled")
-                    return@rememberLauncherForActivityResult
-                }
-                try {
-                    val authRes = Identity.getAuthorizationClient(this)
-                        .getAuthorizationResultFromIntent(data)
-                    val token = authRes.accessToken
-                    if (!token.isNullOrBlank()) {
-                        completeDriveSignIn(token)
-                    } else {
-                        pendingDriveAction = null
-                        driveAuthError = if (result.resultCode != Activity.RESULT_OK) {
-                            "Cloud Drive sign-in was cancelled."
-                        } else {
-                            "No access token returned by device services."
+                scope.launch {
+                    when (val outcome = driveAuthManager.handleAuthorizationIntent(this@MainActivity, result.resultCode, result.data)) {
+                        is DriveAuthResult.Authorized -> completeDriveSignIn(outcome.accessToken, outcome.accountInfo)
+                        is DriveAuthResult.Cancelled -> {
+                            driveAuthBusy = false
+                            pendingDriveAction = null
+                            driveAuthError = "Google Drive sign-in was cancelled."
+                            showToast("Google Drive sign-in cancelled")
                         }
-                        showToast(driveAuthError ?: "Cloud Drive sign-in failed")
+                        is DriveAuthResult.Failed -> {
+                            driveAuthBusy = false
+                            pendingDriveAction = null
+                            driveAuthError = outcome.message
+                            showToast(outcome.message)
+                        }
+                        else -> {
+                            driveAuthBusy = false
+                        }
                     }
-                } catch (e: ApiException) {
-                    pendingDriveAction = null
-                    val msg = formatAuthError(e)
-                    driveAuthError = msg
-                    showToast(msg)
-                } catch (t: Throwable) {
-                    pendingDriveAction = null
-                    val msg = formatAuthError(t)
-                    driveAuthError = msg
-                    showToast(msg)
                 }
             }
 
@@ -621,17 +590,18 @@ class MainActivity : ComponentActivity() {
                 }
                 scope.launch {
                     driveAuthBusy = true
-                    try {
-                        val token = GoogleDriveService.getTokenForEmail(this@MainActivity, email)
-                        val info = runCatching { GoogleDriveService.fetchAccountInfo(token) }
-                            .getOrDefault(DriveAccountInfo(email = email))
-                        completeDriveSignIn(token, info)
-                    } catch (t: Throwable) {
-                        driveAuthBusy = false
-                        pendingDriveAction = null
-                        val msg = formatAuthError(t)
-                        driveAuthError = msg
-                        showToast(msg)
+                    when (val outcome = driveAuthManager.authorizeWithEmail(email)) {
+                        is DriveAuthResult.Authorized -> completeDriveSignIn(outcome.accessToken, outcome.accountInfo)
+                        is DriveAuthResult.Failed -> {
+                            driveAuthBusy = false
+                            pendingDriveAction = null
+                            driveAuthError = outcome.message
+                            showToast(outcome.message)
+                        }
+                        else -> {
+                            driveAuthBusy = false
+                            pendingDriveAction = null
+                        }
                     }
                 }
             }
@@ -659,117 +629,88 @@ class MainActivity : ComponentActivity() {
             fun requestAutomaticDriveAuth() {
                 driveAuthBusy = true
                 driveAuthError = null
-                try {
-                    Identity.getAuthorizationClient(this)
-                        .authorize(GoogleDriveService.buildAuthorizationRequest())
-                        .addOnSuccessListener { res ->
-                            try {
-                                val pendingIntent = res.pendingIntent
-                                if (res.hasResolution() && pendingIntent != null) {
-                                    val req = IntentSenderRequest.Builder(pendingIntent.intentSender).build()
-                                    authIntentLauncher.launch(req)
-                                } else if (!res.accessToken.isNullOrBlank()) {
-                                    completeDriveSignIn(res.accessToken!!)
-                                } else {
-                                    driveAuthBusy = false
-                                    driveAuthError = "Device services did not return a sign-in prompt or token."
-                                }
-                            } catch (t: Throwable) {
+                scope.launch {
+                    when (val outcome = driveAuthManager.requestAuthorization(this@MainActivity)) {
+                        is DriveAuthResult.Authorized -> completeDriveSignIn(outcome.accessToken, outcome.accountInfo)
+                        is DriveAuthResult.NeedsResolution -> {
+                            runCatching {
+                                authIntentLauncher.launch(IntentSenderRequest.Builder(outcome.intentSender).build())
+                            }.onFailure { err ->
                                 driveAuthBusy = false
                                 pendingDriveAction = null
-                                val msg = formatAuthError(t)
+                                val (msg, _) = driveAuthManager.formatError(err)
                                 driveAuthError = msg
                                 showToast(msg)
                             }
                         }
-                        .addOnFailureListener { e ->
+                        is DriveAuthResult.Cancelled -> {
                             driveAuthBusy = false
                             pendingDriveAction = null
-                            val msg = formatAuthError(e)
-                            driveAuthError = msg
-                            showToast(msg)
+                            driveAuthError = "Google Drive sign-in was cancelled."
                         }
-                } catch (t: Throwable) {
-                    driveAuthBusy = false
-                    pendingDriveAction = null
-                    val msg = formatAuthError(t)
-                    driveAuthError = msg
-                    showToast(msg)
+                        is DriveAuthResult.Failed -> {
+                            driveAuthBusy = false
+                            pendingDriveAction = null
+                            driveAuthError = outcome.message
+                            showToast(outcome.message)
+                        }
+                        else -> {
+                            driveAuthBusy = false
+                        }
+                    }
                 }
             }
 
             fun requestManualEmailDriveAuth(email: String) {
-                val trimmed = email.trim()
-                if (!trimmed.contains("@")) {
-                    driveAuthError = "Enter a valid email address."
-                    return
-                }
                 driveAuthBusy = true
                 driveAuthError = null
                 scope.launch {
-                    try {
-                        val token = GoogleDriveService.getTokenForEmail(this@MainActivity, trimmed)
-                        val info = runCatching { GoogleDriveService.fetchAccountInfo(token) }
-                            .getOrDefault(DriveAccountInfo(email = trimmed))
-                        completeDriveSignIn(token, info)
-                    } catch (e: UserRecoverableAuthException) {
-                        val consentIntent = e.intent
-                        if (consentIntent != null) {
-                            pendingManualEmail = trimmed
-                            try {
-                                manualEmailConsentLauncher.launch(consentIntent)
-                            } catch (launchErr: Throwable) {
+                    when (val outcome = driveAuthManager.authorizeWithEmail(email)) {
+                        is DriveAuthResult.Authorized -> completeDriveSignIn(outcome.accessToken, outcome.accountInfo)
+                        is DriveAuthResult.NeedsConsentIntent -> {
+                            pendingManualEmail = outcome.email
+                            runCatching {
+                                manualEmailConsentLauncher.launch(outcome.consentIntent)
+                            }.onFailure { launchErr ->
                                 pendingManualEmail = null
                                 driveAuthBusy = false
-                                driveAuthError = formatAuthError(launchErr)
+                                val (msg, _) = driveAuthManager.formatError(launchErr)
+                                driveAuthError = msg
                             }
-                        } else {
-                            driveAuthBusy = false
-                            driveAuthError = "Unable to open consent screen for $trimmed."
                         }
-                    } catch (t: Throwable) {
-                        driveAuthBusy = false
-                        pendingDriveAction = null
-                        val rawMsg = t.localizedMessage.orEmpty()
-                        driveAuthError = if (rawMsg.contains("Unknown", ignoreCase = true) ||
-                            rawMsg.contains("account", ignoreCase = true)
-                        ) {
-                            "Account \"$trimmed\" is not signed in on this device yet. Tap (+) to add it or paste an OAuth Access Token."
-                        } else {
-                            formatAuthError(t)
+                        is DriveAuthResult.Failed -> {
+                            driveAuthBusy = false
+                            pendingDriveAction = null
+                            driveAuthError = outcome.message
+                        }
+                        else -> {
+                            driveAuthBusy = false
+                            pendingDriveAction = null
                         }
                     }
                 }
             }
 
             fun requestManualTokenDriveAuth(rawToken: String) {
-                val cleanToken = rawToken.trim().removePrefix("Bearer ").trim()
-                if (cleanToken.isBlank()) {
-                    driveAuthError = "Paste a valid OAuth 2.0 access token."
-                    return
-                }
                 driveAuthBusy = true
                 driveAuthError = null
                 scope.launch {
-                    try {
-                        val info = GoogleDriveService.fetchAccountInfo(cleanToken)
-                        completeDriveSignIn(cleanToken, info)
-                    } catch (_: GoogleDriveService.AuthExpiredException) {
-                        driveAuthBusy = false
-                        driveAuthError = "Access token is invalid or expired. Generate a fresh OAuth 2.0 token."
-                    } catch (t: Throwable) {
-                        driveAuthBusy = false
-                        driveAuthError = t.localizedMessage ?: "Could not verify access token."
+                    when (val outcome = driveAuthManager.authorizeWithAccessToken(rawToken)) {
+                        is DriveAuthResult.Authorized -> completeDriveSignIn(outcome.accessToken, outcome.accountInfo)
+                        is DriveAuthResult.Failed -> {
+                            driveAuthBusy = false
+                            driveAuthError = outcome.message
+                        }
+                        else -> {
+                            driveAuthBusy = false
+                        }
                     }
                 }
             }
 
             fun openAddDeviceAccountSettings() {
                 try {
-                    val intent = Intent(Settings.ACTION_ADD_ACCOUNT).apply {
-                        putExtra(Settings.EXTRA_ACCOUNT_TYPES, arrayOf("com.google"))
-                    }
-                    startActivity(intent)
+                    startActivity(driveAuthManager.buildAddGoogleAccountIntent())
                 } catch (_: Throwable) {
                     try {
                         startActivity(Intent(Settings.ACTION_SYNC_SETTINGS))
@@ -3109,12 +3050,14 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onCopyFeedback = { msg -> showToast(msg) },
                                 onSignOut = {
+                                    val oldToken = driveToken
                                     driveToken = null
                                     driveAccountInfo = null
                                     driveAuthError = null
                                     if (appSettings.savedGoogleDriveEmail.isNotEmpty()) {
                                         updateSettings(appSettings.copy(savedGoogleDriveEmail = ""))
                                     }
+                                    scope.launch { driveAuthManager.signOut(oldToken) }
                                     showToast("Signed out of Google Drive")
                                 },
                                 onTokenExpired = {
