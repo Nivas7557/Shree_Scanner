@@ -18,10 +18,4 @@
 - **Manual**: Enter a Google account email directly (or add one to your device), or paste a Google Drive OAuth 2.0 Access Token to connect immediately without Android SHA-1 setup.
 
 ## Optional: Remove Web Preview Placeholder on GitHub
-If you want the GitHub repository to contain strictly Kotlin/Android files (`android/`, `.github/`, `LICENSE`, `.gitignore`), you may safely delete the root preview placeholder files:
-- `src/`
-- `index.html`
-- `package.json`
-- `tsconfig.json`
-- `vite.config.ts`
-- `metadata.json`
+See `SAFE_TO_DELETE_ON_GITHUB.md` for the exact list of web preview placeholder files that are safe to delete on GitHub vs. core Android/Gradle/CI files that must never be touched.

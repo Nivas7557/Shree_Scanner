@@ -68,8 +68,8 @@ jobs:
       - name: Cache Native C++ Build (.cxx)
         uses: actions/cache@v4
         with:
-          path: android/app/.cxx
-          key: lumenscan-cxx-${{ inputs.build_all_abis || 'false' }}-${{ hashFiles('android/app/src/main/cpp/**') }}
+          path: app/.cxx
+          key: lumenscan-cxx-${{ inputs.build_all_abis || 'false' }}-${{ hashFiles('app/src/main/cpp/**') }}
 
       # Safely fetch permanent release signing keystore from private storage; abort on clone failure so keystore is never overwritten.
       - name: Restore Permanent Release Keystore from Private Storage
@@ -189,7 +189,6 @@ jobs:
           echo "Building LumenScan v${VER} (versionCode=${RUN_NUM}, IST=${STAMP})"
 
       - name: Build Fast Release APK
-        working-directory: android
         env:
           BUILD_ALL_ABIS: ${{ inputs.build_all_abis || 'false' }}
         run: gradle assembleRelease --build-cache --parallel --no-daemon --stacktrace
@@ -198,7 +197,7 @@ jobs:
         id: verify_apk
         run: |
           set -euo pipefail
-          RELEASE_DIR="android/app/build/outputs/apk/release"
+          RELEASE_DIR="app/build/outputs/apk/release"
           APK_PATH=""
           if [ -f "${RELEASE_DIR}/app-universal-release.apk" ]; then
             APK_PATH="${RELEASE_DIR}/app-universal-release.apk"
@@ -351,5 +350,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: LumenScan-release-apk-v${{ env.APP_VERSION_NAME }}
-          path: android/app/build/outputs/apk/release/*.apk
+          path: app/build/outputs/apk/release/*.apk
           compression-level: 0

@@ -1,7 +1,20 @@
-node_modules/
+# Android & Gradle build outputs
+.gradle/
 build/
+app/build/
+app/.cxx/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+
+# Web preview placeholder build/deps
+node_modules/
 dist/
 coverage/
+
+# OS & Secrets
 .DS_Store
 *.log
 .env*
