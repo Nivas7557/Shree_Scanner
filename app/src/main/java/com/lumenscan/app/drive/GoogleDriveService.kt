@@ -179,12 +179,13 @@ object GoogleDriveService {
         token: String,
         file: File,
         displayName: String,
-        folderId: String?
+        folderId: String?,
+        mimeType: String = "application/pdf"
     ): DriveFileItem = withContext(Dispatchers.IO) {
         val boundary = "LumenBoundary${System.currentTimeMillis()}"
         val metadata = JSONObject().apply {
             put("name", displayName)
-            put("mimeType", "application/pdf")
+            put("mimeType", mimeType)
             if (folderId != null) {
                 put("parents", org.json.JSONArray().put(folderId))
             }
@@ -195,6 +196,8 @@ object GoogleDriveService {
             .openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
+            connectTimeout = 25_000
+            readTimeout = 90_000
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("Content-Type", "multipart/related; boundary=$boundary")
         }
@@ -204,8 +207,8 @@ object GoogleDriveService {
             out.writeBytes("Content-Type: application/json; charset=UTF-8\r\n\r\n")
             out.write(metadata.toByteArray(Charsets.UTF_8))
             out.writeBytes("\r\n--$boundary\r\n")
-            out.writeBytes("Content-Type: application/pdf\r\n\r\n")
-            out.write(file.readBytes())
+            out.writeBytes("Content-Type: $mimeType\r\n\r\n")
+            file.inputStream().use { input -> input.copyTo(out, 16 * 1024) }
             out.writeBytes("\r\n--$boundary--\r\n")
             out.flush()
         }
@@ -219,7 +222,7 @@ object GoogleDriveService {
         DriveFileItem(
             id = o.getString("id"),
             name = o.getString("name"),
-            mimeType = o.optString("mimeType", "application/pdf"),
+            mimeType = o.optString("mimeType", mimeType),
             sizeBytes = o.optString("size", "0").toLongOrNull() ?: 0L,
             modifiedTime = o.optString("modifiedTime", ""),
             webViewLink = o.optString("webViewLink").ifBlank { null }

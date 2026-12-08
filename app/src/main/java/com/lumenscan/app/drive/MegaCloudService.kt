@@ -489,7 +489,8 @@ object MegaCloudService {
         session: MegaSession,
         file: File,
         displayName: String,
-        targetFolderHandle: String? = null
+        targetFolderHandle: String? = null,
+        mimeType: String = "application/pdf"
     ): DriveFileItem = withContext(Dispatchers.IO) {
         val folderHandle = targetFolderHandle ?: ensureLumenScanFolder(session)
         val plainBytes = file.readBytes()
@@ -573,7 +574,7 @@ object MegaCloudService {
         DriveFileItem(
             id = createdHandle,
             name = safeDisplayName,
-            mimeType = "application/pdf",
+            mimeType = mimeType,
             sizeBytes = fileSize,
             modifiedTime = "",
             webViewLink = null,

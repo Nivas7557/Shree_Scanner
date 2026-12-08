@@ -20,17 +20,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -59,6 +64,7 @@ import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.utils.PdfUtils
 import com.lumenscan.app.utils.ScanStorage
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -401,7 +407,7 @@ fun BackupBuilderDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = palette.accentDeep),
                 onClick = { onConfirmExport(options) }
             ) {
-                Text("Export ZIP", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text("Create Backup ZIP", color = Color.White, fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
@@ -440,4 +446,248 @@ fun BackupBuilderDialog(
             DatePicker(state = state)
         }
     }
+}
+
+data class ReadyBackupFile(
+    val file: File,
+    val displayName: String,
+    val documentCount: Int,
+    val imageCount: Int,
+    val compressionLabel: String
+)
+
+/**
+ * Shown right after the backup ZIP finishes building so the user can choose
+ * Local Device Storage, Cloud (Google Drive or MEGA Cloud), or both.
+ */
+@Composable
+fun BackupReadyDestinationDialog(
+    ready: ReadyBackupFile,
+    darkTheme: Boolean,
+    driveConnectedEmail: String?,
+    megaConnectedEmail: String?,
+    savedLocal: Boolean,
+    savedDrive: Boolean,
+    savedMega: Boolean,
+    uploadingTarget: String?,
+    onSaveLocal: () -> Unit,
+    onUploadGoogleDrive: () -> Unit,
+    onUploadMega: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalGlossPalette.current
+    val cardFill = if (darkTheme) Color(0xFF101B2E) else Color(0xFFF3F8FD)
+    val cardBorder = palette.rimTop.copy(alpha = 0.55f)
+    val busy = uploadingTarget != null
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        containerColor = if (darkTheme) Color(0xF60E1728) else Color(0xFAFFFFFF),
+        shape = RoundedCornerShape(22.dp),
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = LumenEmerald,
+                    modifier = Modifier.size(24.dp)
+                )
+                Column {
+                    Text(
+                        text = "Backup Ready!",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = "Choose where to save your backup ZIP",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Ready file summary strip
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = LumenEmerald.copy(alpha = if (darkTheme) 0.14f else 0.10f),
+                    border = BorderStroke(1.dp, LumenEmerald.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = ready.displayName,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "${PdfUtils.formatBytes(ready.file.length())} · ${ready.documentCount} scan(s) · ${ready.imageCount} image(s) · ${ready.compressionLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // 1. Local Device Storage Destination
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(cardFill)
+                        .border(1.dp, if (savedLocal) LumenEmerald.copy(alpha = 0.65f) else cardBorder, RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Icon(Icons.Default.PhoneAndroid, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "Local Storage",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        }
+                        if (savedLocal) {
+                            Text(
+                                text = "Saved",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = LumenEmerald
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Save directly into Downloads, SD card, or any phone folder.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onSaveLocal,
+                        enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accentDeep),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = if (savedLocal) Icons.Default.Check else Icons.Default.PhoneAndroid,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (savedLocal) " Save Another Local Copy" else " Save to Phone (Local)",
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                // 2. Cloud Storage Destination (Google Drive or MEGA Cloud)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(cardFill)
+                        .border(1.dp, if (savedDrive || savedMega) LumenEmerald.copy(alpha = 0.65f) else cardBorder, RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Icon(Icons.Default.CloudUpload, contentDescription = null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "Cloud Storage",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                    }
+                    Text(
+                        text = "Upload straight to your LumenScan folder on Google Drive or MEGA Cloud.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    // Google Drive button
+                    OutlinedButton(
+                        onClick = onUploadGoogleDrive,
+                        enabled = !busy,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (uploadingTarget == "gdrive") {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                            Text(" Uploading to Google Drive...", maxLines = 1)
+                        } else {
+                            Icon(
+                                imageVector = if (savedDrive) Icons.Default.Check else Icons.Default.CloudUpload,
+                                contentDescription = null,
+                                tint = if (savedDrive) LumenEmerald else palette.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            val label = when {
+                                savedDrive -> " Uploaded to Google Drive"
+                                !driveConnectedEmail.isNullOrBlank() -> " Google Drive ($driveConnectedEmail)"
+                                else -> " Upload to Google Drive"
+                            }
+                            Text(label, maxLines = 1)
+                        }
+                    }
+
+                    // MEGA Cloud button
+                    OutlinedButton(
+                        onClick = onUploadMega,
+                        enabled = !busy,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (uploadingTarget == "mega") {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                            Text(" Uploading to MEGA Cloud...", maxLines = 1)
+                        } else {
+                            Icon(
+                                imageVector = if (savedMega) Icons.Default.Check else Icons.Default.CloudUpload,
+                                contentDescription = null,
+                                tint = if (savedMega) LumenEmerald else Color(0xFFEF4444),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            val label = when {
+                                savedMega -> " Uploaded to MEGA Cloud"
+                                !megaConnectedEmail.isNullOrBlank() -> " MEGA Cloud ($megaConnectedEmail)"
+                                else -> " Upload to MEGA Cloud"
+                            }
+                            Text(label, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy,
+                onClick = onDismiss
+            ) {
+                Text(
+                    text = if (savedLocal || savedDrive || savedMega) "Done" else "Close",
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    )
 }
