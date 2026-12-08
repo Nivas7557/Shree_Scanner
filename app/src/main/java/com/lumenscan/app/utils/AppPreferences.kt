@@ -157,6 +157,8 @@ object AppPreferences {
             .apply()
     }
 
+    private const val THIRTY_DAYS_MS = 30L * 24L * 60L * 60L * 1000L
+
     fun hasSeenQuickStartGuide(context: Context): Boolean {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getBoolean("hasSeenQuickStartGuide", false)
@@ -166,5 +168,48 @@ object AppPreferences {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean("hasSeenQuickStartGuide", seen)
             .apply()
+    }
+
+    /** Records first install timestamp once so auto-hints gracefully retire after 30 days (1+ month veteran users). */
+    fun ensureInstallTimestamp(context: Context): Long {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val existing = prefs.getLong("firstInstallMillis", 0L)
+        if (existing > 0L) return existing
+        val now = System.currentTimeMillis()
+        prefs.edit().putLong("firstInstallMillis", now).apply()
+        return now
+    }
+
+    /** True during the first 30 days; after 1+ month, auto-hints pause and hints show only on manual bulb tap. */
+    fun isAutoHintEligible(context: Context): Boolean {
+        val firstInstall = ensureInstallTimestamp(context)
+        return (System.currentTimeMillis() - firstInstall) < THIRTY_DAYS_MS
+    }
+
+    fun currentDayKey(): String {
+        return java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            .format(java.util.Date())
+    }
+
+    fun getLastAutoHintDay(context: Context): String {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("lastAutoHintDay", "") ?: ""
+    }
+
+    fun setLastAutoHintDay(context: Context, dayKey: String = currentDayKey()) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString("lastAutoHintDay", dayKey)
+            .apply()
+    }
+
+    /** Cycles through all tips for a specific tab/screen one by one without repeating back-to-back. */
+    fun nextTipIndexForContext(context: Context, contextKey: String, poolSize: Int): Int {
+        if (poolSize <= 0) return 0
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val key = "hint_idx_$contextKey"
+        val prev = prefs.getInt(key, -1)
+        val next = (prev + 1) % poolSize
+        prefs.edit().putInt(key, next).apply()
+        return next
     }
 }

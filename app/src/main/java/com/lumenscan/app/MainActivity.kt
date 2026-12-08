@@ -115,12 +115,13 @@ import com.lumenscan.app.model.ScanPage
 import com.lumenscan.app.model.TargetPdfSize
 import com.lumenscan.app.nativebridge.NativeScannerEngine
 import com.lumenscan.app.state.rememberDocumentEditStateManager
+import com.lumenscan.app.ui.components.ActiveDidYouKnowHint
 import com.lumenscan.app.ui.components.BackupBuilderDialog
 import com.lumenscan.app.ui.components.BackupReadyDestinationDialog
 import com.lumenscan.app.ui.components.ReadyBackupFile
 import com.lumenscan.app.ui.components.CameraCaptureScreen
-import com.lumenscan.app.ui.components.ContextualHintSheet
 import com.lumenscan.app.ui.components.CropMeshCanvas
+import com.lumenscan.app.ui.components.DidYouKnowBreezeToast
 import com.lumenscan.app.ui.components.DocumentExportHubScreen
 import com.lumenscan.app.ui.components.DriveBrowserScreen
 import com.lumenscan.app.ui.components.DriveConnectPanel
@@ -163,7 +164,9 @@ import com.lumenscan.app.utils.ScanStorage
 import com.lumenscan.app.utils.StructuredWordDocument
 import com.lumenscan.app.utils.WordDocumentConverter
 import com.lumenscan.app.utils.WordPageInput
+import com.lumenscan.app.ui.components.didYouKnowTipsFor
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -368,18 +371,85 @@ class MainActivity : ComponentActivity() {
             var folderImportProgressText by remember { mutableStateOf("") }
             var pendingShareInItems by remember { mutableStateOf<List<ExternalImportFile>>(emptyList()) }
 
-            // First-launch 5-step Quick Start Guide & non-intrusive Glowing Bulb contextual hints
+            // First-launch 5-step Quick Start Guide & non-blocking "Did you know?" breeze toast
             var showQuickStartGuide by remember {
                 mutableStateOf(!AppPreferences.hasSeenQuickStartGuide(this@MainActivity))
             }
-            var showContextualHints by remember { mutableStateOf(false) }
+            var activeDidYouKnowHint by remember { mutableStateOf<ActiveDidYouKnowHint?>(null) }
+            val sessionAutoHintedTabs = remember { mutableSetOf<HintContext>() }
+            var dailyHintResetNonce by remember { mutableIntStateOf(0) }
+
+            fun resolveCurrentHintContext(): HintContext = when {
+                activeTab == AppTab.LIBRARY -> HintContext.LIBRARY
+                activeTab == AppTab.DRIVE -> HintContext.CLOUD
+                activeTab == AppTab.SETTINGS -> HintContext.SETTINGS
+                scannerStage == ScannerStage.CROP -> HintContext.CROP
+                scannerStage == ScannerStage.ENHANCE -> HintContext.FILTER_STUDIO
+                scannerStage == ScannerStage.EXPORT_HUB -> HintContext.EXPORT_HUB
+                else -> HintContext.SCANNER_HUB
+            }
+
+            fun showNextDidYouKnowTip(ctx: HintContext) {
+                val pool = didYouKnowTipsFor(ctx)
+                if (pool.isEmpty()) return
+                val idx = AppPreferences.nextTipIndexForContext(this@MainActivity, ctx.name, pool.size)
+                activeDidYouKnowHint = ActiveDidYouKnowHint(
+                    id = System.nanoTime(),
+                    context = ctx,
+                    tip = pool[idx],
+                    index = idx,
+                    total = pool.size
+                )
+            }
+
+            // Record install timestamp once & reset daily auto-hint gate if app stays in memory overnight
+            DisposableEffect(appLifecycleOwner) {
+                AppPreferences.ensureInstallTimestamp(this@MainActivity)
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_START &&
+                        AppPreferences.isAutoHintEligible(this@MainActivity) &&
+                        AppPreferences.getLastAutoHintDay(this@MainActivity) != AppPreferences.currentDayKey()
+                    ) {
+                        sessionAutoHintedTabs.clear()
+                        dailyHintResetNonce++
+                    }
+                }
+                appLifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { appLifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
+            // Auto-fade each "Did you know?" breeze toast cleanly after 5 seconds
+            LaunchedEffect(activeDidYouKnowHint?.id) {
+                val currentId = activeDidYouKnowHint?.id ?: return@LaunchedEffect
+                delay(5000L)
+                if (activeDidYouKnowHint?.id == currentId) {
+                    activeDidYouKnowHint = null
+                }
+            }
 
             val toastController = rememberLumenToastController()
             val scope = rememberCoroutineScope()
 
-            // Clear stale passive feedback whenever navigating between tabs or editing stages
-            LaunchedEffect(activeTab, scannerStage) {
+            // Clear stale passive feedback & auto-trigger 5-sec "Did you know?" on Home & Scanner
+            // (ONLY on cold launch or first open of a new day, and ONLY during first 30 days; veteran 1+ month users use manual bulb tap)
+            LaunchedEffect(activeTab, scannerStage, showQuickStartGuide, dailyHintResetNonce) {
                 toastController.dismissPassive()
+                val ctx = resolveCurrentHintContext()
+                if (activeDidYouKnowHint != null && activeDidYouKnowHint?.context != ctx) {
+                    activeDidYouKnowHint = null
+                }
+                if (!showQuickStartGuide &&
+                    AppPreferences.isAutoHintEligible(this@MainActivity) &&
+                    (ctx == HintContext.LIBRARY || ctx == HintContext.SCANNER_HUB) &&
+                    !sessionAutoHintedTabs.contains(ctx)
+                ) {
+                    sessionAutoHintedTabs.add(ctx)
+                    AppPreferences.setLastAutoHintDay(this@MainActivity)
+                    delay(550L)
+                    if (resolveCurrentHintContext() == ctx) {
+                        showNextDidYouKnowTip(ctx)
+                    }
+                }
             }
 
             fun showToast(msg: String, durationMs: Long = 2000L) {
@@ -1602,7 +1672,7 @@ class MainActivity : ComponentActivity() {
                                     } else {
                                         GlowingHintBulbButton(
                                             darkTheme = appSettings.darkTheme,
-                                            onClick = { showContextualHints = true },
+                                            onClick = { showNextDidYouKnowTip(resolveCurrentHintContext()) },
                                             modifier = Modifier
                                                 .align(Alignment.CenterStart)
                                                 .padding(start = 4.dp)
@@ -1639,7 +1709,7 @@ class MainActivity : ComponentActivity() {
                                         } else if (isFullScreenWork) {
                                             GlowingHintBulbButton(
                                                 darkTheme = appSettings.darkTheme,
-                                                onClick = { showContextualHints = true }
+                                                onClick = { showNextDidYouKnowTip(resolveCurrentHintContext()) }
                                             )
                                         }
                                         IconButton(onClick = {
@@ -1738,10 +1808,13 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     ) { innerPadding ->
-                    SharedTransitionLayout(
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
+                    ) {
+                    SharedTransitionLayout(
+                        modifier = Modifier.fillMaxSize()
                     ) {
                         // Direction-aware Shared Element & Motion choreography between Library, Tabs, and Document Views
                         AnimatedContent(
@@ -3197,6 +3270,27 @@ class MainActivity : ComponentActivity() {
                                         ingestBitmaps(bmps, title, bmps.size == 1)
                                     }
                                 },
+                                onRestoreBackupZipFile = { zipFile, displayName ->
+                                    scope.launch {
+                                        backupBusy = true
+                                        try {
+                                            val result = withContext(Dispatchers.IO) {
+                                                zipFile.inputStream().use { input ->
+                                                    ScanStorage.restoreBackupZip(this@MainActivity, input, appSettings)
+                                                }
+                                            }
+                                            runCatching { zipFile.delete() }
+                                            result.restoredSettings?.let { updateSettings(it) }
+                                            libraryDocs = withContext(Dispatchers.IO) { ScanStorage.loadLibrary(this@MainActivity) }
+                                            showToast("Restored ${result.documentCount} scans (${result.imageCount} images) from $displayName")
+                                        } catch (e: Exception) {
+                                            runCatching { zipFile.delete() }
+                                            showToast("Cloud restore failed: ${e.message ?: "Invalid backup ZIP"}")
+                                        } finally {
+                                            backupBusy = false
+                                        }
+                                    }
+                                },
                                 onPickDeviceAccount = { requestDeviceAccountPickerAuth() }
                             )
 
@@ -3218,6 +3312,14 @@ class MainActivity : ComponentActivity() {
                             }
                             }
                         }
+
+                        // Full-transparent glossy, 100% touch-through "Did you know?" breeze toast at workspace top
+                        DidYouKnowBreezeToast(
+                            activeHint = activeDidYouKnowHint,
+                            darkTheme = appSettings.darkTheme,
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
+                    }
                     }
                 }
 
@@ -3811,29 +3913,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                // Context-aware Glowing Bulb Hint Sheet (tailored tips for the current screen)
-                if (showContextualHints) {
-                    val activeHintContext = when {
-                        activeTab == AppTab.LIBRARY -> HintContext.LIBRARY
-                        activeTab == AppTab.DRIVE -> HintContext.CLOUD
-                        activeTab == AppTab.SETTINGS -> HintContext.SETTINGS
-                        scannerStage == ScannerStage.CROP -> HintContext.CROP
-                        scannerStage == ScannerStage.ENHANCE -> HintContext.FILTER_STUDIO
-                        scannerStage == ScannerStage.EXPORT_HUB -> HintContext.EXPORT_HUB
-                        else -> HintContext.SCANNER_HUB
-                    }
-                    ContextualHintSheet(
-                        context = activeHintContext,
-                        darkTheme = appSettings.darkTheme,
-                        onOpenFullGuide = {
-                            showContextualHints = false
-                            showQuickStartGuide = true
-                        },
-                        onDismiss = { showContextualHints = false }
-                    )
-                }
-
-                // 5-Step Quick Start Guide (auto-shown once on fresh install, replayable anytime)
+                // 5-Step Quick Start Guide (auto-shown once on fresh install, replayable anytime from Settings)
                 if (showQuickStartGuide) {
                     QuickStartGuideDialog(
                         darkTheme = appSettings.darkTheme,

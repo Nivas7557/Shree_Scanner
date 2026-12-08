@@ -1,5 +1,6 @@
 package com.lumenscan.app.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -8,6 +9,10 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -149,43 +154,222 @@ private val QUICK_START_STEPS = listOf(
     )
 )
 
-private fun tipsForContext(context: HintContext): List<Pair<String, String>> = when (context) {
+data class DidYouKnowTip(
+    val title: String,
+    val message: String
+)
+
+data class ActiveDidYouKnowHint(
+    val id: Long,
+    val context: HintContext,
+    val tip: DidYouKnowTip,
+    val index: Int,
+    val total: Int
+)
+
+fun didYouKnowTipsFor(context: HintContext): List<DidYouKnowTip> = when (context) {
     HintContext.LIBRARY -> listOf(
-        "Smart Folders & Star" to "Group scans into custom folders or star critical docs into Important.",
-        "Biometric Vault & Expiry Bin" to "Lock Important docs with fingerprint/face unlock, and recover deleted docs from the top-right Expiry Bin.",
-        "Share & Batch Actions" to "Long-press any document to rename, move, merge, lock PDF, or share directly."
+        DidYouKnowTip(
+            "OCR Full-Text Search",
+            "Search words printed inside your scanned pages, not just document titles."
+        ),
+        DidYouKnowTip(
+            "Swipe Between Folders",
+            "Swipe left or right to glide between Important, All, Short-Term, and custom groups."
+        ),
+        DidYouKnowTip(
+            "Biometric Important Vault",
+            "Lock starred Important scans behind your phone's fingerprint or face lock in Settings."
+        ),
+        DidYouKnowTip(
+            "Auto-Expiry Short-Term Docs",
+            "Set auto-expiry on temporary bills or tickets so old clutter clears itself out."
+        ),
+        DidYouKnowTip(
+            "Expiry Bin Safety Net",
+            "Deleted scans wait safely in the top-right Expiry Bin before permanent removal."
+        ),
+        DidYouKnowTip(
+            "Batch Select & Merge PDF",
+            "Long-press any document to select multiple scans and combine them into one PDF."
+        ),
+        DidYouKnowTip(
+            "Older Files & Duplicate Finder",
+            "Tap Filter in the bottom dock to spot duplicates, large scans over 5 MB, or old files."
+        ),
+        DidYouKnowTip(
+            "List or Grid Layout",
+            "Switch between compact List view and visual Grid cards right from the bottom dock."
+        ),
+        DidYouKnowTip(
+            "Editable Word (.docx) Export",
+            "Convert any scanned page into an editable Word document straight from its menu."
+        ),
+        DidYouKnowTip(
+            "Smart Local & Cloud ZIP Backups",
+            "Build selective ZIP backups in Settings and save to Phone, Google Drive, or MEGA."
+        )
     )
     HintContext.SCANNER_HUB -> listOf(
-        "Live Camera vs AI Quick Scan" to "Use Live Camera for manual resolution & multi-page control, or AI Quick Scan for instant capture.",
-        "Auto-Import Folders" to "Link WhatsApp/Downloads folders so new bills and documents show up ready to import.",
-        "Share Into LumenScan" to "You can share any photo or PDF from Gallery/WhatsApp directly into LumenScan."
+        DidYouKnowTip(
+            "Live Pro Camera vs AI Quick Scan",
+            "Use Live Camera for manual resolution & multi-page scans, or AI Quick Scan for instant auto-capture."
+        ),
+        DidYouKnowTip(
+            "Auto-Linked Device Folders",
+            "Link WhatsApp or Downloads folders so new bills and receipts appear ready to import."
+        ),
+        DidYouKnowTip(
+            "Share Into LumenScan",
+            "Share any photo or PDF straight from WhatsApp or Gallery directly into LumenScan."
+        ),
+        DidYouKnowTip(
+            "Multi-Page Batch Scanning",
+            "Scan multiple pages in one session — reorder, crop, or add more pages anytime."
+        ),
+        DidYouKnowTip(
+            "Draft Auto-Recovery",
+            "Unsaved scans stay preserved as a draft even if you switch apps mid-scan."
+        ),
+        DidYouKnowTip(
+            "Import & Clean Existing PDFs",
+            "Import any multi-page PDF to remove shadows, straighten text, or reduce file size."
+        ),
+        DidYouKnowTip(
+            "Capture Resolution Control",
+            "Pick your ideal camera megapixels in Settings to balance razor clarity with fast saves."
+        ),
+        DidYouKnowTip(
+            "Pull Scans From Cloud",
+            "Import PDFs or images straight from Google Drive or MEGA Cloud into your workspace."
+        )
     )
     HintContext.CROP -> listOf(
-        "Tap Any Edge Segment" to "Tap a border line between two dots to open Auto, Straight, Curve, + Split, and Snap controls.",
-        "Tamed Edge Magnet" to "Keep Magnet ON for gentle border snapping, or turn it OFF for exact manual placement with zero pull.",
-        "Torn / Cut Corner Fill" to "Drag a corner handle slightly outside the photo frame into the dark outer margin — empty corner gaps fill automatically with matched paper tone."
+        DidYouKnowTip(
+            "Tap Any Border Edge",
+            "Tap the line between two corner dots for Auto, Straight, Curve, + Split, and Snap options."
+        ),
+        DidYouKnowTip(
+            "Torn or Cut Corner Fill",
+            "Drag a corner handle slightly outside the photo border — Smart Paper Fill completes the missing corner."
+        ),
+        DidYouKnowTip(
+            "Tamed Edge Magnet",
+            "Keep Edge Magnet ON for gentle border lock, or toggle OFF for 100% freehand placement."
+        ),
+        DidYouKnowTip(
+            "Curved Book Spine Split",
+            "Tap an edge and choose + Split to trace curved book spines cleanly without distortion."
+        ),
+        DidYouKnowTip(
+            "Precision Corner Loupe",
+            "Watch the magnified corner loupe while dragging handles for pixel-exact framing."
+        ),
+        DidYouKnowTip(
+            "Native Flatbed Dewarp",
+            "Our C++ engine flattens perspective and page tilt automatically when you confirm crop."
+        )
     )
     HintContext.FILTER_STUDIO -> listOf(
-        "Printer Pro Alignment" to "Printer Pro auto-levels slanted text lines up to ±6° and cleans shadows into crisp print-ready white.",
-        "Fine Straighten & Retouch" to "Use the Fine Straighten slider for manual micro-rotation, or tap Brush / Sign / OCR for instant edits.",
-        "Compare Anytime" to "Switch between Original, Magic Color, Printer Pro, B&W Crisp, and OCR Clean without losing edits."
+        DidYouKnowTip(
+            "Printer Pro Auto-Straighten",
+            "Printer Pro removes shadows and auto-levels tilted text lines up to ±6° to 0.00°."
+        ),
+        DidYouKnowTip(
+            "Fine Straighten Micro-Control",
+            "Use the Fine Straighten slider anytime for manual 0.1° micro-rotation."
+        ),
+        DidYouKnowTip(
+            "Magic Color for Stamps & Ink",
+            "Keep blue signatures, official stamps, and highlights crisp with Magic Color."
+        ),
+        DidYouKnowTip(
+            "OCR Text Copy & Word Export",
+            "Extract copyable text or convert any scanned page into an editable Word (.docx) file."
+        ),
+        DidYouKnowTip(
+            "Built-In E-Signature",
+            "Draw and save your signature once, then place it cleanly anywhere on your scan."
+        ),
+        DidYouKnowTip(
+            "Whiteout & Redact Brush",
+            "Hide sensitive numbers or clean stray marks before exporting or sharing."
+        ),
+        DidYouKnowTip(
+            "Non-Destructive Filter Switching",
+            "Compare Original, Magic Color, Printer Pro, and B&W Crisp freely without losing edits."
+        )
     )
     HintContext.EXPORT_HUB -> listOf(
-        "Target File Size" to "Need a PDF under 200 KB or 1 MB for forms? Pick a Target PDF Size before exporting.",
-        "Password Protection" to "Add a PDF password right before saving or sharing confidential documents.",
-        "Direct Cloud Upload" to "Export as PDF, JPEG, or Word (.docx), or send straight to Google Drive / MEGA from Cloud tab."
+        DidYouKnowTip(
+            "Exact Target PDF Size",
+            "Need a PDF under 200 KB or 1 MB for a portal? Pick Target PDF Size before exporting."
+        ),
+        DidYouKnowTip(
+            "PDF Password Protection",
+            "Encrypt confidential PDFs with a password right before saving or sharing."
+        ),
+        DidYouKnowTip(
+            "PDF, JPEG, or Word Output",
+            "Export in the exact format your recipient needs from one clean screen."
+        ),
+        DidYouKnowTip(
+            "Direct Cloud Upload",
+            "Send finished PDFs straight to your LumenScan folder on Google Drive or MEGA Cloud."
+        ),
+        DidYouKnowTip(
+            "Custom Watermark Stamp",
+            "Add a diagonal watermark text across every page for official or copy-only shares."
+        )
     )
     HintContext.CLOUD -> listOf(
-        "Google Drive Sign-In" to "Tap 'Choose Google Account on Phone' to pick your device account cleanly without manual setup.",
-        "MEGA Cloud Vault" to "Sign in with your MEGA account — your password is never stored and session stays encrypted in Android Keystore.",
-        "Two-Way Transfer" to "Upload scanned PDFs to any cloud folder or pull existing cloud files directly into your Library."
+        DidYouKnowTip(
+            "Thumb-Zone Cloud Switcher",
+            "Switch between Google Drive and MEGA Cloud right from the bottom dock with one thumb."
+        ),
+        DidYouKnowTip(
+            "1-Tap Cloud Backup Restore",
+            "Any LumenScan .zip backup on Google Drive or MEGA shows a Restore button for instant recovery."
+        ),
+        DidYouKnowTip(
+            "Choose Google Account on Phone",
+            "Connect Google Drive cleanly using your phone's existing Google account."
+        ),
+        DidYouKnowTip(
+            "MEGA 20 GB Encrypted Vault",
+            "Your MEGA password is never saved — only an Android Keystore AES-256 session key."
+        ),
+        DidYouKnowTip(
+            "In-App Preview & Edit Import",
+            "Preview cloud PDFs right inside LumenScan or pull them into Scanner to edit and sign."
+        )
     )
     HintContext.SETTINGS -> listOf(
-        "Eye-Comfort Light Mode & Themes" to "Switch between 4 Gloss styles in Dark or soft low-glare Light mode from the top-right sun/moon toggle.",
-        "Offline Backup ZIP" to "Export all or selected folders into a compact .zip backup to move scans to a new phone effortlessly.",
-        "Replay Quick Start Guide" to "Tap the Quick Start Guide card here or the glowing bulb anytime to revisit all tips."
+        DidYouKnowTip(
+            "Local + Cloud Backup ZIP",
+            "Create filtered .zip backups and save to Phone, Google Drive, MEGA, or all at once."
+        ),
+        DidYouKnowTip(
+            "Eye-Comfort Light Mode",
+            "Tap the top-right Sun/Moon icon to switch between soft low-glare Light Mode and Dark Mode."
+        ),
+        DidYouKnowTip(
+            "4 Signature Gloss Themes",
+            "Switch between Liquid Glass, Emerald, Amber, and Rose gloss themes anytime."
+        ),
+        DidYouKnowTip(
+            "Biometric Important Vault",
+            "Require fingerprint or face unlock before viewing or searching ⭐ Important scans."
+        ),
+        DidYouKnowTip(
+            "Replay 5-Step Quick Start Guide",
+            "Tap the Quick Start Guide card here anytime to walk through all major features."
+        )
     )
 }
+
+private fun tipsForContext(context: HintContext): List<Pair<String, String>> =
+    didYouKnowTipsFor(context).map { it.title to it.message }
 
 /**
  * Subtle, non-intrusive glowing lightbulb button placed cleanly in the top bar
@@ -260,6 +444,95 @@ fun GlowingHintBulbButton(
                 tint = bulbCore,
                 modifier = Modifier.size(17.dp)
             )
+        }
+    }
+}
+
+/**
+ * Full-transparent glossy, 100% touch-through "Did you know?" breeze toast.
+ * Floats gently at the top of the workspace for ~5 seconds with zero buttons and zero touch interception,
+ * so every element underneath remains completely active and tappable while the tip glides by.
+ */
+@Composable
+fun DidYouKnowBreezeToast(
+    activeHint: ActiveDidYouKnowHint?,
+    darkTheme: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val gloss = LocalGlossPalette.current
+    val amber = if (darkTheme) Color(0xFFFBBF24) else Color(0xFFD97706)
+    val shape = RoundedCornerShape(16.dp)
+
+    AnimatedVisibility(
+        visible = activeHint != null,
+        enter = fadeIn(tween(durationMillis = 360, easing = FastOutSlowInEasing)) +
+            slideInVertically(tween(durationMillis = 380, easing = FastOutSlowInEasing)) { -it / 2 },
+        exit = fadeOut(tween(durationMillis = 480, easing = FastOutSlowInEasing)) +
+            slideOutVertically(tween(durationMillis = 420, easing = FastOutSlowInEasing)) { -it / 3 },
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+    ) {
+        val hint = activeHint ?: return@AnimatedVisibility
+        val topGlass = if (darkTheme) Color(0x9A0D192B) else Color(0xC2FFFFFF)
+        val bottomGlass = if (darkTheme) Color(0x780A1424) else Color(0x9CF0F6FC)
+        val borderBrush = Brush.verticalGradient(
+            listOf(
+                amber.copy(alpha = if (darkTheme) 0.52f else 0.45f),
+                gloss.rimBottom.copy(alpha = if (darkTheme) 0.28f else 0.35f)
+            )
+        )
+
+        // Intentionally ZERO clickable/pointerInput modifiers so all touches pass straight through!
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(Brush.verticalGradient(listOf(topGlass, bottomGlass)))
+                .border(width = 0.9.dp, brush = borderBrush, shape = shape)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(amber.copy(alpha = if (darkTheme) 0.18f else 0.14f))
+                    .border(0.8.dp, amber.copy(alpha = 0.55f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Lightbulb,
+                    contentDescription = null,
+                    tint = amber,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Did you know?  •  ${hint.tip.title}",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.5.sp
+                    ),
+                    color = amber,
+                    maxLines = 1
+                )
+                Text(
+                    text = hint.tip.message,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.sp
+                    ),
+                    color = if (darkTheme) Color(0xFFEAF2FF).copy(alpha = 0.92f)
+                    else Color(0xFF1E293B).copy(alpha = 0.90f),
+                    maxLines = 2
+                )
+            }
         }
     }
 }

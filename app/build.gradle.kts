@@ -16,11 +16,13 @@ val hasCustomReleaseKeystore = !releaseKeystorePath.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 val buildAllAbis = System.getenv("BUILD_ALL_ABIS")?.equals("true", ignoreCase = true) == true
+val resolvedNdkVersion = System.getenv("ANDROID_NDK_VERSION")?.takeIf { it.isNotBlank() } ?: "26.3.11579264"
+val resolvedCmakeVersion = System.getenv("ANDROID_CMAKE_VERSION")?.takeIf { it.isNotBlank() } ?: "3.22.1"
 
 android {
     namespace = "com.lumenscan.app"
     compileSdk = 35
-    ndkVersion = "26.3.11579264"
+    ndkVersion = resolvedNdkVersion
 
     defaultConfig {
         applicationId = "com.lumenscan.app"
@@ -101,7 +103,7 @@ android {
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+            version = resolvedCmakeVersion
         }
     }
 

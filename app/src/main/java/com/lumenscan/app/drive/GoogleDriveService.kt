@@ -144,7 +144,7 @@ object GoogleDriveService {
     ): List<DriveFileItem> = withContext(Dispatchers.IO) {
         val filters = mutableListOf(
             "trashed=false",
-            "(mimeType='application/pdf' or mimeType contains 'image/')"
+            "(mimeType='application/pdf' or mimeType contains 'image/' or mimeType='application/zip' or mimeType='application/x-zip-compressed')"
         )
         if (folderOnly && folderId != null) {
             filters.add("'$folderId' in parents")

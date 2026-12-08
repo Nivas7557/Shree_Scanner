@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.ContentCopy
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Visibility
@@ -528,6 +530,7 @@ fun DriveBrowserScreen(
     onSignOut: () -> Unit,
     onTokenExpired: () -> Unit,
     onImportBitmaps: (String, List<Bitmap>) -> Unit,
+    onRestoreBackupZipFile: (File, String) -> Unit = { _, _ -> },
     onPickDeviceAccount: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -552,11 +555,14 @@ fun DriveBrowserScreen(
     var mLoading by remember { mutableStateOf(false) }
     var mErrorMsg by remember { mutableStateOf<String?>(null) }
 
-    // Shared in-app preview & delete dialogs
+    // Shared in-app preview, restore backup, & delete dialogs
     var previewFile by remember { mutableStateOf<DriveFileItem?>(null) }
     var previewBitmaps by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var previewLoading by remember { mutableStateOf(false) }
     var deletingFile by remember { mutableStateOf<DriveFileItem?>(null) }
+    var restoringDriveBackup by remember { mutableStateOf<DriveFileItem?>(null) }
+    var restoringMegaBackup by remember { mutableStateOf<MegaFileNode?>(null) }
+    var restoreBusy by remember { mutableStateOf(false) }
 
     fun refreshGoogleDrive() {
         val token = accessToken ?: return
@@ -623,40 +629,14 @@ fun DriveBrowserScreen(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Unified Multi-Cloud Provider Switcher (Direct Google Drive <-> Direct MEGA Cloud)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            CloudProviderTabCard(
-                title = "Google Drive",
-                subtitle = if (accessToken != null) "Connected" else "Direct Sync",
-                connected = accessToken != null,
-                selected = selectedProvider == CloudProvider.GOOGLE_DRIVE,
-                accent = LumenSky,
-                darkTheme = darkTheme,
-                onClick = { selectedProvider = CloudProvider.GOOGLE_DRIVE },
-                modifier = Modifier.weight(1f)
-            )
-            CloudProviderTabCard(
-                title = "MEGA Cloud",
-                subtitle = if (megaSession != null) "Connected" else "20 GB Free",
-                connected = megaSession != null,
-                selected = selectedProvider == CloudProvider.MEGA,
-                accent = MegaCrimson,
-                darkTheme = darkTheme,
-                onClick = { selectedProvider = CloudProvider.MEGA },
-                modifier = Modifier.weight(1f)
-            )
-        }
-
         if (selectedProvider == CloudProvider.GOOGLE_DRIVE) {
             if (accessToken == null) {
+                // Thumb-zone aligned Sign-In card so Connect / Choose Google Account sit comfortably in one-hand reach
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
-                    contentAlignment = Alignment.Center
+                    contentAlignment = Alignment.BottomCenter
                 ) {
                     DriveConnectPanel(
                         darkTheme = darkTheme,
@@ -672,75 +652,36 @@ fun DriveBrowserScreen(
                     )
                 }
             } else {
-                // Connected Google Drive Browser
+                // Compact passive account status header at top
                 GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.CloudDone,
-                                    contentDescription = null,
-                                    tint = LumenEmerald,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = accountInfo?.email ?: "Google Drive Connected",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = LumenSky,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            TextButton(onClick = onSignOut) {
-                                Text("Sign out")
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(
-                                    selected = gFolderOnly,
-                                    onClick = { gFolderOnly = true },
-                                    label = { Text("LumenScan Folder") }
-                                )
-                                FilterChip(
-                                    selected = !gFolderOnly,
-                                    onClick = { gFolderOnly = false },
-                                    label = { Text("All App Files") }
-                                )
-                            }
-                            IconButton(onClick = { refreshGoogleDrive() }) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Google Drive")
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = gSearchQuery,
-                                onValueChange = { gSearchQuery = it },
-                                placeholder = { Text("Search Google Drive PDFs…") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
+                            Icon(
+                                Icons.Default.CloudDone,
+                                contentDescription = null,
+                                tint = LumenEmerald,
+                                modifier = Modifier.size(16.dp)
                             )
-                            IconButton(onClick = { refreshGoogleDrive() }) {
-                                Icon(Icons.Default.Search, contentDescription = "Search")
-                            }
+                            Text(
+                                text = accountInfo?.email ?: "Google Drive Connected",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = LumenSky,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TextButton(onClick = onSignOut) {
+                            Text("Sign out")
                         }
                     }
                 }
@@ -756,7 +697,7 @@ fun DriveBrowserScreen(
                 } else if (gFiles.isEmpty()) {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                         Text(
-                            text = "No uploaded scans in Google Drive yet.\nUpload any PDF from Export or Library to see it here.",
+                            text = "No uploaded scans or backups in Google Drive yet.\nUpload any PDF or Backup ZIP to see it here.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -771,6 +712,7 @@ fun DriveBrowserScreen(
                                 file = file,
                                 darkTheme = darkTheme,
                                 accent = LumenSky,
+                                restoreBusy = restoreBusy,
                                 onView = {
                                     previewFile = file
                                     previewBitmaps = emptyList()
@@ -823,8 +765,55 @@ fun DriveBrowserScreen(
                                         }
                                     }
                                 },
+                                onRestoreBackup = { restoringDriveBackup = file },
                                 onDelete = { deletingFile = file }
                             )
+                        }
+                    }
+                }
+
+                // Thumb-zone controls dock (Filter chips + Refresh + Search) right above Provider Switcher
+                GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = gFolderOnly,
+                                    onClick = { gFolderOnly = true },
+                                    label = { Text("LumenScan Folder") }
+                                )
+                                FilterChip(
+                                    selected = !gFolderOnly,
+                                    onClick = { gFolderOnly = false },
+                                    label = { Text("All App Files") }
+                                )
+                            }
+                            IconButton(onClick = { refreshGoogleDrive() }) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Google Drive")
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = gSearchQuery,
+                                onValueChange = { gSearchQuery = it },
+                                placeholder = { Text("Search Google Drive PDFs & backups…") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { refreshGoogleDrive() }) {
+                                Icon(Icons.Default.Search, contentDescription = "Search")
+                            }
                         }
                     }
                 }
@@ -832,11 +821,12 @@ fun DriveBrowserScreen(
         } else {
             // MEGA Cloud Tab
             if (megaSession == null) {
+                // Thumb-zone aligned MEGA Connect card
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
-                    contentAlignment = Alignment.Center
+                    contentAlignment = Alignment.BottomCenter
                 ) {
                     MegaConnectPanel(
                         darkTheme = darkTheme,
@@ -847,9 +837,12 @@ fun DriveBrowserScreen(
                     )
                 }
             } else {
-                // Connected MEGA Cloud Browser
+                // Compact passive MEGA account & quota header at top
                 GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -910,45 +903,6 @@ fun DriveBrowserScreen(
                                 )
                             }
                         }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(
-                                    selected = mFolderOnly,
-                                    onClick = { mFolderOnly = true },
-                                    label = { Text("LumenScan Folder") }
-                                )
-                                FilterChip(
-                                    selected = !mFolderOnly,
-                                    onClick = { mFolderOnly = false },
-                                    label = { Text("All MEGA") }
-                                )
-                            }
-                            IconButton(onClick = { refreshMegaCloud() }) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Refresh MEGA")
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = mSearchQuery,
-                                onValueChange = { mSearchQuery = it },
-                                placeholder = { Text("Search MEGA PDFs & images…") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(onClick = { refreshMegaCloud() }) {
-                                Icon(Icons.Default.Search, contentDescription = "Search")
-                            }
-                        }
                     }
                 }
 
@@ -964,9 +918,9 @@ fun DriveBrowserScreen(
                     Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                         Text(
                             text = if (mFolderOnly) {
-                                "No PDFs in MEGA /LumenScan yet.\nSwitch to \"All MEGA\" or upload a scan from Export."
+                                "No PDFs or backups in MEGA /LumenScan yet.\nSwitch to \"All MEGA\" or upload a scan/backup."
                             } else {
-                                "No PDF or image files found in your MEGA Cloud."
+                                "No PDF, image, or backup ZIP files found in your MEGA Cloud."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -983,6 +937,7 @@ fun DriveBrowserScreen(
                                 file = file,
                                 darkTheme = darkTheme,
                                 accent = MegaCrimson,
+                                restoreBusy = restoreBusy,
                                 onView = {
                                     previewFile = file
                                     previewBitmaps = emptyList()
@@ -1035,13 +990,194 @@ fun DriveBrowserScreen(
                                         }
                                     }
                                 },
+                                onRestoreBackup = { restoringMegaBackup = node },
                                 onDelete = { deletingFile = file }
                             )
                         }
                     }
                 }
+
+                // Thumb-zone MEGA filter + search dock right above Provider Switcher
+                GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = mFolderOnly,
+                                    onClick = { mFolderOnly = true },
+                                    label = { Text("LumenScan Folder") }
+                                )
+                                FilterChip(
+                                    selected = !mFolderOnly,
+                                    onClick = { mFolderOnly = false },
+                                    label = { Text("All MEGA") }
+                                )
+                            }
+                            IconButton(onClick = { refreshMegaCloud() }) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh MEGA")
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = mSearchQuery,
+                                onValueChange = { mSearchQuery = it },
+                                placeholder = { Text("Search MEGA PDFs & backups…") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { refreshMegaCloud() }) {
+                                Icon(Icons.Default.Search, contentDescription = "Search")
+                            }
+                        }
+                    }
+                }
             }
         }
+
+        // Bottom Thumb-Zone Multi-Cloud Provider Switcher (Direct Google Drive <-> Direct MEGA Cloud)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CloudProviderTabCard(
+                title = "Google Drive",
+                subtitle = if (accessToken != null) "Connected" else "Direct Sync",
+                connected = accessToken != null,
+                selected = selectedProvider == CloudProvider.GOOGLE_DRIVE,
+                accent = LumenSky,
+                darkTheme = darkTheme,
+                onClick = { selectedProvider = CloudProvider.GOOGLE_DRIVE },
+                modifier = Modifier.weight(1f)
+            )
+            CloudProviderTabCard(
+                title = "MEGA Cloud",
+                subtitle = if (megaSession != null) "Connected" else "20 GB Free",
+                connected = megaSession != null,
+                selected = selectedProvider == CloudProvider.MEGA,
+                accent = MegaCrimson,
+                darkTheme = darkTheme,
+                onClick = { selectedProvider = CloudProvider.MEGA },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+
+    // 1-Tap Cloud Backup ZIP Restore Confirmation (Google Drive)
+    val driveZipToRestore = restoringDriveBackup
+    if (driveZipToRestore != null) {
+        AlertDialog(
+            onDismissRequest = { if (!restoreBusy) restoringDriveBackup = null },
+            title = { Text("Restore Cloud Backup?") },
+            text = {
+                Text(
+                    "Download and restore \"${driveZipToRestore.name}\" (${PdfUtils.formatBytes(driveZipToRestore.sizeBytes)}) from Google Drive into your Library?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !restoreBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = LumenEmerald),
+                    onClick = {
+                        val target = driveZipToRestore
+                        val token = accessToken ?: return@Button
+                        scope.launch {
+                            restoreBusy = true
+                            try {
+                                val safeId = target.id.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(40)
+                                val tmpZip = File(context.cacheDir, "gdrive_restore_${safeId}.zip")
+                                GoogleDriveService.downloadFile(token, target.id, tmpZip)
+                                restoringDriveBackup = null
+                                onRestoreBackupZipFile(tmpZip, target.name)
+                            } catch (_: GoogleDriveService.AuthExpiredException) {
+                                restoringDriveBackup = null
+                                onTokenExpired()
+                            } catch (e: Exception) {
+                                gErrorMsg = e.message ?: "Failed to download backup ZIP from Google Drive."
+                                restoringDriveBackup = null
+                            } finally {
+                                restoreBusy = false
+                            }
+                        }
+                    }
+                ) {
+                    if (restoreBusy) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    } else {
+                        Text("Restore Now", color = Color.White)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !restoreBusy, onClick = { restoringDriveBackup = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // 1-Tap Cloud Backup ZIP Restore Confirmation (MEGA Cloud)
+    val megaZipToRestore = restoringMegaBackup
+    if (megaZipToRestore != null) {
+        val item = megaZipToRestore.item
+        AlertDialog(
+            onDismissRequest = { if (!restoreBusy) restoringMegaBackup = null },
+            title = { Text("Restore MEGA Backup?") },
+            text = {
+                Text(
+                    "Download and restore \"${item.name}\" (${PdfUtils.formatBytes(item.sizeBytes)}) from MEGA Cloud into your Library?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !restoreBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = LumenEmerald),
+                    onClick = {
+                        val targetNode = megaZipToRestore
+                        val session = megaSession ?: return@Button
+                        scope.launch {
+                            restoreBusy = true
+                            try {
+                                val safeId = item.id.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(40)
+                                val tmpZip = File(context.cacheDir, "mega_restore_${safeId}.zip")
+                                MegaCloudService.downloadFile(session, targetNode, tmpZip)
+                                restoringMegaBackup = null
+                                onRestoreBackupZipFile(tmpZip, item.name)
+                            } catch (_: MegaCloudService.MegaSessionExpiredException) {
+                                restoringMegaBackup = null
+                                onMegaSessionExpired()
+                            } catch (e: Exception) {
+                                mErrorMsg = e.message ?: "Failed to download backup ZIP from MEGA Cloud."
+                                restoringMegaBackup = null
+                            } finally {
+                                restoreBusy = false
+                            }
+                        }
+                    }
+                ) {
+                    if (restoreBusy) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    } else {
+                        Text("Restore Now", color = Color.White)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !restoreBusy, onClick = { restoringMegaBackup = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     // Shared In-App Preview Modal
@@ -1207,10 +1343,15 @@ private fun CloudFileRowCard(
     file: DriveFileItem,
     darkTheme: Boolean,
     accent: Color,
+    restoreBusy: Boolean = false,
     onView: () -> Unit,
     onImport: () -> Unit,
+    onRestoreBackup: () -> Unit = {},
     onDelete: () -> Unit
 ) {
+    val isZip = file.mimeType == "application/zip" ||
+        file.mimeType == "application/x-zip-compressed" ||
+        file.name.endsWith(".zip", ignoreCase = true)
     val isPdf = file.mimeType == "application/pdf"
     GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -1221,9 +1362,17 @@ private fun CloudFileRowCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                imageVector = if (isPdf) Icons.Default.PictureAsPdf else Icons.Default.Image,
+                imageVector = when {
+                    isZip -> Icons.Default.Archive
+                    isPdf -> Icons.Default.PictureAsPdf
+                    else -> Icons.Default.Image
+                },
                 contentDescription = null,
-                tint = if (isPdf) LumenRose else accent,
+                tint = when {
+                    isZip -> LumenEmerald
+                    isPdf -> LumenRose
+                    else -> accent
+                },
                 modifier = Modifier.size(28.dp)
             )
             Column(modifier = Modifier.weight(1f)) {
@@ -1234,16 +1383,32 @@ private fun CloudFileRowCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${if (isPdf) "PDF" else "Image"} · ${PdfUtils.formatBytes(file.sizeBytes)}",
+                    text = "${
+                        when {
+                            isZip -> "Backup ZIP"
+                            isPdf -> "PDF"
+                            else -> "Image"
+                        }
+                    } · ${PdfUtils.formatBytes(file.sizeBytes)}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (isZip) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(onClick = onView) {
-                Icon(Icons.Default.Visibility, contentDescription = "View")
-            }
-            IconButton(onClick = onImport) {
-                Icon(Icons.Default.FileUpload, contentDescription = "Import", tint = accent)
+            if (isZip) {
+                IconButton(enabled = !restoreBusy, onClick = onRestoreBackup) {
+                    Icon(
+                        imageVector = Icons.Default.Restore,
+                        contentDescription = "Restore Backup ZIP",
+                        tint = LumenEmerald
+                    )
+                }
+            } else {
+                IconButton(onClick = onView) {
+                    Icon(Icons.Default.Visibility, contentDescription = "View")
+                }
+                IconButton(onClick = onImport) {
+                    Icon(Icons.Default.FileUpload, contentDescription = "Import", tint = accent)
+                }
             }
             IconButton(onClick = onDelete) {
                 Icon(Icons.Default.Delete, contentDescription = "Delete", tint = LumenRose)

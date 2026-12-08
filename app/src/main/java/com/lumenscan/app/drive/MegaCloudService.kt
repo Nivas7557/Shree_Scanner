@@ -812,6 +812,7 @@ object MegaCloudService {
         val lower = name.lowercase(Locale.US)
         return when {
             lower.endsWith(".pdf") -> "application/pdf"
+            lower.endsWith(".zip") -> "application/zip"
             lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
             lower.endsWith(".png") -> "image/png"
             lower.endsWith(".webp") -> "image/webp"
