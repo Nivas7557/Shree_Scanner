@@ -1,3 +1,7 @@
+# Important instructions:
+# - Preserve all existing repository folders and rotated builds in private storage while keeping history bloat-free.
+# - Abort build if private storage clone fails so the persistent signing keystore is never overwritten.
+# - Always re-clone private storage fresh right before force-pushing to prevent race-condition overwrites from other repos.
 name: Build LumenScan Android APK
 
 on:
@@ -12,19 +16,21 @@ on:
 
 concurrency:
   group: android-apk-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
-    name: Compile Fast Release APK
+    name: Build, Verify & Archive Release APK
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Check out source
+        uses: actions/checkout@v5
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -65,34 +71,72 @@ jobs:
           path: android/app/.cxx
           key: lumenscan-cxx-${{ inputs.build_all_abis || 'false' }}-${{ hashFiles('android/app/src/main/cpp/**') }}
 
-      - name: Cache CI Signing Keystore for Direct In-Place Updates
-        id: cache-keystore
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/lumenscan-ci-keystore
-          key: lumenscan-ci-signing-v1-${{ github.repository_id }}
-
-      - name: Prepare Consistent Release Signing Keystore
+      # Safely fetch permanent release signing keystore from private storage; abort on clone failure so keystore is never overwritten.
+      - name: Restore Permanent Release Keystore from Private Storage
+        id: keystore
         env:
+          PAT_TOKEN: ${{ secrets.TESTER_REPO_TOKEN }}
+          PRIVATE_REPO: 'Nivas7557/My_Generated_Apks'
+          PRIVATE_BRANCH: 'main'
           SECRET_KS_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           SECRET_KS_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           SECRET_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           SECRET_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          KS_DIR="$HOME/.android/lumenscan-ci-keystore"
-          mkdir -p "$KS_DIR"
-          KS_FILE="$KS_DIR/release.jks"
-          PASS_FILE="$KS_DIR/pass.txt"
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
 
-          if [ -n "$SECRET_KS_B64" ]; then
+          KS_DIR="$HOME/.android/lumenscan-release-keystore"
+          mkdir -p "$KS_DIR"
+          KS_FILE="$KS_DIR/lumenscan_release.jks"
+          PASS_FILE="$KS_DIR/lumenscan_release.pass"
+          NEW_KS="false"
+
+          PAT_TOKEN="$(printf '%s' "${PAT_TOKEN:-}" | tr -d '[:space:]')"
+          if [ -z "$PAT_TOKEN" ]; then
+            echo "::error::TESTER_REPO_TOKEN secret is empty or not set. Add a valid GitHub PAT (with Contents Read & Write access to ${PRIVATE_REPO}) in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          B64_AUTH="$(printf 'x-access-token:%s' "$PAT_TOKEN" | base64 -w0)"
+          echo "::add-mask::$B64_AUTH"
+          REPO_URL="https://github.com/${PRIVATE_REPO}.git"
+          GIT_AUTH_ARG="http.https://github.com/.extraheader=AUTHORIZATION: basic ${B64_AUTH}"
+
+          if [ -n "${SECRET_KS_B64:-}" ]; then
             echo "$SECRET_KS_B64" | base64 -d > "$KS_FILE"
-            KS_PASS="$SECRET_KS_PASS"
+            KS_PASS="${SECRET_KS_PASS}"
             KEY_ALIAS="${SECRET_KEY_ALIAS:-lumenscan}"
             KEY_PASS="${SECRET_KEY_PASS:-$SECRET_KS_PASS}"
+            echo "Using release keystore provided via repository secrets."
           else
-            if [ ! -f "$KS_FILE" ] || [ ! -f "$PASS_FILE" ]; then
+            rm -rf private_apk_repo_ks
+            if git -c "$GIT_AUTH_ARG" clone --depth 1 --branch "$PRIVATE_BRANCH" "$REPO_URL" private_apk_repo_ks; then
+              echo "Cloned private storage repo to check persistent signing keystore."
+            else
+              LS_OUT=""
+              if LS_OUT=$(git -c "$GIT_AUTH_ARG" ls-remote "$REPO_URL"); then
+                if [ -z "$LS_OUT" ]; then
+                  echo "Private storage repo is empty; will initialize branch '${PRIVATE_BRANCH}' on push."
+                  mkdir -p private_apk_repo_ks
+                else
+                  echo "::error::Failed to clone branch '${PRIVATE_BRANCH}' from ${PRIVATE_REPO}! Aborting so persistent signing keystore is never overwritten."
+                  exit 1
+                fi
+              else
+                echo "::error::Git authentication failed for ${PRIVATE_REPO}. Verify TESTER_REPO_TOKEN is valid and has Contents (Read & Write) permission on ${PRIVATE_REPO}."
+                exit 1
+              fi
+            fi
+
+            if [ -s private_apk_repo_ks/_signing/lumenscan_release.jks ] && [ -s private_apk_repo_ks/_signing/lumenscan_release.pass ]; then
+              cp private_apk_repo_ks/_signing/lumenscan_release.jks "$KS_FILE"
+              cp private_apk_repo_ks/_signing/lumenscan_release.pass "$PASS_FILE"
+              KS_PASS="$(tr -d '[:space:]' < "$PASS_FILE")"
+              echo "Restored persistent LumenScan release keystore from private storage."
+            else
               KS_PASS="$(openssl rand -hex 16)"
-              echo "$KS_PASS" > "$PASS_FILE"
+              printf '%s' "$KS_PASS" > "$PASS_FILE"
               keytool -genkeypair -v \
                 -keystore "$KS_FILE" \
                 -storepass "$KS_PASS" \
@@ -102,35 +146,47 @@ jobs:
                 -keysize 2048 \
                 -validity 10000 \
                 -dname "CN=LumenScan, OU=Mobile, O=LumenScan, L=IN, S=AP, C=IN" >/dev/null 2>&1
-            else
-              KS_PASS="$(cat "$PASS_FILE")"
+              NEW_KS="true"
+              echo "Generated new persistent LumenScan release keystore (will be saved to private storage after APK verification)."
             fi
+            rm -rf private_apk_repo_ks
             KEY_ALIAS="lumenscan"
             KEY_PASS="$KS_PASS"
           fi
+
+          echo "::add-mask::$KS_PASS"
+          echo "::add-mask::$KEY_PASS"
 
           echo "RELEASE_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
           echo "RELEASE_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
           echo "RELEASE_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
           echo "RELEASE_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+          echo "KS_PASS_FILE=$PASS_FILE" >> "$GITHUB_ENV"
+          echo "new_keystore=$NEW_KS" >> "$GITHUB_OUTPUT"
 
-          echo "Signing Certificate SHA-1 (for Google Drive Android OAuth):"
-          keytool -list -v -keystore "$KS_FILE" -storepass "$KS_PASS" -alias "$KEY_ALIAS" | grep -E "SHA1:|SHA256:" || true
+          SHA1_FP="$(keytool -list -v -keystore "$KS_FILE" -storepass "$KS_PASS" -alias "$KEY_ALIAS" | awk -F'SHA1: ' '/SHA1:/{print $2; exit}')"
+          echo "sha1=${SHA1_FP}" >> "$GITHUB_OUTPUT"
+          echo "Signing Certificate SHA-1 (for Google Drive Android OAuth): ${SHA1_FP}"
 
-      - name: Setup Gradle (with Build Cache)
+      - name: Set up Gradle (with Build Cache)
         uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.10.2'
           cache-read-only: false
 
-      - name: Compute Version from Build Run
+      - name: Get IST Time, Date & App Version
+        id: meta
         run: |
+          STAMP=$(TZ='Asia/Kolkata' date +'%I-%M_%p_%d-%m')
           RUN_NUM=${{ github.run_number }}
           MAJOR=$((RUN_NUM / 100))
           MINOR=$(((RUN_NUM / 10) % 10))
           PATCH=$((RUN_NUM % 10))
-          echo "APP_VERSION_NAME=${MAJOR}.${MINOR}.${PATCH}" >> "$GITHUB_ENV"
-          echo "Building LumenScan v${MAJOR}.${MINOR}.${PATCH} (versionCode=${RUN_NUM})"
+          VER="${MAJOR}.${MINOR}.${PATCH}"
+          echo "dt=$STAMP" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "APP_VERSION_NAME=$VER" >> "$GITHUB_ENV"
+          echo "Building LumenScan v${VER} (versionCode=${RUN_NUM}, IST=${STAMP})"
 
       - name: Build Fast Release APK
         working-directory: android
@@ -138,7 +194,160 @@ jobs:
           BUILD_ALL_ABIS: ${{ inputs.build_all_abis || 'false' }}
         run: gradle assembleRelease --build-cache --parallel --no-daemon --stacktrace
 
-      - name: Upload Release APK
+      - name: Verify and Parse Generated APK
+        id: verify_apk
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="android/app/build/outputs/apk/release"
+          APK_PATH=""
+          if [ -f "${RELEASE_DIR}/app-universal-release.apk" ]; then
+            APK_PATH="${RELEASE_DIR}/app-universal-release.apk"
+          elif [ -f "${RELEASE_DIR}/app-release.apk" ]; then
+            APK_PATH="${RELEASE_DIR}/app-release.apk"
+          else
+            APK_PATH="$(find "${RELEASE_DIR}" -maxdepth 1 -name '*.apk' | sort | head -n 1 || true)"
+          fi
+
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "::error::Build finished, but no Release APK file was generated! Existing APKs were NOT touched."
+            echo "### ❌ Build Failed: No APK Generated" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if [ ! -s "$APK_PATH" ]; then
+            echo "::error::Generated APK is empty (0 bytes)! Existing APKs were NOT touched."
+            echo "### ❌ Build Failed: Empty APK File" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          AAPT2="$(find "${ANDROID_HOME}/build-tools" -name "aapt2" | sort -V | tail -n 1 || true)"
+          if [ -n "$AAPT2" ]; then
+            if ! "$AAPT2" dump badging "$APK_PATH" > /dev/null 2>&1; then
+              echo "::error::APK Parse Failed! Existing APKs were NOT replaced."
+              echo "### ❌ APK Parse Error: Corrupt Package" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+          fi
+
+          APK_SIZE="$(du -h "$APK_PATH" | cut -f1)"
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "apk_size=$APK_SIZE" >> "$GITHUB_OUTPUT"
+          echo "::notice::Release APK verified and parsed successfully: ${APK_PATH} (${APK_SIZE})"
+
+      # Fresh re-clone right before rotating & force-pushing prevents race conditions with other repos sharing private storage.
+      - name: Rotate and Push APK to Private Storage Repo
+        env:
+          MAIN_MAX_BUILDS: 4
+          OTHER_MAX_BUILDS: 6
+          PAT_TOKEN: ${{ secrets.TESTER_REPO_TOKEN }}
+          PRIVATE_REPO: 'Nivas7557/My_Generated_Apks'
+          PRIVATE_BRANCH: 'main'
+          DT: ${{ steps.meta.outputs.dt }}
+          APP_VER: ${{ steps.meta.outputs.version }}
+          APK_PATH: ${{ steps.verify_apk.outputs.apk_path }}
+          APK_SIZE: ${{ steps.verify_apk.outputs.apk_size }}
+          NEW_KEYSTORE: ${{ steps.keystore.outputs.new_keystore }}
+          SHA1_FP: ${{ steps.keystore.outputs.sha1 }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          BRANCH_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+
+          if [ "$BRANCH_NAME" = "main" ] || [ "$BRANCH_NAME" = "master" ]; then
+            MAX_BUILDS=$MAIN_MAX_BUILDS
+          else
+            MAX_BUILDS=$OTHER_MAX_BUILDS
+          fi
+
+          SAFE_BRANCH="$(printf '%s' "$BRANCH_NAME" | tr '/' '_')"
+          TARGET_FOLDER="${REPO_NAME}_${SAFE_BRANCH}"
+          PAT_TOKEN="$(printf '%s' "${PAT_TOKEN:-}" | tr -d '[:space:]')"
+          B64_AUTH="$(printf 'x-access-token:%s' "$PAT_TOKEN" | base64 -w0)"
+          echo "::add-mask::$B64_AUTH"
+          REPO_URL="https://github.com/${PRIVATE_REPO}.git"
+          GIT_AUTH_ARG="http.https://github.com/.extraheader=AUTHORIZATION: basic ${B64_AUTH}"
+
+          rm -rf private_apk_repo
+          if git -c "$GIT_AUTH_ARG" clone --depth 1 --branch "$PRIVATE_BRANCH" "$REPO_URL" private_apk_repo; then
+            echo "Freshly cloned private storage repo before push (protects concurrent builds from other repos)."
+          else
+            LS_OUT=""
+            if LS_OUT=$(git -c "$GIT_AUTH_ARG" ls-remote "$REPO_URL"); then
+              if [ -z "$LS_OUT" ]; then
+                mkdir -p private_apk_repo
+                git -C private_apk_repo init
+                git -C private_apk_repo remote add origin "$REPO_URL"
+                git -C private_apk_repo checkout -b "$PRIVATE_BRANCH"
+              else
+                echo "::error::Failed to re-clone branch '${PRIVATE_BRANCH}' from ${PRIVATE_REPO}! Aborting push so existing folders and keystores are never overwritten."
+                exit 1
+              fi
+            else
+              echo "::error::Git authentication failed before push for ${PRIVATE_REPO}."
+              exit 1
+            fi
+          fi
+
+          # Persist newly generated LumenScan release keystore only if remote does not already have one
+          if [ "$NEW_KEYSTORE" = "true" ] && [ ! -s private_apk_repo/_signing/lumenscan_release.jks ]; then
+            mkdir -p private_apk_repo/_signing
+            cp "$RELEASE_KEYSTORE_PATH" private_apk_repo/_signing/lumenscan_release.jks
+            cp "$KS_PASS_FILE" private_apk_repo/_signing/lumenscan_release.pass
+            echo "Saved new persistent LumenScan release keystore to _signing/."
+          fi
+
+          mkdir -p "private_apk_repo/${TARGET_FOLDER}"
+          (
+            cd "private_apk_repo/${TARGET_FOLDER}"
+            OLDEST=$((MAX_BUILDS - 1))
+
+            for f in LumenScan_old_*.apk; do
+              [ -e "$f" ] || continue
+              num="$(printf '%s' "$f" | sed -n 's/^LumenScan_old_\([0-9]\+\)_.*\.apk$/\1/p')"
+              if [ -n "$num" ] && [ "$num" -ge "$OLDEST" ]; then
+                rm -f "$f"
+              fi
+            done
+
+            for ((i=OLDEST-1; i>=1; i--)); do
+              next=$((i + 1))
+              for f in LumenScan_old_${i}_*.apk; do
+                [ -e "$f" ] && mv "$f" "${f/LumenScan_old_${i}_/LumenScan_old_${next}_}"
+              done
+            done
+
+            if [ "$OLDEST" -ge 1 ]; then
+              for f in LumenScan_new_*.apk; do
+                [ -e "$f" ] && mv "$f" "${f/LumenScan_new_/LumenScan_old_1_}"
+              done
+            else
+              rm -f LumenScan_new_*.apk
+            fi
+          )
+
+          NEW_FILENAME="LumenScan_new_v${APP_VER}_${DT}.apk"
+          cp "$APK_PATH" "private_apk_repo/${TARGET_FOLDER}/${NEW_FILENAME}"
+
+          cd private_apk_repo
+          git checkout --orphan temp_clean_branch
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Update ${TARGET_FOLDER}: ${NEW_FILENAME} (Last ${MAX_BUILDS} builds)"
+          git -c "$GIT_AUTH_ARG" push -f origin temp_clean_branch:"$PRIVATE_BRANCH"
+
+          {
+            echo "### ✅ LumenScan Release APK Built, Verified & Saved"
+            echo "- **Version:** \`v${APP_VER}\`"
+            echo "- **Private Repo:** \`${PRIVATE_REPO}\`"
+            echo "- **Target Folder:** \`${TARGET_FOLDER}/\`"
+            echo "- **New File:** \`${NEW_FILENAME}\`"
+            echo "- **File Size:** ${APK_SIZE}"
+            echo "- **Signing SHA-1 (Google Drive OAuth):** \`${SHA1_FP}\`"
+            echo "- **Rotation Policy:** Kept last **${MAX_BUILDS}** builds per branch (Zero history bloat)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: LumenScan-release-apk-v${{ env.APP_VERSION_NAME }}

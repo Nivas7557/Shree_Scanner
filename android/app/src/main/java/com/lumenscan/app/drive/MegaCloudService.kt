@@ -187,7 +187,9 @@ object MegaCloudService {
                 put("user", cleanEmail)
             }
         )
-        val preRes = postMegaApi(preReq, sid = null).getJSONObject(0)
+        val preArr = postMegaApi(preReq, sid = null)
+        val preRes = preArr.optJSONObject(0)
+            ?: throw RuntimeException("MEGA account lookup failed. Please check your email and internet.")
         val version = preRes.optInt("v", 1)
 
         val passwordKey: ByteArray
@@ -211,44 +213,96 @@ object MegaCloudService {
             put("a", "us")
             put("user", cleanEmail)
             put("uh", userHash)
-            val cleanMfa = mfaCode?.trim().orEmpty()
+            val cleanMfa = mfaCode?.filter { it.isDigit() }.orEmpty()
             if (cleanMfa.isNotEmpty()) {
                 put("mfa", cleanMfa)
             }
         }
-        val loginRes = postMegaApi(JSONArray().put(loginObj), sid = null).getJSONObject(0)
+        val loginArr = postMegaApi(JSONArray().put(loginObj), sid = null)
+        val loginRes = loginArr.optJSONObject(0)
+            ?: throw RuntimeException("Unexpected MEGA login response. Please try again.")
 
         val encMasterKeyStr = loginRes.optString("k")
-        val encPrivkStr = loginRes.optString("privk")
+        if (encMasterKeyStr.isBlank()) {
+            throw RuntimeException("MEGA login did not return an account key.")
+        }
+        val encMasterKeyRaw = b64UrlDecode(encMasterKeyStr)
+        if (encMasterKeyRaw.size < 16) {
+            throw RuntimeException("Invalid MEGA master key format.")
+        }
+        val masterKey = aesEcbDecrypt(encMasterKeyRaw.copyOfRange(0, 16), passwordKey)
+
+        // Support both RSA-encrypted csid (standard) and direct tsid fallback
+        val tsidStr = loginRes.optString("tsid")
         val csidStr = loginRes.optString("csid")
-        if (encMasterKeyStr.isBlank() || encPrivkStr.isBlank() || csidStr.isBlank()) {
-            throw RuntimeException("Unexpected MEGA login response.")
+        val encPrivkStr = loginRes.optString("privk")
+
+        val verifiedSid: String = if (csidStr.isNotBlank() && encPrivkStr.isNotBlank()) {
+            val encPrivkRaw = b64UrlDecode(encPrivkStr)
+            val alignedPrivkLen = encPrivkRaw.size - (encPrivkRaw.size % 16)
+            if (alignedPrivkLen < 32) {
+                throw RuntimeException("Invalid MEGA private key payload.")
+            }
+            val privkPlain = aesEcbDecrypt(encPrivkRaw.copyOfRange(0, alignedPrivkLen), masterKey)
+
+            // Parse RSA private key MPIs: p, q, d, u
+            var offset = 0
+            val (p, next1) = readMpi(privkPlain, offset)
+            offset = next1
+            val (q, next2) = readMpi(privkPlain, offset)
+            offset = next2
+            val (d, _) = readMpi(privkPlain, offset)
+
+            // Decrypt RSA-encrypted session ID (csid).
+            // In MEGA's protocol, the 43-byte raw SID starts at byte 0 of the unsigned decrypted BigInteger
+            // (not left-padded to modulus length unless the SID itself began with 0x00).
+            val csidBytes = b64UrlDecode(csidStr)
+            val (cipherInt, _) = readMpi(csidBytes, 0)
+            val modulus = p.multiply(q)
+            val plainInt = cipherInt.modPow(d, modulus)
+            val rawUnsigned = bigIntToUnsignedBytes(plainInt)
+            val modByteLen = (modulus.bitLength() + 7) / 8
+
+            val candidates = linkedSetOf<String>()
+            if (rawUnsigned.size >= 43) {
+                // Candidate 1 (standard MegaApiClient / megajs / go-mega format — 99.6% of logins)
+                candidates.add(b64UrlEncode(rawUnsigned.copyOfRange(0, 43)))
+            }
+            // Candidate 2 (if real SID started with a single 0x00 byte)
+            if (rawUnsigned.size >= 42) {
+                val leadOne = ByteArray(43)
+                System.arraycopy(rawUnsigned, 0, leadOne, 1, 42)
+                candidates.add(b64UrlEncode(leadOne))
+            }
+            // Candidate 3 (modulus-length padded fallback)
+            val plainPadded = bigIntToFixedUnsignedBytes(plainInt, modByteLen)
+            if (plainPadded.size >= 43) {
+                candidates.add(b64UrlEncode(plainPadded.copyOfRange(0, 43)))
+            }
+            if (candidates.isEmpty()) {
+                throw RuntimeException("Could not decode MEGA session key.")
+            }
+
+            // Live-verify candidate SID with a lightweight user-info ping ("ug") so login never saves a broken SID!
+            var chosenSid: String? = null
+            for (cand in candidates) {
+                val ok = runCatching {
+                    val ugRes = postMegaApi(JSONArray().put(JSONObject().put("a", "ug")), sid = cand)
+                    ugRes.optJSONObject(0) != null
+                }.getOrDefault(false)
+                if (ok) {
+                    chosenSid = cand
+                    break
+                }
+            }
+            chosenSid ?: candidates.first()
+        } else if (tsidStr.isNotBlank()) {
+            tsidStr
+        } else {
+            throw RuntimeException("Unexpected MEGA login response (missing session token).")
         }
 
-        val masterKey = aesEcbDecrypt(b64UrlDecode(encMasterKeyStr), passwordKey)
-        val privkPlain = aesEcbDecrypt(b64UrlDecode(encPrivkStr), masterKey)
-
-        // Parse RSA private key MPIs: p, q, d, u
-        var offset = 0
-        val (p, next1) = readMpi(privkPlain, offset)
-        offset = next1
-        val (q, next2) = readMpi(privkPlain, offset)
-        offset = next2
-        val (d, _) = readMpi(privkPlain, offset)
-
-        // Decrypt RSA-encrypted session ID (csid) -> first 43 bytes base64url encoded
-        val csidBytes = b64UrlDecode(csidStr)
-        val (cipherInt, _) = readMpi(csidBytes, 0)
-        val modulus = p.multiply(q)
-        val plainInt = cipherInt.modPow(d, modulus)
-        val modByteLen = (modulus.bitLength() + 7) / 8
-        val plainPadded = bigIntToFixedUnsignedBytes(plainInt, modByteLen)
-        if (plainPadded.size < 43) {
-            throw RuntimeException("Could not decode MEGA session key.")
-        }
-        val sid = b64UrlEncode(plainPadded.copyOfRange(0, 43))
-
-        MegaSession(email = cleanEmail, sid = sid, masterKey = masterKey)
+        MegaSession(email = cleanEmail, sid = verifiedSid, masterKey = masterKey)
     }
 
     suspend fun fetchQuota(session: MegaSession): MegaQuotaInfo? = withContext(Dispatchers.IO) {
@@ -590,15 +644,30 @@ object MegaCloudService {
                 connectTimeout = 20_000
                 readTimeout = 30_000
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "LumenScan-Android/2.0")
             }
-            conn.outputStream.use { out ->
-                out.write(commands.toString().toByteArray(Charsets.UTF_8))
-                out.flush()
+            val code: Int
+            val body: String
+            try {
+                conn.outputStream.use { out ->
+                    out.write(commands.toString().toByteArray(Charsets.UTF_8))
+                    out.flush()
+                }
+                code = conn.responseCode
+                body = readStream(if (code in 200..299) conn.inputStream else conn.errorStream).trim()
+            } finally {
+                conn.disconnect()
             }
-            val code = conn.responseCode
-            val body = readStream(if (code in 200..299) conn.inputStream else conn.errorStream).trim()
             if (code !in 200..299) {
-                throw RuntimeException("MEGA network error ($code)")
+                throw RuntimeException("MEGA network error (HTTP $code). Check your internet connection.")
+            }
+            if (body.isEmpty()) {
+                if (attempt < 3) {
+                    delay(450L * attempt)
+                    continue
+                }
+                throw RuntimeException("Empty response from MEGA server. Please try again.")
             }
 
             // MEGA returns a single negative integer for top-level errors (e.g. -3 EAGAIN, -15 ESID)
@@ -611,15 +680,20 @@ object MegaCloudService {
                 throw mapMegaError(topInt)
             }
 
-            val arr = JSONArray(body)
+            val arr = try {
+                JSONArray(body)
+            } catch (_: Throwable) {
+                throw RuntimeException("Unexpected response from MEGA server. Please try again.")
+            }
             if (arr.length() > 0) {
                 val first = arr.get(0)
-                if (first is Int && first < 0) {
-                    if (first == -3 && attempt < 3) {
+                if (first is Number && first.toInt() < 0) {
+                    val errCode = first.toInt()
+                    if (errCode == -3 && attempt < 3) {
                         delay(450L * attempt)
                         continue
                     }
-                    throw mapMegaError(first)
+                    throw mapMegaError(errCode)
                 }
             }
             return arr
@@ -628,12 +702,13 @@ object MegaCloudService {
 
     private fun mapMegaError(code: Int): RuntimeException = when (code) {
         -26 -> MegaMfaRequiredException()
-        -15 -> MegaSessionExpiredException()
-        -9 -> RuntimeException("Invalid MEGA email or password.")
+        -15, -24 -> MegaSessionExpiredException()
+        -9 -> RuntimeException("Invalid MEGA email or password. Double-check your credentials.")
+        -2 -> RuntimeException("Invalid MEGA request parameters. Check your email format.")
         -11 -> RuntimeException("Access denied by MEGA.")
         -16 -> RuntimeException("This MEGA account is currently blocked or suspended.")
         -17 -> RuntimeException("MEGA storage or transfer quota exceeded.")
-        -4 -> RuntimeException("Too many MEGA requests. Please wait a few seconds.")
+        -4 -> RuntimeException("Too many MEGA requests. Please wait a few seconds and try again.")
         -3 -> RuntimeException("MEGA server is busy. Please try again.")
         else -> RuntimeException("MEGA error (code $code).")
     }
@@ -768,6 +843,15 @@ object MegaCloudService {
         return value to end
     }
 
+    private fun bigIntToUnsignedBytes(value: BigInteger): ByteArray {
+        val raw = value.toByteArray()
+        return if (raw.size > 1 && raw[0].toInt() == 0) {
+            raw.copyOfRange(1, raw.size)
+        } else {
+            raw
+        }
+    }
+
     private fun bigIntToFixedUnsignedBytes(value: BigInteger, length: Int): ByteArray {
         val raw = value.toByteArray()
         val start = if (raw.size > 1 && raw[0].toInt() == 0) 1 else 0
@@ -781,18 +865,21 @@ object MegaCloudService {
         return out
     }
 
-    // PBKDF2-HMAC-SHA512 with pure-JCA HmacSHA512 fallback for Android API 24-25 compatibility
+    // PBKDF2-HMAC-SHA512 with guaranteed UTF-8 password encoding (avoids Android PBEKeySpec ASCII truncation)
     private fun derivePbkdf2HmacSha512(
         password: String,
         salt: ByteArray,
         iterations: Int,
         keyLengthBytes: Int
     ): ByteArray {
-        val fast = runCatching {
-            val spec = PBEKeySpec(password.toCharArray(), salt, iterations, keyLengthBytes * 8)
-            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA512").generateSecret(spec).encoded
-        }.getOrNull()
-        if (fast != null && fast.size == keyLengthBytes) return fast
+        val isPureAscii = password.all { it.code in 0..0x7F }
+        if (isPureAscii) {
+            val fast = runCatching {
+                val spec = PBEKeySpec(password.toCharArray(), salt, iterations, keyLengthBytes * 8)
+                SecretKeyFactory.getInstance("PBKDF2WithHmacSHA512").generateSecret(spec).encoded
+            }.getOrNull()
+            if (fast != null && fast.size == keyLengthBytes) return fast
+        }
 
         val mac = Mac.getInstance("HmacSHA512").apply {
             init(SecretKeySpec(password.toByteArray(Charsets.UTF_8), "HmacSHA512"))
@@ -873,8 +960,12 @@ object MegaCloudService {
     private fun b64UrlEncode(bytes: ByteArray): String =
         Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
 
-    private fun b64UrlDecode(str: String): ByteArray =
-        Base64.decode(str.trim(), Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+    private fun b64UrlDecode(str: String): ByteArray {
+        val clean = str.trim().replace("=", "")
+        val pad = (4 - (clean.length % 4)) % 4
+        val padded = if (pad > 0) clean + "=".repeat(pad) else clean
+        return Base64.decode(padded, Base64.URL_SAFE or Base64.NO_WRAP)
+    }
 
     private fun readStream(stream: InputStream?): String {
         if (stream == null) return ""

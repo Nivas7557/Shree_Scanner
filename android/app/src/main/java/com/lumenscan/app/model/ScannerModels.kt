@@ -12,14 +12,21 @@ enum class EdgeSide {
     TOP, RIGHT, BOTTOM, LEFT
 }
 
-// Multi-point document boundary mesh (4 primary corners + optional curved edge control points)
+enum class SegmentCurveMode(val code: Int, val label: String) {
+    AUTO(0, "Auto"),
+    STRAIGHT(1, "Straight"),
+    CURVE(2, "Curve")
+}
+
+// Multi-point document boundary mesh (4 primary corners + optional curved edge control points + per-segment straight/curve modes)
 data class EdgeMesh(
     // Ordered clockwise: [TL, TR, BR, BL]
     val corners: List<NormPoint>,
     val topPoints: List<NormPoint> = emptyList(),
     val rightPoints: List<NormPoint> = emptyList(),
     val bottomPoints: List<NormPoint> = emptyList(),
-    val leftPoints: List<NormPoint> = emptyList()
+    val leftPoints: List<NormPoint> = emptyList(),
+    val segmentModes: Map<String, SegmentCurveMode> = emptyMap()
 ) {
     val totalPointCount: Int
         get() = 4 + topPoints.size + rightPoints.size + bottomPoints.size + leftPoints.size
@@ -31,14 +38,47 @@ data class EdgeMesh(
         EdgeSide.LEFT -> leftPoints
     }
 
-    fun updateSide(side: EdgeSide, updated: List<NormPoint>): EdgeMesh = when (side) {
-        EdgeSide.TOP -> copy(topPoints = updated)
-        EdgeSide.RIGHT -> copy(rightPoints = updated)
-        EdgeSide.BOTTOM -> copy(bottomPoints = updated)
-        EdgeSide.LEFT -> copy(leftPoints = updated)
+    fun segmentCountForSide(side: EdgeSide): Int = pointsForSide(side).size + 1
+
+    fun segmentMode(side: EdgeSide, segIndex: Int): SegmentCurveMode =
+        segmentModes[segmentKey(side, segIndex)] ?: SegmentCurveMode.AUTO
+
+    fun withSegmentMode(side: EdgeSide, segIndex: Int, mode: SegmentCurveMode): EdgeMesh {
+        val next = segmentModes.toMutableMap()
+        val key = segmentKey(side, segIndex)
+        if (mode == SegmentCurveMode.AUTO) {
+            next.remove(key)
+        } else {
+            next[key] = mode
+        }
+        return copy(segmentModes = next)
+    }
+
+    fun segmentModesArrayForSide(side: EdgeSide, reversed: Boolean = false): IntArray {
+        val count = segmentCountForSide(side)
+        val arr = IntArray(count) { idx -> segmentMode(side, idx).code }
+        if (reversed) arr.reverse()
+        return arr
+    }
+
+    fun updateSide(side: EdgeSide, updated: List<NormPoint>): EdgeMesh {
+        val countChanged = pointsForSide(side).size != updated.size
+        val cleanedModes = if (countChanged && segmentModes.isNotEmpty()) {
+            val prefix = "${side.name}:"
+            segmentModes.filterKeys { !it.startsWith(prefix) }
+        } else {
+            segmentModes
+        }
+        return when (side) {
+            EdgeSide.TOP -> copy(topPoints = updated, segmentModes = cleanedModes)
+            EdgeSide.RIGHT -> copy(rightPoints = updated, segmentModes = cleanedModes)
+            EdgeSide.BOTTOM -> copy(bottomPoints = updated, segmentModes = cleanedModes)
+            EdgeSide.LEFT -> copy(leftPoints = updated, segmentModes = cleanedModes)
+        }
     }
 
     companion object {
+        fun segmentKey(side: EdgeSide, segIndex: Int): String = "${side.name}:$segIndex"
         // Default 8-point mesh inset cleanly from image border
         fun default8Point(): EdgeMesh = EdgeMesh(
             corners = listOf(

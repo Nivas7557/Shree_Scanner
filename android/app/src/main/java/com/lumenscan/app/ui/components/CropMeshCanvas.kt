@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CropDin
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Delete
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -75,6 +77,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -94,6 +97,7 @@ import androidx.compose.ui.unit.sp
 import com.lumenscan.app.model.EdgeMesh
 import com.lumenscan.app.model.EdgeSide
 import com.lumenscan.app.model.NormPoint
+import com.lumenscan.app.model.SegmentCurveMode
 import com.lumenscan.app.nativebridge.NativeScannerEngine
 import com.lumenscan.app.ui.theme.GlossPanel
 import com.lumenscan.app.ui.theme.LocalGlossPalette
@@ -139,6 +143,7 @@ fun CropMeshCanvas(
     var addPointMode by remember { mutableStateOf(false) }
     var isFullFrame by remember { mutableStateOf(false) }
     var selectedNode by remember { mutableStateOf<Pair<EdgeSide, String>?>(null) }
+    var selectedSegment by remember { mutableStateOf<Pair<EdgeSide, Int>?>(null) }
     var activeHandle by remember { mutableStateOf<ActiveHandle?>(null) }
     var loupeNorm by remember { mutableStateOf<Offset?>(null) }
     var pointerScreenPos by remember { mutableStateOf<Offset?>(null) }
@@ -203,13 +208,18 @@ fun CropMeshCanvas(
         0f
     }
 
+    // Inset photo preview with a ~6.5% dark outer workspace margin so torn/cut corners can be dragged outside [0..1]
     val imageRect = remember(canvasSize, sourceBitmap.width, sourceBitmap.height) {
         if (canvasSize.width == 0 || canvasSize.height == 0) {
             Rect.Zero
         } else {
+            val padX = canvasSize.width * 0.065f
+            val padY = canvasSize.height * 0.065f
+            val availW = max(1f, canvasSize.width - padX * 2f)
+            val availH = max(1f, canvasSize.height - padY * 2f)
             val scale = min(
-                canvasSize.width.toFloat() / sourceBitmap.width,
-                canvasSize.height.toFloat() / sourceBitmap.height
+                availW / sourceBitmap.width,
+                availH / sourceBitmap.height
             )
             val drawW = sourceBitmap.width * scale
             val drawH = sourceBitmap.height * scale
@@ -219,10 +229,11 @@ fun CropMeshCanvas(
         }
     }
 
+    // Allow extending corners/points slightly outside the photo frame (-0.12..1.12) to reconstruct torn or cut corners
     fun toNorm(pos: Offset): Offset {
         if (imageRect.width <= 1f || imageRect.height <= 1f) return Offset(0.5f, 0.5f)
-        val nx = ((pos.x - imageRect.left) / imageRect.width).coerceIn(0.005f, 0.995f)
-        val ny = ((pos.y - imageRect.top) / imageRect.height).coerceIn(0.005f, 0.995f)
+        val nx = ((pos.x - imageRect.left) / imageRect.width).coerceIn(-0.12f, 1.12f)
+        val ny = ((pos.y - imageRect.top) / imageRect.height).coerceIn(-0.12f, 1.12f)
         return Offset(nx, ny)
     }
 
@@ -261,8 +272,8 @@ fun CropMeshCanvas(
                 val t = (((p.x - aOld.x) * edgeVx + (p.y - aOld.y) * edgeVy) / lenSq).coerceIn(0.02f, 0.98f)
                 val weight = if (movedIsStart) (1f - t) else t
                 p.copy(
-                    x = (p.x + dx * weight).coerceIn(0.005f, 0.995f),
-                    y = (p.y + dy * weight).coerceIn(0.005f, 0.995f)
+                    x = (p.x + dx * weight).coerceIn(-0.12f, 1.12f),
+                    y = (p.y + dy * weight).coerceIn(-0.12f, 1.12f)
                 )
             }
             res = res.updateSide(side, updated)
@@ -347,22 +358,60 @@ fun CropMeshCanvas(
                         detectTapGestures { tapOffset ->
                             val norm = toNorm(tapOffset)
                             if (currentAddMode) {
+                                selectedSegment = null
                                 insertPointOnNearestEdge(norm)
                                 return@detectTapGestures
                             }
                             val m = currentMesh
-                            var found: Pair<EdgeSide, String>? = null
+                            // 1. Check tap on an interior edge point handle
+                            var foundNode: Pair<EdgeSide, String>? = null
                             for (side in EdgeSide.entries) {
                                 for (pt in m.pointsForSide(side)) {
                                     val sp = toScreen(pt)
                                     if (hypot(sp.x - tapOffset.x, sp.y - tapOffset.y) < 44f) {
-                                        found = side to pt.id
+                                        foundNode = side to pt.id
                                         break
                                     }
                                 }
-                                if (found != null) break
+                                if (foundNode != null) break
                             }
-                            selectedNode = found
+                            if (foundNode != null) {
+                                selectedNode = foundNode
+                                selectedSegment = null
+                                return@detectTapGestures
+                            }
+                            // Ignore taps directly on primary corners so corner drags feel clean
+                            val hitCorner = m.corners.any { c ->
+                                val sp = toScreen(c)
+                                hypot(sp.x - tapOffset.x, sp.y - tapOffset.y) < 44f
+                            }
+                            if (hitCorner) {
+                                selectedNode = null
+                                selectedSegment = null
+                                return@detectTapGestures
+                            }
+                            // 2. Check tap on any edge segment line -> open contextual Straight / Curve / Split / Snap bar!
+                            var bestSeg: Pair<EdgeSide, Int>? = null
+                            var bestSegDist = 40f
+                            for (side in EdgeSide.entries) {
+                                val segCount = m.segmentCountForSide(side)
+                                for (segIdx in 0 until segCount) {
+                                    val segPts = sampleSingleSegmentCurve(m, side, segIdx, 14)
+                                    for (spNorm in segPts) {
+                                        val sp = toScreen(NormPoint(x = spNorm.x, y = spNorm.y))
+                                        val d = hypot(sp.x - tapOffset.x, sp.y - tapOffset.y)
+                                        if (d < bestSegDist) {
+                                            bestSegDist = d
+                                            bestSeg = side to segIdx
+                                        }
+                                    }
+                                }
+                            }
+                            selectedNode = null
+                            selectedSegment = bestSeg
+                            if (bestSeg != null) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
                         }
                     }
                     .pointerInput(imageRect, sourceBitmap) {
@@ -390,6 +439,9 @@ fun CropMeshCanvas(
                                     }
                                 }
                                 activeHandle = bestHandle
+                                if (bestHandle != null) {
+                                    selectedSegment = null
+                                }
                                 if (bestHandle is ActiveHandle.EdgeNode) {
                                     val node = bestHandle as ActiveHandle.EdgeNode
                                     selectedNode = node.side to node.id
@@ -444,40 +496,47 @@ fun CropMeshCanvas(
                                     edgeDirY = nextPt.y - prevPt.y
                                 }
 
-                                // Query orientation-aware paper-contrast Magnet Engine for BOTH Magnet ON and Manual OFF modes!
-                                val snap = NativeScannerEngine.snapPointToEdge(
-                                    bitmap = sourceBitmap,
-                                    normX = rawNorm.x,
-                                    normY = rawNorm.y,
-                                    handleType = handleTypeFor(handle),
-                                    radiusNorm = if (currentMagnetEnabled) 0.064f else 0.028f,
-                                    edgeDirX = edgeDirX,
-                                    edgeDirY = edgeDirY
-                                )
+                                // Query gentle orientation-aware paper-contrast Magnet Engine:
+                                // Magnet ON uses tight 2.6% radius (never jumps aggressively); Magnet OFF applies 0% coordinate pull.
+                                val isOutsidePhoto = rawNorm.x < 0.008f || rawNorm.x > 0.992f ||
+                                    rawNorm.y < 0.008f || rawNorm.y > 0.992f
+                                val snap = if (isOutsidePhoto) {
+                                    com.lumenscan.app.nativebridge.MagnetSnapResult(rawNorm.x, rawNorm.y, 0f, 0f)
+                                } else {
+                                    NativeScannerEngine.snapPointToEdge(
+                                        bitmap = sourceBitmap,
+                                        normX = rawNorm.x,
+                                        normY = rawNorm.y,
+                                        handleType = handleTypeFor(handle),
+                                        radiusNorm = if (currentMagnetEnabled) 0.026f else 0.014f,
+                                        edgeDirX = edgeDirX,
+                                        edgeDirY = edgeDirY
+                                    )
+                                }
 
                                 val isLockedOnEdge: Boolean
                                 val rawTargetNorm: Offset
-                                if (currentMagnetEnabled) {
+                                if (currentMagnetEnabled && !isOutsidePhoto) {
                                     val prevLocked = lastLockedMagnetPos
                                     if (snap.snapped) {
                                         isLockedOnEdge = true
                                         val candidate = Offset(snap.x, snap.y)
                                         // Smooth hysteresis damping avoids micro-jitter when locked along an edge
                                         rawTargetNorm = if (prevLocked != null &&
-                                            hypot(candidate.x - prevLocked.x, candidate.y - prevLocked.y) < 0.012f
+                                            hypot(candidate.x - prevLocked.x, candidate.y - prevLocked.y) < 0.010f
                                         ) {
                                             Offset(
-                                                x = (prevLocked.x * 0.45f + candidate.x * 0.55f).coerceIn(0.005f, 0.995f),
-                                                y = (prevLocked.y * 0.45f + candidate.y * 0.55f).coerceIn(0.005f, 0.995f)
+                                                x = (prevLocked.x * 0.45f + candidate.x * 0.55f).coerceIn(-0.12f, 1.12f),
+                                                y = (prevLocked.y * 0.45f + candidate.y * 0.55f).coerceIn(-0.12f, 1.12f)
                                             )
                                         } else {
                                             candidate
                                         }
                                         lastLockedMagnetPos = rawTargetNorm
                                     } else if (prevLocked != null &&
-                                        hypot(rawNorm.x - prevLocked.x, rawNorm.y - prevLocked.y) < 0.018f
+                                        hypot(rawNorm.x - prevLocked.x, rawNorm.y - prevLocked.y) < 0.011f
                                     ) {
-                                        // Sticky magnetic hold inside release threshold prevents snap <-> unsnap flicker
+                                        // Gentle sticky hold inside tight release threshold prevents snap <-> unsnap flicker
                                         isLockedOnEdge = true
                                         rawTargetNorm = prevLocked
                                     } else {
@@ -486,10 +545,9 @@ fun CropMeshCanvas(
                                         lastLockedMagnetPos = null
                                     }
                                 } else {
-                                    // Manual Mode (Magnet OFF): never pull the user's finger,
-                                    // but highlight GREEN whenever manual placement hits a true paper edge!
+                                    // Manual Mode (Magnet OFF) or Out-of-Frame Torn Corner: 0% magnetic pull!
                                     rawTargetNorm = rawNorm
-                                    isLockedOnEdge = snap.alignedOnEdge
+                                    isLockedOnEdge = !isOutsidePhoto && snap.alignedOnEdge
                                     lastLockedMagnetPos = null
                                 }
 
@@ -509,7 +567,6 @@ fun CropMeshCanvas(
                                         val dx = nextPt.x - prevPt.x
                                         val dy = nextPt.y - prevPt.y
                                         val segLen = hypot(dx, dy).coerceAtLeast(1e-4f)
-                                        // Project snap onto perpendicular line through user's drag progress along segment
                                         val nx = -dy / segLen
                                         val ny = dx / segLen
                                         val userT = (((rawNorm.x - prevPt.x) * dx + (rawNorm.y - prevPt.y) * dy) / (segLen * segLen))
@@ -517,11 +574,11 @@ fun CropMeshCanvas(
                                         val baseX = prevPt.x + dx * userT
                                         val baseY = prevPt.y + dy * userT
                                         val perpDist = (rawTargetNorm.x - baseX) * nx + (rawTargetNorm.y - baseY) * ny
-                                        val projX = (baseX + nx * perpDist).coerceIn(0.005f, 0.995f)
-                                        val projY = (baseY + ny * perpDist).coerceIn(0.005f, 0.995f)
+                                        val projX = (baseX + nx * perpDist).coerceIn(-0.12f, 1.12f)
+                                        val projY = (baseY + ny * perpDist).coerceIn(-0.12f, 1.12f)
                                         Offset(
-                                            x = (projX * 0.72f + rawTargetNorm.x * 0.28f).coerceIn(0.005f, 0.995f),
-                                            y = (projY * 0.72f + rawTargetNorm.y * 0.28f).coerceIn(0.005f, 0.995f)
+                                            x = (projX * 0.72f + rawTargetNorm.x * 0.28f).coerceIn(-0.12f, 1.12f),
+                                            y = (projY * 0.72f + rawTargetNorm.y * 0.28f).coerceIn(-0.12f, 1.12f)
                                         )
                                     } else rawTargetNorm
                                 } else {
@@ -589,13 +646,28 @@ fun CropMeshCanvas(
                 }
                 polyPath.close()
 
-                // Soft outside-crop dimming (deepens smoothly during Dewarp & Next to highlight the cropped page)
+                // Soft outside-crop dimming over the photo frame
                 val outsideAlpha = if (applying) 0.74f else 0.34f
                 clipPath(polyPath, clipOp = ClipOp.Difference) {
                     drawRect(
                         color = Color(0xFF04070D).copy(alpha = outsideAlpha),
                         topLeft = Offset(imageRect.left, imageRect.top),
                         size = Size(imageRect.width, imageRect.height)
+                    )
+                }
+
+                // Subtle dashed photo boundary when any corner extends outside frame (torn-corner smart paper fill)
+                val hasOutOfFrameCorner = mesh.corners.any { it.x < 0f || it.x > 1f || it.y < 0f || it.y > 1f } ||
+                    EdgeSide.entries.any { s -> mesh.pointsForSide(s).any { it.x < 0f || it.x > 1f || it.y < 0f || it.y > 1f } }
+                if (hasOutOfFrameCorner) {
+                    drawRect(
+                        color = Color.White.copy(alpha = 0.36f),
+                        topLeft = Offset(imageRect.left, imageRect.top),
+                        size = Size(imageRect.width, imageRect.height),
+                        style = Stroke(
+                            width = 2f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                        )
                     )
                 }
 
@@ -608,6 +680,31 @@ fun CropMeshCanvas(
                     color = animatedBorderColor,
                     style = Stroke(width = if (applying) 5.5f else 4.2f)
                 )
+
+                // Highlight tapped/selected edge segment so user clearly sees which segment is being controlled
+                selectedSegment?.let { (selSide, selSegIdx) ->
+                    val segPts = sampleSingleSegmentCurve(mesh, selSide, selSegIdx, 20)
+                    if (segPts.size >= 2) {
+                        val segPath = Path()
+                        segPts.forEachIndexed { i, pt ->
+                            val sp = toScreen(NormPoint(x = pt.x, y = pt.y))
+                            if (i == 0) segPath.moveTo(sp.x, sp.y) else segPath.lineTo(sp.x, sp.y)
+                        }
+                        drawPath(
+                            path = segPath,
+                            color = Color(0xFFF59E0B).copy(alpha = 0.35f),
+                            style = Stroke(width = 14f)
+                        )
+                        drawPath(
+                            path = segPath,
+                            color = Color(0xFFF59E0B),
+                            style = Stroke(width = 5.5f)
+                        )
+                        val midSp = toScreen(NormPoint(x = segPts[segPts.size / 2].x, y = segPts[segPts.size / 2].y))
+                        drawCircle(color = Color(0xFFF59E0B), radius = 9f, center = midSp)
+                        drawCircle(color = Color.White, radius = 9f, center = midSp, style = Stroke(width = 2.5f))
+                    }
+                }
 
                 // Custom edge curve handles
                 for (side in EdgeSide.entries) {
@@ -727,19 +824,25 @@ fun CropMeshCanvas(
                 }
             }
 
-            // Live Top Status Pill: AI Scanning Sweep / AI Dewarping / Emerald Edge Lock Confirmation
-            val statusVisible = isBusyScanning || edgeAlignedNow || justCompletedAiScan || alignedCorners.size == 4
+            // Live Top Status Pill: AI Scanning Sweep / AI Dewarping / Out-of-Frame Smart Fill / Emerald Edge Lock
+            val hasExtendedCorner = remember(mesh) {
+                mesh.corners.any { it.x < -0.002f || it.x > 1.002f || it.y < -0.002f || it.y > 1.002f }
+            }
+            val statusVisible = isBusyScanning || edgeAlignedNow || justCompletedAiScan || alignedCorners.size == 4 || hasExtendedCorner
             val statusColor = when {
                 applying -> LumenEmerald.copy(alpha = 0.94f)
                 scanningEdges -> glossPalette.accentDeep.copy(alpha = 0.94f)
+                hasExtendedCorner && !edgeAlignedNow -> Color(0xFF0284C7).copy(alpha = 0.92f)
                 else -> LumenEmerald.copy(alpha = 0.92f)
             }
             val statusText = when {
                 applying -> "AI Dewarping & Enhancing…"
                 scanningEdges -> "AI Scanning Paper Contours…"
                 justCompletedAiScan -> "AI Locked · ${mesh.totalPointCount} pts"
-                magnetEnabled -> "Edge Snapped"
-                else -> "Edge Aligned"
+                edgeAlignedNow && magnetEnabled -> "Edge Snapped"
+                edgeAlignedNow -> "Edge Aligned"
+                hasExtendedCorner -> "Extended Corner · Smart Paper Fill"
+                else -> "Edges Locked"
             }
             androidx.compose.animation.AnimatedVisibility(
                 visible = statusVisible,
@@ -828,6 +931,193 @@ fun CropMeshCanvas(
                         )
                         drawLine(loupeAccent, Offset(midX - 22f, midY), Offset(midX + 22f, midY), 2.5f)
                         drawLine(loupeAccent, Offset(midX, midY - 22f), Offset(midX, midY + 22f), 2.5f)
+                    }
+                }
+            }
+
+            // Contextual Tap-on-Segment Control Bar: Auto / Straight / Curve / + Split / Snap
+            val activeSeg = selectedSegment
+            androidx.compose.animation.AnimatedVisibility(
+                visible = activeSeg != null && !isBusyScanning,
+                enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.94f),
+                exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.94f),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 8.dp, vertical = 8.dp)
+            ) {
+                activeSeg?.let { (segSide, segIdx) ->
+                    val currentSegMode = currentMesh.segmentMode(segSide, segIdx)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xF00B1320))
+                            .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.72f), RoundedCornerShape(16.dp))
+                            .padding(horizontal = 7.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        @Composable
+                        fun SegActionChip(
+                            label: String,
+                            active: Boolean = false,
+                            accentColor: Color = Color(0xFFF59E0B),
+                            onClick: () -> Unit
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (active) accentColor.copy(alpha = 0.24f)
+                                        else Color.White.copy(alpha = 0.08f)
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (active) accentColor else Color.White.copy(alpha = 0.18f),
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable(onClick = onClick)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (active) accentColor else Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        SegActionChip(
+                            label = "Auto",
+                            active = currentSegMode == SegmentCurveMode.AUTO,
+                            accentColor = LumenCyan
+                        ) {
+                            currentOnRecordCheckpoint("Segment Auto Mode")
+                            currentOnMeshChange(currentMesh.withSegmentMode(segSide, segIdx, SegmentCurveMode.AUTO))
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        SegActionChip(
+                            label = "Straight",
+                            active = currentSegMode == SegmentCurveMode.STRAIGHT,
+                            accentColor = Color(0xFFF59E0B)
+                        ) {
+                            currentOnRecordCheckpoint("Segment Straight")
+                            currentOnMeshChange(currentMesh.withSegmentMode(segSide, segIdx, SegmentCurveMode.STRAIGHT))
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        SegActionChip(
+                            label = "Curve",
+                            active = currentSegMode == SegmentCurveMode.CURVE,
+                            accentColor = LumenEmerald
+                        ) {
+                            val m = currentMesh
+                            val ctrl = controlPointsForSide(m, segSide)
+                            currentOnRecordCheckpoint("Segment Curve")
+                            // If side only has 2 corners (no interior knot yet), auto-insert a midpoint knot so Curve is immediately bendable!
+                            if (ctrl.size <= 2 && segIdx == 0) {
+                                val mid = NormPoint(
+                                    x = (ctrl[0].x + ctrl[1].x) * 0.5f,
+                                    y = (ctrl[0].y + ctrl[1].y) * 0.5f
+                                )
+                                val updatedMesh = m.updateSide(segSide, listOf(mid))
+                                    .withSegmentMode(segSide, 0, SegmentCurveMode.CURVE)
+                                    .withSegmentMode(segSide, 1, SegmentCurveMode.CURVE)
+                                currentOnMeshChange(updatedMesh)
+                                selectedNode = segSide to mid.id
+                                selectedSegment = null
+                            } else {
+                                currentOnMeshChange(m.withSegmentMode(segSide, segIdx, SegmentCurveMode.CURVE))
+                            }
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        SegActionChip(
+                            label = "+ Split",
+                            active = false,
+                            accentColor = LumenCyan
+                        ) {
+                            val m = currentMesh
+                            val ctrl = controlPointsForSide(m, segSide)
+                            if (segIdx in 0 until ctrl.lastIndex && m.totalPointCount < 28) {
+                                val a = ctrl[segIdx]
+                                val b = ctrl[segIdx + 1]
+                                val newPt = NormPoint(x = (a.x + b.x) * 0.5f, y = (a.y + b.y) * 0.5f)
+                                val list = m.pointsForSide(segSide).toMutableList()
+                                list.add(segIdx.coerceIn(0, list.size), newPt)
+                                currentOnRecordCheckpoint("Split Segment")
+                                currentOnMeshChange(m.updateSide(segSide, list))
+                                selectedNode = segSide to newPt.id
+                                selectedSegment = null
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        }
+                        SegActionChip(
+                            label = "Snap",
+                            active = false,
+                            accentColor = LumenEmerald
+                        ) {
+                            val m = currentMesh
+                            val ctrl = controlPointsForSide(m, segSide)
+                            if (segIdx in 0 until ctrl.lastIndex) {
+                                val a = ctrl[segIdx]
+                                val b = ctrl[segIdx + 1]
+                                val midX = (a.x + b.x) * 0.5f
+                                val midY = (a.y + b.y) * 0.5f
+                                val hType = when (segSide) {
+                                    EdgeSide.TOP -> 4
+                                    EdgeSide.RIGHT -> 5
+                                    EdgeSide.BOTTOM -> 6
+                                    EdgeSide.LEFT -> 7
+                                }
+                                scope.launch {
+                                    val snap = withContext(Dispatchers.Default) {
+                                        NativeScannerEngine.snapPointToEdge(
+                                            bitmap = sourceBitmap,
+                                            normX = midX,
+                                            normY = midY,
+                                            handleType = hType,
+                                            radiusNorm = 0.036f,
+                                            edgeDirX = b.x - a.x,
+                                            edgeDirY = b.y - a.y
+                                        )
+                                    }
+                                    if (snap.snapped) {
+                                        val dx = b.x - a.x
+                                        val dy = b.y - a.y
+                                        val segLen = max(1e-4f, hypot(dx, dy))
+                                        val perpDev = kotlin.math.abs((snap.x - a.x) * dy - (snap.y - a.y) * dx) / segLen
+                                        currentOnRecordCheckpoint("Snap Segment")
+                                        if (perpDev >= 0.006f && m.totalPointCount < 28) {
+                                            val snappedPt = NormPoint(x = snap.x, y = snap.y)
+                                            val list = m.pointsForSide(segSide).toMutableList()
+                                            list.add(segIdx.coerceIn(0, list.size), snappedPt)
+                                            currentOnMeshChange(m.updateSide(segSide, list))
+                                            selectedNode = segSide to snappedPt.id
+                                            selectedSegment = null
+                                        } else {
+                                            currentOnMeshChange(m.withSegmentMode(segSide, segIdx, SegmentCurveMode.STRAIGHT))
+                                        }
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    }
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.10f))
+                                .clickable { selectedSegment = null },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Dismiss segment controls",
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1323,21 +1613,40 @@ private fun computePchipSlopes1D(h: FloatArray, delta: FloatArray): FloatArray {
     return slope
 }
 
-// Per-Segment Hybrid Straight/Curve Hermite matching C++ NormalCurveEdge & evalBoundaryCurve pixel-for-pixel:
-// Curved arcs (e.g. TL->1->2->3) render silky PCHIP Hermite while long unsubdivided inclined runs (e.g. 3->TR)
-// render as exact razor-straight lines with zero spline wave or overshoot.
-private fun sampleEdgeCurve(mesh: EdgeMesh, side: EdgeSide, samples: Int): List<Offset> {
+private fun controlPointsForSide(mesh: EdgeMesh, side: EdgeSide): List<NormPoint> {
     val c = mesh.corners
-    val ctrl = when (side) {
+    if (c.size != 4) return emptyList()
+    return when (side) {
         EdgeSide.TOP -> listOf(c[0]) + mesh.topPoints + listOf(c[1])
         EdgeSide.RIGHT -> listOf(c[1]) + mesh.rightPoints + listOf(c[2])
         EdgeSide.BOTTOM -> listOf(c[2]) + mesh.bottomPoints + listOf(c[3])
         EdgeSide.LEFT -> listOf(c[3]) + mesh.leftPoints + listOf(c[0])
     }
-    val n = ctrl.size
-    if (n <= 2) return ctrl.map { Offset(it.x, it.y) }
+}
 
+private data class SideCurveSolver(
+    val ctrl: List<NormPoint>,
+    val s: FloatArray,
+    val tx: FloatArray,
+    val ty: FloatArray,
+    val isLinear: BooleanArray
+)
+
+private fun buildSideCurveSolver(mesh: EdgeMesh, side: EdgeSide): SideCurveSolver? {
+    val ctrl = controlPointsForSide(mesh, side)
+    val n = ctrl.size
+    if (n < 2) return null
     val segCount = n - 1
+    if (n == 2) {
+        return SideCurveSolver(
+            ctrl = ctrl,
+            s = floatArrayOf(0f, 1f),
+            tx = floatArrayOf(0f, 0f),
+            ty = floatArrayOf(0f, 0f),
+            isLinear = booleanArrayOf(true)
+        )
+    }
+
     val ds = FloatArray(segCount)
     var totalLen = 0f
     for (i in 0 until segCount) {
@@ -1345,7 +1654,7 @@ private fun sampleEdgeCurve(mesh: EdgeMesh, side: EdgeSide, samples: Int): List<
         ds[i] = len
         totalLen += len
     }
-    if (totalLen < 1e-5f) return ctrl.map { Offset(it.x, it.y) }
+    if (totalLen < 1e-5f) return null
 
     val s = FloatArray(n)
     val h = FloatArray(segCount)
@@ -1365,15 +1674,22 @@ private fun sampleEdgeCurve(mesh: EdgeMesh, side: EdgeSide, samples: Int): List<
     }
     s[n - 1] = 1f
 
-    // Identify straight sub-segments matching C++ NormalCurveEdge (long unsubdivided runs stay 100% straight!)
+    // Per-segment Straight vs Curve classification honoring explicit user overrides first,
+    // then falling back to AI Auto heuristic matching C++ NormalCurveEdge pixel-for-pixel!
     val isLinear = BooleanArray(segCount)
-    if (n >= 4) {
-        for (i in 0 until segCount) {
-            var minAdjH = 1f
-            if (i > 0) minAdjH = min(minAdjH, h[i - 1])
-            if (i + 1 < segCount) minAdjH = min(minAdjH, h[i + 1])
-            if (h[i] >= 0.36f || (h[i] >= 0.26f && h[i] >= 2.15f * minAdjH)) {
-                isLinear[i] = true
+    for (i in 0 until segCount) {
+        when (mesh.segmentMode(side, i)) {
+            SegmentCurveMode.STRAIGHT -> isLinear[i] = true
+            SegmentCurveMode.CURVE -> isLinear[i] = false
+            SegmentCurveMode.AUTO -> {
+                if (n >= 4) {
+                    var minAdjH = 1f
+                    if (i > 0) minAdjH = min(minAdjH, h[i - 1])
+                    if (i + 1 < segCount) minAdjH = min(minAdjH, h[i + 1])
+                    if (h[i] >= 0.36f || (h[i] >= 0.26f && h[i] >= 2.15f * minAdjH)) {
+                        isLinear[i] = true
+                    }
+                }
             }
         }
     }
@@ -1401,34 +1717,57 @@ private fun sampleEdgeCurve(mesh: EdgeMesh, side: EdgeSide, samples: Int): List<
         ty[n - 1] = vy[segCount - 1]
     }
 
+    return SideCurveSolver(ctrl, s, tx, ty, isLinear)
+}
+
+private fun evalSolverSegment(solver: SideCurveSolver, seg: Int, u: Float): Offset {
+    val ctrl = solver.ctrl
+    if (solver.isLinear[seg]) {
+        return Offset(
+            x = ctrl[seg].x + (ctrl[seg + 1].x - ctrl[seg].x) * u,
+            y = ctrl[seg].y + (ctrl[seg + 1].y - ctrl[seg].y) * u
+        )
+    }
+    val span = max(1e-5f, solver.s[seg + 1] - solver.s[seg])
+    val u2 = u * u
+    val u3 = u2 * u
+    val h00 = 2f * u3 - 3f * u2 + 1f
+    val h10 = (u3 - 2f * u2 + u) * span
+    val h01 = -2f * u3 + 3f * u2
+    val h11 = (u3 - u2) * span
+    val x = h00 * ctrl[seg].x + h10 * solver.tx[seg] + h01 * ctrl[seg + 1].x + h11 * solver.tx[seg + 1]
+    val y = h00 * ctrl[seg].y + h10 * solver.ty[seg] + h01 * ctrl[seg + 1].y + h11 * solver.ty[seg + 1]
+    return Offset(x, y)
+}
+
+private fun sampleSingleSegmentCurve(mesh: EdgeMesh, side: EdgeSide, segIdx: Int, samples: Int): List<Offset> {
+    val solver = buildSideCurveSolver(mesh, side) ?: return emptyList()
+    if (segIdx !in 0 until solver.isLinear.size) return emptyList()
+    return (0..samples).map { step ->
+        val u = (step.toFloat() / samples).coerceIn(0f, 1f)
+        evalSolverSegment(solver, segIdx, u)
+    }
+}
+
+// Per-Segment Hybrid Straight/Curve Hermite matching C++ NormalCurveEdge pixel-for-pixel
+private fun sampleEdgeCurve(mesh: EdgeMesh, side: EdgeSide, samples: Int): List<Offset> {
+    val solver = buildSideCurveSolver(mesh, side) ?: return controlPointsForSide(mesh, side).map { Offset(it.x, it.y) }
+    val segCount = solver.isLinear.size
+    if (segCount == 1 && solver.isLinear[0]) {
+        return solver.ctrl.map { Offset(it.x, it.y) }
+    }
     return (0..samples).map { step ->
         val t = (step.toFloat() / samples).coerceIn(0f, 1f)
         var seg = segCount - 1
         for (i in 0 until segCount) {
-            if (t <= s[i + 1]) {
+            if (t <= solver.s[i + 1]) {
                 seg = i
                 break
             }
         }
-        val span = max(1e-5f, s[seg + 1] - s[seg])
-        val u = ((t - s[seg]) / span).coerceIn(0f, 1f)
-
-        if (isLinear[seg]) {
-            Offset(
-                x = ctrl[seg].x + (ctrl[seg + 1].x - ctrl[seg].x) * u,
-                y = ctrl[seg].y + (ctrl[seg + 1].y - ctrl[seg].y) * u
-            )
-        } else {
-            val u2 = u * u
-            val u3 = u2 * u
-            val h00 = 2f * u3 - 3f * u2 + 1f
-            val h10 = (u3 - 2f * u2 + u) * span
-            val h01 = -2f * u3 + 3f * u2
-            val h11 = (u3 - u2) * span
-            val x = h00 * ctrl[seg].x + h10 * tx[seg] + h01 * ctrl[seg + 1].x + h11 * tx[seg + 1]
-            val y = h00 * ctrl[seg].y + h10 * ty[seg] + h01 * ctrl[seg + 1].y + h11 * ty[seg + 1]
-            Offset(x, y)
-        }
+        val span = max(1e-5f, solver.s[seg + 1] - solver.s[seg])
+        val u = ((t - solver.s[seg]) / span).coerceIn(0f, 1f)
+        evalSolverSegment(solver, seg, u)
     }
 }
 

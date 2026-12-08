@@ -123,7 +123,8 @@ fun DriveConnectPanel(
     onAddDeviceAccount: () -> Unit,
     onOpenSystemDrivePicker: () -> Unit,
     onCopyFeedback: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onPickDeviceAccount: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     var mode by remember { mutableStateOf(DriveAuthMode.AUTOMATIC) }
@@ -225,6 +226,20 @@ fun DriveConnectPanel(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(" Connect Google Drive", color = Color.White)
+                    }
+                }
+                if (onPickDeviceAccount != null) {
+                    OutlinedButton(
+                        enabled = !authBusy,
+                        onClick = onPickDeviceAccount,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            Icons.Default.Email,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Text("  Choose Google Account on Phone")
                     }
                 }
             } else {
@@ -512,7 +527,8 @@ fun DriveBrowserScreen(
     onCopyFeedback: (String) -> Unit,
     onSignOut: () -> Unit,
     onTokenExpired: () -> Unit,
-    onImportBitmaps: (String, List<Bitmap>) -> Unit
+    onImportBitmaps: (String, List<Bitmap>) -> Unit,
+    onPickDeviceAccount: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -651,7 +667,8 @@ fun DriveBrowserScreen(
                         onConnectManualToken = onConnectManualToken,
                         onAddDeviceAccount = onAddDeviceAccount,
                         onOpenSystemDrivePicker = onOpenSystemDrivePicker,
-                        onCopyFeedback = onCopyFeedback
+                        onCopyFeedback = onCopyFeedback,
+                        onPickDeviceAccount = onPickDeviceAccount
                     )
                 }
             } else {

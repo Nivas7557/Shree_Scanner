@@ -1,5 +1,6 @@
 package com.lumenscan.app
 
+import android.accounts.AccountManager
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
@@ -32,10 +33,19 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Cloud
@@ -52,15 +62,10 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -75,17 +80,21 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
-import com.google.android.gms.auth.UserRecoverableAuthException
-import com.google.android.gms.auth.api.identity.Identity
-import com.google.android.gms.common.api.ApiException
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.lumenscan.app.drive.DriveAccountInfo
+import com.lumenscan.app.drive.DriveAuthResult
+import com.lumenscan.app.drive.GoogleDriveAuthManager
 import com.lumenscan.app.drive.GoogleDriveService
 import com.lumenscan.app.drive.MegaCloudService
 import com.lumenscan.app.drive.MegaSession
@@ -291,6 +300,7 @@ class MainActivity : ComponentActivity() {
             var recoverableDraft by remember { mutableStateOf<SavedDocument?>(null) }
 
             // Drive & MEGA Cloud authentication + upload state
+            val driveAuthManager = remember { GoogleDriveAuthManager(this@MainActivity) }
             var driveToken by remember { mutableStateOf<String?>(null) }
             var driveAccountInfo by remember { mutableStateOf<DriveAccountInfo?>(null) }
             var driveAuthBusy by remember { mutableStateOf(false) }
@@ -313,7 +323,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 val savedEmail = appSettings.savedGoogleDriveEmail.trim()
                 if (driveToken == null && savedEmail.contains("@")) {
-                    val refreshed = GoogleDriveService.silentRefreshToken(this@MainActivity, savedEmail)
+                    val refreshed = driveAuthManager.silentRefresh(savedEmail)
                     if (!refreshed.isNullOrBlank()) {
                         driveToken = refreshed
                         driveAccountInfo = runCatching { GoogleDriveService.fetchAccountInfo(refreshed) }
@@ -544,7 +554,7 @@ class MainActivity : ComponentActivity() {
                 val email = driveAccountInfo?.email?.takeIf { it.contains("@") }
                     ?: appSettings.savedGoogleDriveEmail.takeIf { it.contains("@") }
                     ?: return null
-                val fresh = GoogleDriveService.silentRefreshToken(this@MainActivity, email, staleToken)
+                val fresh = driveAuthManager.silentRefresh(email, staleToken)
                 if (!fresh.isNullOrBlank()) {
                     driveToken = fresh
                     return fresh
@@ -552,59 +562,28 @@ class MainActivity : ComponentActivity() {
                 return null
             }
 
-            // Maps Play Services ApiException codes (including Error 8 UNREGISTERED_ON_API_CONSOLE) into actionable guidance
-            fun formatAuthError(t: Throwable): String {
-                val raw = t.localizedMessage.orEmpty()
-                if (t is ApiException) {
-                    return when {
-                        t.statusCode == 8 || raw.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ->
-                            "Direct Drive Sign-In requires registering this APK's SHA-1 (Error 8: UNREGISTERED_ON_API_CONSOLE). Copy the SHA-1 below, or use the green Instant Drive/Files button."
-                        t.statusCode == 10 || t.statusCode == 28444 ->
-                            "OAuth client not configured for this APK's SHA-1 (Error ${t.statusCode}: DEVELOPER_ERROR). Copy the SHA-1 below, or use the green Instant Drive/Files button."
-                        t.statusCode == 16 -> "Cloud Drive sign-in was cancelled."
-                        t.statusCode == 7 -> "Network error while signing in. Check your internet connection."
-                        else -> "Cloud sign-in failed (Error ${t.statusCode}): ${raw.ifBlank { "Unknown error" }}"
-                    }
-                }
-                return raw.ifBlank { "Cloud Drive sign-in failed" }
-            }
-
             val authIntentLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.StartIntentSenderForResult()
             ) { result ->
-                driveAuthBusy = false
-                val data = result.data
-                if (data == null) {
-                    pendingDriveAction = null
-                    driveAuthError = "Cloud Drive sign-in was cancelled."
-                    showToast("Cloud Drive sign-in cancelled")
-                    return@rememberLauncherForActivityResult
-                }
-                try {
-                    val authRes = Identity.getAuthorizationClient(this)
-                        .getAuthorizationResultFromIntent(data)
-                    val token = authRes.accessToken
-                    if (!token.isNullOrBlank()) {
-                        completeDriveSignIn(token)
-                    } else {
-                        pendingDriveAction = null
-                        driveAuthError = if (result.resultCode != Activity.RESULT_OK) {
-                            "Cloud Drive sign-in was cancelled."
-                        } else {
-                            "No access token returned by device services."
+                scope.launch {
+                    when (val outcome = driveAuthManager.handleAuthorizationIntent(this@MainActivity, result.resultCode, result.data)) {
+                        is DriveAuthResult.Authorized -> completeDriveSignIn(outcome.accessToken, outcome.accountInfo)
+                        is DriveAuthResult.Cancelled -> {
+                            driveAuthBusy = false
+                            pendingDriveAction = null
+                            driveAuthError = "Google Drive sign-in was cancelled."
+                            showToast("Google Drive sign-in cancelled")
                         }
-                        showToast(driveAuthError ?: "Cloud Drive sign-in failed")
+                        is DriveAuthResult.Failed -> {
+                            driveAuthBusy = false
+                            pendingDriveAction = null
+                            driveAuthError = outcome.message
+                            showToast(outcome.message)
+                        }
+                        else -> {
+                            driveAuthBusy = false
+                        }
                     }
-                } catch (e: ApiException) {
-                    pendingDriveAction = null
-                    val msg = formatAuthError(e)
-                    driveAuthError = msg
-                    showToast(msg)
-                } catch (t: Throwable) {
-                    pendingDriveAction = null
-                    val msg = formatAuthError(t)
-                    driveAuthError = msg
-                    showToast(msg)
                 }
             }
 
@@ -621,17 +600,18 @@ class MainActivity : ComponentActivity() {
                 }
                 scope.launch {
                     driveAuthBusy = true
-                    try {
-                        val token = GoogleDriveService.getTokenForEmail(this@MainActivity, email)
-                        val info = runCatching { GoogleDriveService.fetchAccountInfo(token) }
-                            .getOrDefault(DriveAccountInfo(email = email))
-                        completeDriveSignIn(token, info)
-                    } catch (t: Throwable) {
-                        driveAuthBusy = false
-                        pendingDriveAction = null
-                        val msg = formatAuthError(t)
-                        driveAuthError = msg
-                        showToast(msg)
+                    when (val outcome = driveAuthManager.authorizeWithEmail(email)) {
+                        is DriveAuthResult.Authorized -> completeDriveSignIn(outcome.accessToken, outcome.accountInfo)
+                        is DriveAuthResult.Failed -> {
+                            driveAuthBusy = false
+                            pendingDriveAction = null
+                            driveAuthError = outcome.message
+                            showToast(outcome.message)
+                        }
+                        else -> {
+                            driveAuthBusy = false
+                            pendingDriveAction = null
+                        }
                     }
                 }
             }
@@ -659,117 +639,115 @@ class MainActivity : ComponentActivity() {
             fun requestAutomaticDriveAuth() {
                 driveAuthBusy = true
                 driveAuthError = null
-                try {
-                    Identity.getAuthorizationClient(this)
-                        .authorize(GoogleDriveService.buildAuthorizationRequest())
-                        .addOnSuccessListener { res ->
-                            try {
-                                val pendingIntent = res.pendingIntent
-                                if (res.hasResolution() && pendingIntent != null) {
-                                    val req = IntentSenderRequest.Builder(pendingIntent.intentSender).build()
-                                    authIntentLauncher.launch(req)
-                                } else if (!res.accessToken.isNullOrBlank()) {
-                                    completeDriveSignIn(res.accessToken!!)
-                                } else {
-                                    driveAuthBusy = false
-                                    driveAuthError = "Device services did not return a sign-in prompt or token."
-                                }
-                            } catch (t: Throwable) {
+                scope.launch {
+                    when (val outcome = driveAuthManager.requestAuthorization(this@MainActivity)) {
+                        is DriveAuthResult.Authorized -> completeDriveSignIn(outcome.accessToken, outcome.accountInfo)
+                        is DriveAuthResult.NeedsResolution -> {
+                            runCatching {
+                                authIntentLauncher.launch(IntentSenderRequest.Builder(outcome.intentSender).build())
+                            }.onFailure { err ->
                                 driveAuthBusy = false
                                 pendingDriveAction = null
-                                val msg = formatAuthError(t)
+                                val (msg, _) = driveAuthManager.formatError(err)
                                 driveAuthError = msg
                                 showToast(msg)
                             }
                         }
-                        .addOnFailureListener { e ->
+                        is DriveAuthResult.Cancelled -> {
                             driveAuthBusy = false
                             pendingDriveAction = null
-                            val msg = formatAuthError(e)
-                            driveAuthError = msg
-                            showToast(msg)
+                            driveAuthError = "Google Drive sign-in was cancelled."
                         }
-                } catch (t: Throwable) {
-                    driveAuthBusy = false
-                    pendingDriveAction = null
-                    val msg = formatAuthError(t)
-                    driveAuthError = msg
-                    showToast(msg)
+                        is DriveAuthResult.Failed -> {
+                            driveAuthBusy = false
+                            pendingDriveAction = null
+                            driveAuthError = outcome.message
+                            showToast(outcome.message)
+                        }
+                        else -> {
+                            driveAuthBusy = false
+                        }
+                    }
                 }
             }
 
             fun requestManualEmailDriveAuth(email: String) {
-                val trimmed = email.trim()
-                if (!trimmed.contains("@")) {
-                    driveAuthError = "Enter a valid email address."
-                    return
-                }
                 driveAuthBusy = true
                 driveAuthError = null
                 scope.launch {
-                    try {
-                        val token = GoogleDriveService.getTokenForEmail(this@MainActivity, trimmed)
-                        val info = runCatching { GoogleDriveService.fetchAccountInfo(token) }
-                            .getOrDefault(DriveAccountInfo(email = trimmed))
-                        completeDriveSignIn(token, info)
-                    } catch (e: UserRecoverableAuthException) {
-                        val consentIntent = e.intent
-                        if (consentIntent != null) {
-                            pendingManualEmail = trimmed
-                            try {
-                                manualEmailConsentLauncher.launch(consentIntent)
-                            } catch (launchErr: Throwable) {
+                    when (val outcome = driveAuthManager.authorizeWithEmail(email)) {
+                        is DriveAuthResult.Authorized -> completeDriveSignIn(outcome.accessToken, outcome.accountInfo)
+                        is DriveAuthResult.NeedsConsentIntent -> {
+                            pendingManualEmail = outcome.email
+                            runCatching {
+                                manualEmailConsentLauncher.launch(outcome.consentIntent)
+                            }.onFailure { launchErr ->
                                 pendingManualEmail = null
                                 driveAuthBusy = false
-                                driveAuthError = formatAuthError(launchErr)
+                                val (msg, _) = driveAuthManager.formatError(launchErr)
+                                driveAuthError = msg
                             }
-                        } else {
-                            driveAuthBusy = false
-                            driveAuthError = "Unable to open consent screen for $trimmed."
                         }
-                    } catch (t: Throwable) {
-                        driveAuthBusy = false
-                        pendingDriveAction = null
-                        val rawMsg = t.localizedMessage.orEmpty()
-                        driveAuthError = if (rawMsg.contains("Unknown", ignoreCase = true) ||
-                            rawMsg.contains("account", ignoreCase = true)
-                        ) {
-                            "Account \"$trimmed\" is not signed in on this device yet. Tap (+) to add it or paste an OAuth Access Token."
-                        } else {
-                            formatAuthError(t)
+                        is DriveAuthResult.Failed -> {
+                            driveAuthBusy = false
+                            pendingDriveAction = null
+                            driveAuthError = outcome.message
+                        }
+                        else -> {
+                            driveAuthBusy = false
+                            pendingDriveAction = null
                         }
                     }
                 }
             }
 
             fun requestManualTokenDriveAuth(rawToken: String) {
-                val cleanToken = rawToken.trim().removePrefix("Bearer ").trim()
-                if (cleanToken.isBlank()) {
-                    driveAuthError = "Paste a valid OAuth 2.0 access token."
-                    return
-                }
                 driveAuthBusy = true
                 driveAuthError = null
                 scope.launch {
-                    try {
-                        val info = GoogleDriveService.fetchAccountInfo(cleanToken)
-                        completeDriveSignIn(cleanToken, info)
-                    } catch (_: GoogleDriveService.AuthExpiredException) {
-                        driveAuthBusy = false
-                        driveAuthError = "Access token is invalid or expired. Generate a fresh OAuth 2.0 token."
-                    } catch (t: Throwable) {
-                        driveAuthBusy = false
-                        driveAuthError = t.localizedMessage ?: "Could not verify access token."
+                    when (val outcome = driveAuthManager.authorizeWithAccessToken(rawToken)) {
+                        is DriveAuthResult.Authorized -> completeDriveSignIn(outcome.accessToken, outcome.accountInfo)
+                        is DriveAuthResult.Failed -> {
+                            driveAuthBusy = false
+                            driveAuthError = outcome.message
+                        }
+                        else -> {
+                            driveAuthBusy = false
+                        }
                     }
+                }
+            }
+
+            val googleAccountPickerLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.StartActivityForResult()
+            ) { result ->
+                if (result.resultCode != Activity.RESULT_OK) {
+                    driveAuthBusy = false
+                    return@rememberLauncherForActivityResult
+                }
+                val pickedEmail = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)?.trim()
+                if (!pickedEmail.isNullOrBlank()) {
+                    requestManualEmailDriveAuth(pickedEmail)
+                } else {
+                    driveAuthBusy = false
+                    driveAuthError = "No Google account selected."
+                }
+            }
+
+            fun requestDeviceAccountPickerAuth() {
+                driveAuthError = null
+                runCatching {
+                    googleAccountPickerLauncher.launch(driveAuthManager.buildChooseGoogleAccountIntent())
+                }.onFailure { err ->
+                    val (msg, _) = driveAuthManager.formatError(err)
+                    driveAuthError = msg
+                    showToast(msg)
                 }
             }
 
             fun openAddDeviceAccountSettings() {
                 try {
-                    val intent = Intent(Settings.ACTION_ADD_ACCOUNT).apply {
-                        putExtra(Settings.EXTRA_ACCOUNT_TYPES, arrayOf("com.google"))
-                    }
-                    startActivity(intent)
+                    startActivity(driveAuthManager.buildAddGoogleAccountIntent())
                 } catch (_: Throwable) {
                     try {
                         startActivity(Intent(Settings.ACTION_SYNC_SETTINGS))
@@ -1493,7 +1471,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            // Full-screen work stages hide bottom navigation bar so Crop & Filter Studio maximize vertical space
+            // Full-screen work stages maximize space during Crop, Filter Studio & Export
             val isFullScreenWork = activeTab == AppTab.SCANNER &&
                 (scannerStage == ScannerStage.CROP ||
                     scannerStage == ScannerStage.ENHANCE ||
@@ -1532,12 +1510,19 @@ class MainActivity : ComponentActivity() {
                 handleStepBack()
             }
 
+            // Dynamic percentage-based chrome heights adapted to each phone's screen height
+            val screenHeightDp = LocalConfiguration.current.screenHeightDp.coerceAtLeast(540)
+            val dynamicTopBarHeight = (screenHeightDp * 0.064f).dp.coerceIn(48.dp, 62.dp)
+            val dynamicLogoHeight = (screenHeightDp * 0.049f).dp.coerceIn(36.dp, 50.dp)
+            val dynamicBottomBarHeight = (screenHeightDp * 0.070f).dp.coerceIn(54.dp, 68.dp)
+            val dynamicNavIconSize = (dynamicBottomBarHeight * 0.36f).coerceIn(20.dp, 24.dp)
+
             val toastBottomOffset by animateDpAsState(
                 targetValue = when {
                     activeTab == AppTab.SCANNER &&
                         scannerStage != ScannerStage.CAPTURE &&
-                        scannerStage != ScannerStage.HUB -> 112.dp
-                    else -> 92.dp
+                        scannerStage != ScannerStage.HUB -> dynamicBottomBarHeight + 44.dp
+                    else -> dynamicBottomBarHeight + 24.dp
                 },
                 animationSpec = tween(220),
                 label = "toastBottomOffset"
@@ -1548,13 +1533,7 @@ class MainActivity : ComponentActivity() {
                 glossStyle = appSettings.glossThemeStyle
             ) {
                 val glossPalette = LocalGlossPalette.current
-                val navItemColors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = glossPalette.accent,
-                    selectedTextColor = glossPalette.accent,
-                    indicatorColor = glossPalette.navPillFill,
-                    unselectedIconColor = if (appSettings.darkTheme) Color(0xFF9FB0C8) else Color(0xFF64748B),
-                    unselectedTextColor = if (appSettings.darkTheme) Color(0xFF9FB0C8) else Color(0xFF64748B)
-                )
+                val navUnselectedColor = if (appSettings.darkTheme) Color(0xFF9FB0C8) else Color(0xFF475569)
 
                 LumenGlossBackdrop(modifier = Modifier.fillMaxSize()) {
                     Scaffold(
@@ -1570,34 +1549,49 @@ class MainActivity : ComponentActivity() {
                                         )
                                     )
                             ) {
-                                CenterAlignedTopAppBar(
-                                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                                        containerColor = Color.Transparent,
-                                        scrolledContainerColor = Color.Transparent
-                                    ),
-                                    navigationIcon = {
-                                        if (isFullScreenWork) {
-                                            IconButton(onClick = { handleStepBack() }) {
-                                                Icon(
-                                                    Icons.AutoMirrored.Filled.ArrowBack,
-                                                    contentDescription = "Back"
-                                                )
-                                            }
-                                        }
-                                    },
-                                    title = {
-                                        when {
-                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.HUB -> Text("Scanner")
-                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.CROP -> Text("Adjust Crop")
-                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.ENHANCE -> Text("Filter Studio")
-                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.EXPORT_HUB -> Text("Export Document")
-                                            else -> SrinivasAnimatedBrandLogo(
-                                                darkTheme = appSettings.darkTheme,
-                                                logoHeight = 52.dp
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .statusBarsPadding()
+                                        .height(dynamicTopBarHeight)
+                                        .padding(horizontal = 6.dp)
+                                ) {
+                                    // Left Back Navigation Icon (only in full-screen work stages)
+                                    if (isFullScreenWork) {
+                                        IconButton(
+                                            onClick = { handleStepBack() },
+                                            modifier = Modifier.align(Alignment.CenterStart)
+                                        ) {
+                                            Icon(
+                                                Icons.AutoMirrored.Filled.ArrowBack,
+                                                contentDescription = "Back"
                                             )
                                         }
-                                    },
-                                    actions = {
+                                    }
+
+                                    // Center Title or Responsive Brand Logo
+                                    Box(modifier = Modifier.align(Alignment.Center)) {
+                                        when {
+                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.HUB ->
+                                                Text("Scanner", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.CROP ->
+                                                Text("Adjust Crop", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.ENHANCE ->
+                                                Text("Filter Studio", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.EXPORT_HUB ->
+                                                Text("Export Document", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                                            else -> SrinivasAnimatedBrandLogo(
+                                                darkTheme = appSettings.darkTheme,
+                                                logoHeight = dynamicLogoHeight
+                                            )
+                                        }
+                                    }
+
+                                    // Right Actions (Expiry Bin on Library + Theme Toggle)
+                                    Row(
+                                        modifier = Modifier.align(Alignment.CenterEnd),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         if (activeTab == AppTab.LIBRARY) {
                                             GlowingExpiryBinAction(
                                                 trashedCount = trashedLibraryDocs.size,
@@ -1615,7 +1609,7 @@ class MainActivity : ComponentActivity() {
                                             )
                                         }
                                     }
-                                )
+                                }
                                 HorizontalDivider(
                                     thickness = 0.75.dp,
                                     color = glossPalette.rimTop.copy(alpha = 0.4f)
@@ -1623,7 +1617,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         bottomBar = {
-                            // Translucent Liquid-Glass Bottom Navigation Bar with luminous theme-matched active pill
+                            // Dynamic Screen-Height % Liquid-Glass Bottom Navigation Bar (4 tabs: Library | Scanner | Cloud | Settings)
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1637,41 +1631,83 @@ class MainActivity : ComponentActivity() {
                                     thickness = 0.75.dp,
                                     color = glossPalette.rimTop.copy(alpha = 0.45f)
                                 )
-                                NavigationBar(
-                                    containerColor = Color.Transparent,
-                                    tonalElevation = 0.dp
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .navigationBarsPadding()
+                                        .height(dynamicBottomBarHeight)
+                                        .padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceAround
                                 ) {
-                                    NavigationBarItem(
+                                    @Composable
+                                    fun DynamicBottomNavTab(
+                                        label: String,
+                                        icon: ImageVector,
+                                        selected: Boolean,
+                                        onClick: () -> Unit
+                                    ) {
+                                        val tint = if (selected) glossPalette.accent else navUnselectedColor
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .clickable(onClick = onClick)
+                                                .padding(vertical = 4.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(if (selected) glossPalette.navPillFill else Color.Transparent)
+                                                    .padding(horizontal = 16.dp, vertical = 3.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = icon,
+                                                    contentDescription = label,
+                                                    tint = tint,
+                                                    modifier = Modifier.size(dynamicNavIconSize)
+                                                )
+                                            }
+                                            Text(
+                                                text = label,
+                                                color = tint,
+                                                fontSize = 11.sp,
+                                                lineHeight = 13.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+
+                                    DynamicBottomNavTab(
+                                        label = "Library",
+                                        icon = Icons.Default.FolderOpen,
                                         selected = activeTab == AppTab.LIBRARY,
-                                        onClick = { activeTab = AppTab.LIBRARY },
-                                        colors = navItemColors,
-                                        icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
-                                        label = { Text("Library") }
+                                        onClick = { activeTab = AppTab.LIBRARY }
                                     )
-                                    NavigationBarItem(
+                                    DynamicBottomNavTab(
+                                        label = "Scanner",
+                                        icon = Icons.Default.DocumentScanner,
                                         selected = activeTab == AppTab.SCANNER,
                                         onClick = {
-                                            // Always open Scanner Hub so user sees In Progress draft + Scan/Import quick start
                                             scannerStage = ScannerStage.HUB
                                             activeTab = AppTab.SCANNER
-                                        },
-                                        colors = navItemColors,
-                                        icon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
-                                        label = { Text("Scanner") }
+                                        }
                                     )
-                                    NavigationBarItem(
+                                    DynamicBottomNavTab(
+                                        label = "Cloud",
+                                        icon = Icons.Default.Cloud,
                                         selected = activeTab == AppTab.DRIVE,
-                                        onClick = { activeTab = AppTab.DRIVE },
-                                        colors = navItemColors,
-                                        icon = { Icon(Icons.Default.Cloud, contentDescription = null) },
-                                        label = { Text("Drive") }
+                                        onClick = { activeTab = AppTab.DRIVE }
                                     )
-                                    NavigationBarItem(
+                                    DynamicBottomNavTab(
+                                        label = "Settings",
+                                        icon = Icons.Default.Settings,
                                         selected = activeTab == AppTab.SETTINGS,
-                                        onClick = { activeTab = AppTab.SETTINGS },
-                                        colors = navItemColors,
-                                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                                        label = { Text("Settings") }
+                                        onClick = { activeTab = AppTab.SETTINGS }
                                     )
                                 }
                             }
@@ -3109,12 +3145,14 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onCopyFeedback = { msg -> showToast(msg) },
                                 onSignOut = {
+                                    val oldToken = driveToken
                                     driveToken = null
                                     driveAccountInfo = null
                                     driveAuthError = null
                                     if (appSettings.savedGoogleDriveEmail.isNotEmpty()) {
                                         updateSettings(appSettings.copy(savedGoogleDriveEmail = ""))
                                     }
+                                    scope.launch { driveAuthManager.signOut(oldToken) }
                                     showToast("Signed out of Google Drive")
                                 },
                                 onTokenExpired = {
@@ -3133,7 +3171,8 @@ class MainActivity : ComponentActivity() {
                                         activeDocId = UUID.randomUUID().toString()
                                         ingestBitmaps(bmps, title, bmps.size == 1)
                                     }
-                                }
+                                },
+                                onPickDeviceAccount = { requestDeviceAccountPickerAuth() }
                             )
 
                             AppTab.SETTINGS -> SettingsScreen(
@@ -3425,7 +3464,8 @@ class MainActivity : ComponentActivity() {
                                     pendingDriveAction = null
                                     filePickerLauncher.launch(arrayOf("image/*", "application/pdf"))
                                 },
-                                onCopyFeedback = { msg -> showToast(msg) }
+                                onCopyFeedback = { msg -> showToast(msg) },
+                                onPickDeviceAccount = { requestDeviceAccountPickerAuth() }
                             )
                         },
                         confirmButton = {},

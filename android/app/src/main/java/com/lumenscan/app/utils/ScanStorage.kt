@@ -695,6 +695,11 @@ object ScanStorage {
                         put("right", serializePoints(p.mesh.rightPoints))
                         put("bottom", serializePoints(p.mesh.bottomPoints))
                         put("left", serializePoints(p.mesh.leftPoints))
+                        if (p.mesh.segmentModes.isNotEmpty()) {
+                            put("segmentModes", JSONObject().apply {
+                                p.mesh.segmentModes.forEach { (k, v) -> put(k, v.name) }
+                            })
+                        }
                     })
                 })
             }
@@ -706,6 +711,20 @@ object ScanStorage {
         val pages = (0 until pagesArr.length()).map { i ->
             val p = pagesArr.getJSONObject(i)
             val m = p.getJSONObject("mesh")
+            val parsedModes = mutableMapOf<String, com.lumenscan.app.model.SegmentCurveMode>()
+            val modesObj = m.optJSONObject("segmentModes")
+            if (modesObj != null) {
+                val keys = modesObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = runCatching {
+                        com.lumenscan.app.model.SegmentCurveMode.valueOf(modesObj.optString(k))
+                    }.getOrNull()
+                    if (v != null && v != com.lumenscan.app.model.SegmentCurveMode.AUTO) {
+                        parsedModes[k] = v
+                    }
+                }
+            }
             ScanPage(
                 id = p.getString("id"),
                 sourcePath = p.getString("sourcePath"),
@@ -723,7 +742,8 @@ object ScanStorage {
                     topPoints = parsePoints(m.getJSONArray("top")),
                     rightPoints = parsePoints(m.getJSONArray("right")),
                     bottomPoints = parsePoints(m.getJSONArray("bottom")),
-                    leftPoints = parsePoints(m.getJSONArray("left"))
+                    leftPoints = parsePoints(m.getJSONArray("left")),
+                    segmentModes = parsedModes
                 )
             )
         }

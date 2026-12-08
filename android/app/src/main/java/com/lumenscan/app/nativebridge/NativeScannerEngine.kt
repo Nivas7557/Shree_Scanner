@@ -23,8 +23,8 @@ data class MagnetSnapResult(
     val confidence: Float,
     val directAlignmentScore: Float
 ) {
-    val snapped: Boolean get() = confidence > 0.25f
-    val alignedOnEdge: Boolean get() = directAlignmentScore > 0.22f
+    val snapped: Boolean get() = confidence > 0.34f
+    val alignedOnEdge: Boolean get() = directAlignmentScore > 0.28f
 }
 
 // Result from zero-allocation live CameraX YUV frame analyzer
@@ -97,13 +97,17 @@ object NativeScannerEngine {
         rotationDeg: Int
     ): FloatArray
 
-    // Executes single-pass bicubic perspective + Coons warp, flatbed deskew, and clarity filtering
+    // Executes single-pass bicubic perspective + Coons warp, per-segment curve modes, torn-corner paper fill, flatbed deskew, and clarity filtering
     external fun nativeWarpAndFilter(
         srcBitmap: Bitmap,
         topPts: FloatArray,
         rightPts: FloatArray,
         bottomPts: FloatArray,
         leftPts: FloatArray,
+        topSegModes: IntArray,
+        rightSegModes: IntArray,
+        bottomSegModes: IntArray,
+        leftSegModes: IntArray,
         filterMode: Int,
         brightness: Float,
         contrast: Float,
@@ -444,24 +448,28 @@ object NativeScannerEngine {
         }
     }
 
-    // Advanced Dual-Stage Magnetic Edge Snap Engine:
-    // Stage 1: Wide coarse search captures nearby paper border smoothly.
-    // Stage 2: Tight sub-pixel refinement locks onto exact edge peak without jitter.
+    // Precision Dual-Stage Magnetic Edge Snap Engine:
+    // Stage 1: Controlled tight search captures nearby paper border without aggressively jumping across text.
+    // Stage 2: Sub-pixel refinement locks onto exact edge peak without jitter.
     // Stage 3: Paper-vs-background contrast guard rejects dark text lines inside white paper.
     fun snapPointToEdge(
         bitmap: Bitmap,
         normX: Float,
         normY: Float,
         handleType: Int,
-        radiusNorm: Float = 0.055f,
+        radiusNorm: Float = 0.026f,
         edgeDirX: Float = 0f,
         edgeDirY: Float = 0f
     ): MagnetSnapResult {
+        // Never yank out-of-frame torn-corner points back inside the image
+        if (normX < 0.01f || normX > 0.99f || normY < 0.01f || normY > 0.99f) {
+            return MagnetSnapResult(normX, normY, 0f, 0f)
+        }
         val rgba = ensureArgb8888(bitmap)
         try {
-            val isMagnetPullMode = radiusNorm >= 0.04f
-            val stage1Radius = if (isMagnetPullMode) max(radiusNorm, 0.064f) else radiusNorm
-            val raw1 = nativeSnapPointToEdge(rgba, normX, normY, stage1Radius, handleType, edgeDirX, edgeDirY)
+            val clampedRadius = radiusNorm.coerceIn(0.012f, 0.038f)
+            val isMagnetPullMode = clampedRadius >= 0.020f
+            val raw1 = nativeSnapPointToEdge(rgba, normX, normY, clampedRadius, handleType, edgeDirX, edgeDirY)
             if (raw1.size < 4) return MagnetSnapResult(normX, normY, 0f, 0f)
 
             var bestX = raw1[0]
@@ -469,10 +477,10 @@ object NativeScannerEngine {
             var bestConf = raw1[2]
             var bestDirect = raw1[3]
 
-            // Stage 2: Sub-pixel precision refinement around strong coarse lock
-            if (isMagnetPullMode && bestConf >= 0.28f) {
-                val raw2 = nativeSnapPointToEdge(rgba, bestX, bestY, 0.018f, handleType, edgeDirX, edgeDirY)
-                if (raw2.size >= 4 && raw2[2] >= bestConf * 0.82f) {
+            // Stage 2: Tight sub-pixel precision refinement around confident lock
+            if (isMagnetPullMode && bestConf >= 0.34f) {
+                val raw2 = nativeSnapPointToEdge(rgba, bestX, bestY, 0.011f, handleType, edgeDirX, edgeDirY)
+                if (raw2.size >= 4 && raw2[2] >= bestConf * 0.85f) {
                     bestX = raw2[0]
                     bestY = raw2[1]
                     bestConf = max(bestConf, raw2[2])
@@ -481,13 +489,13 @@ object NativeScannerEngine {
             }
 
             // Stage 3: Paper-vs-Background boundary contrast verification (ignores interior text strokes!)
-            if (bestConf > 0.16f || bestDirect > 0.16f) {
+            if (bestConf > 0.18f || bestDirect > 0.18f) {
                 val contrastFactor = evaluatePaperBorderContrast(rgba, bestX, bestY, handleType)
                 bestConf = (bestConf * contrastFactor).coerceIn(0f, 1f)
                 if (contrastFactor < 0.6f) {
                     bestDirect *= contrastFactor
-                } else if (contrastFactor > 1.08f && bestConf >= 0.28f) {
-                    bestDirect = max(bestDirect, 0.28f)
+                } else if (contrastFactor > 1.08f && bestConf >= 0.34f) {
+                    bestDirect = max(bestDirect, 0.32f)
                 }
             }
 
@@ -652,12 +660,21 @@ object NativeScannerEngine {
         val bottomCtrl = packPoints(listOf(bl) + mesh.bottomPoints.reversed() + listOf(br))
         val leftCtrl = packPoints(listOf(tl) + mesh.leftPoints.reversed() + listOf(bl))
 
+        val topSegModes = mesh.segmentModesArrayForSide(EdgeSide.TOP, reversed = false)
+        val rightSegModes = mesh.segmentModesArrayForSide(EdgeSide.RIGHT, reversed = false)
+        val bottomSegModes = mesh.segmentModesArrayForSide(EdgeSide.BOTTOM, reversed = true)
+        val leftSegModes = mesh.segmentModesArrayForSide(EdgeSide.LEFT, reversed = true)
+
         nativeWarpAndFilter(
             srcBitmap = rgba,
             topPts = topCtrl,
             rightPts = rightCtrl,
             bottomPts = bottomCtrl,
             leftPts = leftCtrl,
+            topSegModes = topSegModes,
+            rightSegModes = rightSegModes,
+            bottomSegModes = bottomSegModes,
+            leftSegModes = leftSegModes,
             filterMode = filterCode,
             brightness = brightness,
             contrast = contrast,
