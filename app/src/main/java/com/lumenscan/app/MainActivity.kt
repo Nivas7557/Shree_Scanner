@@ -66,6 +66,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -1640,19 +1641,29 @@ class MainActivity : ComponentActivity() {
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceAround
                                 ) {
-                                    @Composable
-                                    fun DynamicBottomNavTab(
-                                        label: String,
-                                        icon: ImageVector,
-                                        selected: Boolean,
-                                        onClick: () -> Unit
-                                    ) {
+                                    val navTabs = listOf(
+                                        Triple("Library", Icons.Default.FolderOpen, activeTab == AppTab.LIBRARY) to {
+                                            activeTab = AppTab.LIBRARY
+                                        },
+                                        Triple("Scanner", Icons.Default.DocumentScanner, activeTab == AppTab.SCANNER) to {
+                                            scannerStage = ScannerStage.HUB
+                                            activeTab = AppTab.SCANNER
+                                        },
+                                        Triple("Cloud", Icons.Default.Cloud, activeTab == AppTab.DRIVE) to {
+                                            activeTab = AppTab.DRIVE
+                                        },
+                                        Triple("Settings", Icons.Default.Settings, activeTab == AppTab.SETTINGS) to {
+                                            activeTab = AppTab.SETTINGS
+                                        }
+                                    )
+                                    navTabs.forEach { (tabInfo, onTabClick) ->
+                                        val (label, icon, selected) = tabInfo
                                         val tint = if (selected) glossPalette.accent else navUnselectedColor
                                         Column(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .clip(RoundedCornerShape(14.dp))
-                                                .clickable(onClick = onClick)
+                                                .clickable(onClick = onTabClick)
                                                 .padding(vertical = 4.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.Center
@@ -1681,34 +1692,6 @@ class MainActivity : ComponentActivity() {
                                             )
                                         }
                                     }
-
-                                    DynamicBottomNavTab(
-                                        label = "Library",
-                                        icon = Icons.Default.FolderOpen,
-                                        selected = activeTab == AppTab.LIBRARY,
-                                        onClick = { activeTab = AppTab.LIBRARY }
-                                    )
-                                    DynamicBottomNavTab(
-                                        label = "Scanner",
-                                        icon = Icons.Default.DocumentScanner,
-                                        selected = activeTab == AppTab.SCANNER,
-                                        onClick = {
-                                            scannerStage = ScannerStage.HUB
-                                            activeTab = AppTab.SCANNER
-                                        }
-                                    )
-                                    DynamicBottomNavTab(
-                                        label = "Cloud",
-                                        icon = Icons.Default.Cloud,
-                                        selected = activeTab == AppTab.DRIVE,
-                                        onClick = { activeTab = AppTab.DRIVE }
-                                    )
-                                    DynamicBottomNavTab(
-                                        label = "Settings",
-                                        icon = Icons.Default.Settings,
-                                        selected = activeTab == AppTab.SETTINGS,
-                                        onClick = { activeTab = AppTab.SETTINGS }
-                                    )
                                 }
                             }
                         }

@@ -956,39 +956,6 @@ fun CropMeshCanvas(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        @Composable
-                        fun SegActionChip(
-                            label: String,
-                            active: Boolean = false,
-                            accentColor: Color = Color(0xFFF59E0B),
-                            onClick: () -> Unit
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        if (active) accentColor.copy(alpha = 0.24f)
-                                        else Color.White.copy(alpha = 0.08f)
-                                    )
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (active) accentColor else Color.White.copy(alpha = 0.18f),
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    .clickable(onClick = onClick)
-                                    .padding(horizontal = 8.dp, vertical = 5.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = label,
-                                    color = if (active) accentColor else Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-
                         SegActionChip(
                             label = "Auto",
                             active = currentSegMode == SegmentCurveMode.AUTO,
@@ -1817,6 +1784,39 @@ private fun CropModePopupItem(
                 modifier = Modifier.size(16.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun SegActionChip(
+    label: String,
+    active: Boolean = false,
+    accentColor: Color = Color(0xFFF59E0B),
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                if (active) accentColor.copy(alpha = 0.24f)
+                else Color.White.copy(alpha = 0.08f)
+            )
+            .border(
+                width = 1.dp,
+                color = if (active) accentColor else Color.White.copy(alpha = 0.18f),
+                shape = RoundedCornerShape(10.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (active) accentColor else Color.White,
+            fontSize = 11.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1
+        )
     }
 }
 

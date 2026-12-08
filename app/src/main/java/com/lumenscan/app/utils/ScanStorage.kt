@@ -20,6 +20,7 @@ import com.lumenscan.app.model.PageSizeOption
 import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.model.SavedDocument
 import com.lumenscan.app.model.ScanPage
+import com.lumenscan.app.model.SegmentCurveMode
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
