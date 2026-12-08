@@ -1570,11 +1570,9 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
 
-                                    // Center Title or Responsive Brand Logo
+                                    // Center Title or Responsive Brand Logo (all 4 main tabs show SrinivasAnimatedBrandLogo)
                                     Box(modifier = Modifier.align(Alignment.Center)) {
                                         when {
-                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.HUB ->
-                                                Text("Scanner", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
                                             activeTab == AppTab.SCANNER && scannerStage == ScannerStage.CROP ->
                                                 Text("Adjust Crop", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
                                             activeTab == AppTab.SCANNER && scannerStage == ScannerStage.ENHANCE ->
