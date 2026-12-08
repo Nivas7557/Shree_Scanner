@@ -43,7 +43,6 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -80,12 +79,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.google.android.gms.auth.UserRecoverableAuthException
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.lumenscan.app.drive.DriveAccountInfo
-import com.lumenscan.app.drive.DriveAuthResult
-import com.lumenscan.app.drive.GoogleDriveAuthManager
 import com.lumenscan.app.drive.GoogleDriveService
 import com.lumenscan.app.drive.MegaCloudService
 import com.lumenscan.app.drive.MegaSession
@@ -104,8 +104,6 @@ import com.lumenscan.app.model.SavedDocument
 import com.lumenscan.app.model.ScanPage
 import com.lumenscan.app.model.TargetPdfSize
 import com.lumenscan.app.nativebridge.NativeScannerEngine
-import com.lumenscan.app.reader.PdfReaderRepository
-import com.lumenscan.app.reader.RecentPdfEntry
 import com.lumenscan.app.state.rememberDocumentEditStateManager
 import com.lumenscan.app.ui.components.BackupBuilderDialog
 import com.lumenscan.app.ui.components.CameraCaptureScreen
@@ -124,7 +122,6 @@ import com.lumenscan.app.ui.components.LocalSharedTransitionScope
 import com.lumenscan.app.ui.components.LumenFloatingSnackbarOverlay
 import com.lumenscan.app.ui.components.MegaConnectPanel
 import com.lumenscan.app.ui.components.OcrTextResultDialog
-import com.lumenscan.app.ui.components.PdfReaderScreen
 import com.lumenscan.app.ui.components.ScannerHubScreen
 import com.lumenscan.app.ui.components.SettingsScreen
 import com.lumenscan.app.ui.components.ShareInImportDialog
@@ -157,16 +154,13 @@ import java.io.File
 import java.io.FileInputStream
 import java.util.UUID
 
-private enum class AppTab { LIBRARY, SCANNER, READER, DRIVE, SETTINGS }
+private enum class AppTab { LIBRARY, SCANNER, DRIVE, SETTINGS }
 private enum class ScannerStage { HUB, CAPTURE, CROP, ENHANCE, EXPORT_HUB }
 
 class MainActivity : ComponentActivity() {
 
     // Holds image/PDF URIs shared into LumenScan from external apps via ACTION_SEND / ACTION_SEND_MULTIPLE
     private val incomingSharedUris = mutableStateOf<List<Uri>>(emptyList())
-
-    // Holds PDF URI opened directly via Android "Open with..." (Intent.ACTION_VIEW for application/pdf)
-    private val incomingViewPdfUri = mutableStateOf<Uri?>(null)
 
     // Holds launcher long-press shortcut actions (Quick Scan, ⭐ Important, Import Files)
     private val pendingShortcutAction = mutableStateOf<String?>(null)
@@ -178,18 +172,6 @@ class MainActivity : ComponentActivity() {
         else -> null
     }
 
-    private fun extractViewPdfUri(intent: Intent?): Uri? {
-        if (intent?.action != Intent.ACTION_VIEW) return null
-        val data = intent.data ?: return null
-        val mime = intent.type?.lowercase().orEmpty()
-        val path = data.toString().lowercase()
-        return if (mime.contains("pdf") || path.endsWith(".pdf") || contentResolver.getType(data)?.contains("pdf") == true) {
-            data
-        } else {
-            null
-        }
-    }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -197,7 +179,6 @@ class MainActivity : ComponentActivity() {
         if (uris.isNotEmpty()) {
             incomingSharedUris.value = uris
         }
-        extractViewPdfUri(intent)?.let { incomingViewPdfUri.value = it }
         extractShortcutAction(intent)?.let { pendingShortcutAction.value = it }
     }
 
@@ -236,7 +217,6 @@ class MainActivity : ComponentActivity() {
         if (initialShared.isNotEmpty()) {
             incomingSharedUris.value = initialShared
         }
-        extractViewPdfUri(intent)?.let { incomingViewPdfUri.value = it }
         extractShortcutAction(intent)?.let { pendingShortcutAction.value = it }
 
         setContent {
@@ -278,8 +258,6 @@ class MainActivity : ComponentActivity() {
             val pages = editState.pages
             val activePageIndex = editState.activePageIndex
             var libraryDocs by remember { mutableStateOf(ScanStorage.loadLibrary(this)) }
-            var readerRecents by remember { mutableStateOf(PdfReaderRepository.loadRecents(this)) }
-            var activeReaderEntry by remember { mutableStateOf<RecentPdfEntry?>(null) }
 
             // Expiry Bin (Trash) + Built-in Android Screen Lock verification state for ⭐ Important docs
             var showExpiryBinSheet by remember { mutableStateOf(false) }
@@ -313,7 +291,6 @@ class MainActivity : ComponentActivity() {
             var recoverableDraft by remember { mutableStateOf<SavedDocument?>(null) }
 
             // Drive & MEGA Cloud authentication + upload state
-            val driveAuthManager = remember { GoogleDriveAuthManager(this@MainActivity) }
             var driveToken by remember { mutableStateOf<String?>(null) }
             var driveAccountInfo by remember { mutableStateOf<DriveAccountInfo?>(null) }
             var driveAuthBusy by remember { mutableStateOf(false) }
@@ -336,7 +313,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 val savedEmail = appSettings.savedGoogleDriveEmail.trim()
                 if (driveToken == null && savedEmail.contains("@")) {
-                    val refreshed = driveAuthManager.silentRefresh(savedEmail)
+                    val refreshed = GoogleDriveService.silentRefreshToken(this@MainActivity, savedEmail)
                     if (!refreshed.isNullOrBlank()) {
                         driveToken = refreshed
                         driveAccountInfo = runCatching { GoogleDriveService.fetchAccountInfo(refreshed) }
@@ -567,7 +544,7 @@ class MainActivity : ComponentActivity() {
                 val email = driveAccountInfo?.email?.takeIf { it.contains("@") }
                     ?: appSettings.savedGoogleDriveEmail.takeIf { it.contains("@") }
                     ?: return null
-                val fresh = driveAuthManager.silentRefresh(email, staleToken)
+                val fresh = GoogleDriveService.silentRefreshToken(this@MainActivity, email, staleToken)
                 if (!fresh.isNullOrBlank()) {
                     driveToken = fresh
                     return fresh
@@ -575,28 +552,59 @@ class MainActivity : ComponentActivity() {
                 return null
             }
 
+            // Maps Play Services ApiException codes (including Error 8 UNREGISTERED_ON_API_CONSOLE) into actionable guidance
+            fun formatAuthError(t: Throwable): String {
+                val raw = t.localizedMessage.orEmpty()
+                if (t is ApiException) {
+                    return when {
+                        t.statusCode == 8 || raw.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ->
+                            "Direct Drive Sign-In requires registering this APK's SHA-1 (Error 8: UNREGISTERED_ON_API_CONSOLE). Copy the SHA-1 below, or use the green Instant Drive/Files button."
+                        t.statusCode == 10 || t.statusCode == 28444 ->
+                            "OAuth client not configured for this APK's SHA-1 (Error ${t.statusCode}: DEVELOPER_ERROR). Copy the SHA-1 below, or use the green Instant Drive/Files button."
+                        t.statusCode == 16 -> "Cloud Drive sign-in was cancelled."
+                        t.statusCode == 7 -> "Network error while signing in. Check your internet connection."
+                        else -> "Cloud sign-in failed (Error ${t.statusCode}): ${raw.ifBlank { "Unknown error" }}"
+                    }
+                }
+                return raw.ifBlank { "Cloud Drive sign-in failed" }
+            }
+
             val authIntentLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.StartIntentSenderForResult()
             ) { result ->
-                scope.launch {
-                    when (val outcome = driveAuthManager.handleAuthorizationIntent(this@MainActivity, result.resultCode, result.data)) {
-                        is DriveAuthResult.Authorized -> completeDriveSignIn(outcome.accessToken, outcome.accountInfo)
-                        is DriveAuthResult.Cancelled -> {
-                            driveAuthBusy = false
-                            pendingDriveAction = null
-                            driveAuthError = "Google Drive sign-in was cancelled."
-                            showToast("Google Drive sign-in cancelled")
+                driveAuthBusy = false
+                val data = result.data
+                if (data == null) {
+                    pendingDriveAction = null
+                    driveAuthError = "Cloud Drive sign-in was cancelled."
+                    showToast("Cloud Drive sign-in cancelled")
+                    return@rememberLauncherForActivityResult
+                }
+                try {
+                    val authRes = Identity.getAuthorizationClient(this)
+                        .getAuthorizationResultFromIntent(data)
+                    val token = authRes.accessToken
+                    if (!token.isNullOrBlank()) {
+                        completeDriveSignIn(token)
+                    } else {
+                        pendingDriveAction = null
+                        driveAuthError = if (result.resultCode != Activity.RESULT_OK) {
+                            "Cloud Drive sign-in was cancelled."
+                        } else {
+                            "No access token returned by device services."
                         }
-                        is DriveAuthResult.Failed -> {
-                            driveAuthBusy = false
-                            pendingDriveAction = null
-                            driveAuthError = outcome.message
-                            showToast(outcome.message)
-                        }
-                        else -> {
-                            driveAuthBusy = false
-                        }
+                        showToast(driveAuthError ?: "Cloud Drive sign-in failed")
                     }
+                } catch (e: ApiException) {
+                    pendingDriveAction = null
+                    val msg = formatAuthError(e)
+                    driveAuthError = msg
+                    showToast(msg)
+                } catch (t: Throwable) {
+                    pendingDriveAction = null
+                    val msg = formatAuthError(t)
+                    driveAuthError = msg
+                    showToast(msg)
                 }
             }
 
@@ -613,18 +621,17 @@ class MainActivity : ComponentActivity() {
                 }
                 scope.launch {
                     driveAuthBusy = true
-                    when (val outcome = driveAuthManager.authorizeWithEmail(email)) {
-                        is DriveAuthResult.Authorized -> completeDriveSignIn(outcome.accessToken, outcome.accountInfo)
-                        is DriveAuthResult.Failed -> {
-                            driveAuthBusy = false
-                            pendingDriveAction = null
-                            driveAuthError = outcome.message
-                            showToast(outcome.message)
-                        }
-                        else -> {
-                            driveAuthBusy = false
-                            pendingDriveAction = null
-                        }
+                    try {
+                        val token = GoogleDriveService.getTokenForEmail(this@MainActivity, email)
+                        val info = runCatching { GoogleDriveService.fetchAccountInfo(token) }
+                            .getOrDefault(DriveAccountInfo(email = email))
+                        completeDriveSignIn(token, info)
+                    } catch (t: Throwable) {
+                        driveAuthBusy = false
+                        pendingDriveAction = null
+                        val msg = formatAuthError(t)
+                        driveAuthError = msg
+                        showToast(msg)
                     }
                 }
             }
@@ -652,88 +659,117 @@ class MainActivity : ComponentActivity() {
             fun requestAutomaticDriveAuth() {
                 driveAuthBusy = true
                 driveAuthError = null
-                scope.launch {
-                    when (val outcome = driveAuthManager.requestAuthorization(this@MainActivity)) {
-                        is DriveAuthResult.Authorized -> completeDriveSignIn(outcome.accessToken, outcome.accountInfo)
-                        is DriveAuthResult.NeedsResolution -> {
-                            runCatching {
-                                authIntentLauncher.launch(IntentSenderRequest.Builder(outcome.intentSender).build())
-                            }.onFailure { err ->
+                try {
+                    Identity.getAuthorizationClient(this)
+                        .authorize(GoogleDriveService.buildAuthorizationRequest())
+                        .addOnSuccessListener { res ->
+                            try {
+                                val pendingIntent = res.pendingIntent
+                                if (res.hasResolution() && pendingIntent != null) {
+                                    val req = IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                                    authIntentLauncher.launch(req)
+                                } else if (!res.accessToken.isNullOrBlank()) {
+                                    completeDriveSignIn(res.accessToken!!)
+                                } else {
+                                    driveAuthBusy = false
+                                    driveAuthError = "Device services did not return a sign-in prompt or token."
+                                }
+                            } catch (t: Throwable) {
                                 driveAuthBusy = false
                                 pendingDriveAction = null
-                                val (msg, _) = driveAuthManager.formatError(err)
+                                val msg = formatAuthError(t)
                                 driveAuthError = msg
                                 showToast(msg)
                             }
                         }
-                        is DriveAuthResult.Cancelled -> {
+                        .addOnFailureListener { e ->
                             driveAuthBusy = false
                             pendingDriveAction = null
-                            driveAuthError = "Google Drive sign-in was cancelled."
+                            val msg = formatAuthError(e)
+                            driveAuthError = msg
+                            showToast(msg)
                         }
-                        is DriveAuthResult.Failed -> {
-                            driveAuthBusy = false
-                            pendingDriveAction = null
-                            driveAuthError = outcome.message
-                            showToast(outcome.message)
-                        }
-                        else -> {
-                            driveAuthBusy = false
-                        }
-                    }
+                } catch (t: Throwable) {
+                    driveAuthBusy = false
+                    pendingDriveAction = null
+                    val msg = formatAuthError(t)
+                    driveAuthError = msg
+                    showToast(msg)
                 }
             }
 
             fun requestManualEmailDriveAuth(email: String) {
+                val trimmed = email.trim()
+                if (!trimmed.contains("@")) {
+                    driveAuthError = "Enter a valid email address."
+                    return
+                }
                 driveAuthBusy = true
                 driveAuthError = null
                 scope.launch {
-                    when (val outcome = driveAuthManager.authorizeWithEmail(email)) {
-                        is DriveAuthResult.Authorized -> completeDriveSignIn(outcome.accessToken, outcome.accountInfo)
-                        is DriveAuthResult.NeedsConsentIntent -> {
-                            pendingManualEmail = outcome.email
-                            runCatching {
-                                manualEmailConsentLauncher.launch(outcome.consentIntent)
-                            }.onFailure { launchErr ->
+                    try {
+                        val token = GoogleDriveService.getTokenForEmail(this@MainActivity, trimmed)
+                        val info = runCatching { GoogleDriveService.fetchAccountInfo(token) }
+                            .getOrDefault(DriveAccountInfo(email = trimmed))
+                        completeDriveSignIn(token, info)
+                    } catch (e: UserRecoverableAuthException) {
+                        val consentIntent = e.intent
+                        if (consentIntent != null) {
+                            pendingManualEmail = trimmed
+                            try {
+                                manualEmailConsentLauncher.launch(consentIntent)
+                            } catch (launchErr: Throwable) {
                                 pendingManualEmail = null
                                 driveAuthBusy = false
-                                val (msg, _) = driveAuthManager.formatError(launchErr)
-                                driveAuthError = msg
+                                driveAuthError = formatAuthError(launchErr)
                             }
-                        }
-                        is DriveAuthResult.Failed -> {
+                        } else {
                             driveAuthBusy = false
-                            pendingDriveAction = null
-                            driveAuthError = outcome.message
+                            driveAuthError = "Unable to open consent screen for $trimmed."
                         }
-                        else -> {
-                            driveAuthBusy = false
-                            pendingDriveAction = null
+                    } catch (t: Throwable) {
+                        driveAuthBusy = false
+                        pendingDriveAction = null
+                        val rawMsg = t.localizedMessage.orEmpty()
+                        driveAuthError = if (rawMsg.contains("Unknown", ignoreCase = true) ||
+                            rawMsg.contains("account", ignoreCase = true)
+                        ) {
+                            "Account \"$trimmed\" is not signed in on this device yet. Tap (+) to add it or paste an OAuth Access Token."
+                        } else {
+                            formatAuthError(t)
                         }
                     }
                 }
             }
 
             fun requestManualTokenDriveAuth(rawToken: String) {
+                val cleanToken = rawToken.trim().removePrefix("Bearer ").trim()
+                if (cleanToken.isBlank()) {
+                    driveAuthError = "Paste a valid OAuth 2.0 access token."
+                    return
+                }
                 driveAuthBusy = true
                 driveAuthError = null
                 scope.launch {
-                    when (val outcome = driveAuthManager.authorizeWithAccessToken(rawToken)) {
-                        is DriveAuthResult.Authorized -> completeDriveSignIn(outcome.accessToken, outcome.accountInfo)
-                        is DriveAuthResult.Failed -> {
-                            driveAuthBusy = false
-                            driveAuthError = outcome.message
-                        }
-                        else -> {
-                            driveAuthBusy = false
-                        }
+                    try {
+                        val info = GoogleDriveService.fetchAccountInfo(cleanToken)
+                        completeDriveSignIn(cleanToken, info)
+                    } catch (_: GoogleDriveService.AuthExpiredException) {
+                        driveAuthBusy = false
+                        driveAuthError = "Access token is invalid or expired. Generate a fresh OAuth 2.0 token."
+                    } catch (t: Throwable) {
+                        driveAuthBusy = false
+                        driveAuthError = t.localizedMessage ?: "Could not verify access token."
                     }
                 }
             }
 
             fun openAddDeviceAccountSettings() {
                 try {
-                    startActivity(driveAuthManager.buildAddGoogleAccountIntent())
+                    val intent = Intent(Settings.ACTION_ADD_ACCOUNT).apply {
+                        putExtra(Settings.EXTRA_ACCOUNT_TYPES, arrayOf("com.google"))
+                    }
+                    startActivity(intent)
                 } catch (_: Throwable) {
                     try {
                         startActivity(Intent(Settings.ACTION_SYNC_SETTINGS))
@@ -1059,38 +1095,6 @@ class MainActivity : ComponentActivity() {
                     }
                     if (resolved.isNotEmpty()) {
                         pendingShareInItems = resolved
-                    }
-                }
-            }
-
-            // Handle incoming Android "Open with..." PDF intents directly in the inbuilt Pro PDF Reader
-            val viewPdfUri = incomingViewPdfUri.value
-            LaunchedEffect(viewPdfUri) {
-                val uri = viewPdfUri ?: return@LaunchedEffect
-                incomingViewPdfUri.value = null
-                val ingested = PdfReaderRepository.ingestPdfUri(this@MainActivity, uri)
-                if (ingested != null) {
-                    readerRecents = PdfReaderRepository.loadRecents(this@MainActivity)
-                    activeReaderEntry = ingested
-                    activeTab = AppTab.READER
-                } else {
-                    showToast("Unable to open PDF file")
-                }
-            }
-
-            // Dedicated PDF file picker for the inbuilt Pro PDF Reader
-            val readerPdfPickerLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.OpenDocument()
-            ) { uri: Uri? ->
-                if (uri == null) return@rememberLauncherForActivityResult
-                scope.launch {
-                    val ingested = PdfReaderRepository.ingestPdfUri(this@MainActivity, uri)
-                    if (ingested != null) {
-                        readerRecents = PdfReaderRepository.loadRecents(this@MainActivity)
-                        activeReaderEntry = ingested
-                        activeTab = AppTab.READER
-                    } else {
-                        showToast("Unable to open selected PDF")
                     }
                 }
             }
@@ -1489,12 +1493,11 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            // Full-screen work stages hide bottom navigation bar so Crop, Filter Studio & Active PDF Reading maximize space
+            // Full-screen work stages hide bottom navigation bar so Crop & Filter Studio maximize vertical space
             val isFullScreenWork = activeTab == AppTab.SCANNER &&
                 (scannerStage == ScannerStage.CROP ||
                     scannerStage == ScannerStage.ENHANCE ||
                     scannerStage == ScannerStage.EXPORT_HUB)
-            val isImmersiveReader = activeTab == AppTab.READER && activeReaderEntry != null
 
             fun handleStepBack() {
                 when (activeTab) {
@@ -1519,26 +1522,18 @@ class MainActivity : ComponentActivity() {
                         ScannerStage.CAPTURE -> scannerStage = ScannerStage.HUB
                         ScannerStage.HUB -> activeTab = AppTab.LIBRARY
                     }
-                    AppTab.READER -> {
-                        if (activeReaderEntry != null) {
-                            activeReaderEntry = null
-                        } else {
-                            activeTab = AppTab.LIBRARY
-                        }
-                    }
                     AppTab.DRIVE, AppTab.SETTINGS -> activeTab = AppTab.LIBRARY
                     AppTab.LIBRARY -> {}
                 }
             }
 
-            // Hardware / gesture Back button follows the natural studio & reader flow instead of exiting the app
+            // Hardware / gesture Back button follows the natural studio flow instead of exiting the app
             BackHandler(enabled = activeTab != AppTab.LIBRARY) {
                 handleStepBack()
             }
 
             val toastBottomOffset by animateDpAsState(
                 targetValue = when {
-                    isImmersiveReader -> 84.dp
                     activeTab == AppTab.SCANNER &&
                         scannerStage != ScannerStage.CAPTURE &&
                         scannerStage != ScannerStage.HUB -> 112.dp
@@ -1566,129 +1561,118 @@ class MainActivity : ComponentActivity() {
                         containerColor = Color.Transparent,
                         contentColor = MaterialTheme.colorScheme.onBackground,
                         topBar = {
-                            if (!isImmersiveReader) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(glossPalette.chromeBgTop, glossPalette.chromeBgBottom)
-                                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(glossPalette.chromeBgTop, glossPalette.chromeBgBottom)
                                         )
-                                ) {
-                                    CenterAlignedTopAppBar(
-                                        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                                            containerColor = Color.Transparent,
-                                            scrolledContainerColor = Color.Transparent
-                                        ),
-                                        navigationIcon = {
-                                            if (isFullScreenWork) {
-                                                IconButton(onClick = { handleStepBack() }) {
-                                                    Icon(
-                                                        Icons.AutoMirrored.Filled.ArrowBack,
-                                                        contentDescription = "Back"
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        title = {
-                                            when {
-                                                activeTab == AppTab.SCANNER && scannerStage == ScannerStage.HUB -> Text("Scanner")
-                                                activeTab == AppTab.SCANNER && scannerStage == ScannerStage.CROP -> Text("Adjust Crop")
-                                                activeTab == AppTab.SCANNER && scannerStage == ScannerStage.ENHANCE -> Text("Filter Studio")
-                                                activeTab == AppTab.SCANNER && scannerStage == ScannerStage.EXPORT_HUB -> Text("Export Document")
-                                                else -> SrinivasAnimatedBrandLogo(
-                                                    darkTheme = appSettings.darkTheme,
-                                                    logoHeight = 52.dp
-                                                )
-                                            }
-                                        },
-                                        actions = {
-                                            if (activeTab == AppTab.LIBRARY) {
-                                                GlowingExpiryBinAction(
-                                                    trashedCount = trashedLibraryDocs.size,
-                                                    hasExpiringToday = hasBinExpiringToday,
-                                                    onClick = { showExpiryBinSheet = true }
-                                                )
-                                            }
-                                            IconButton(onClick = {
-                                                updateSettings(appSettings.copy(darkTheme = !appSettings.darkTheme))
-                                            }) {
+                                    )
+                            ) {
+                                CenterAlignedTopAppBar(
+                                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                                        containerColor = Color.Transparent,
+                                        scrolledContainerColor = Color.Transparent
+                                    ),
+                                    navigationIcon = {
+                                        if (isFullScreenWork) {
+                                            IconButton(onClick = { handleStepBack() }) {
                                                 Icon(
-                                                    imageVector = if (appSettings.darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                                                    contentDescription = "Toggle theme",
-                                                    tint = glossPalette.accent
+                                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                                    contentDescription = "Back"
                                                 )
                                             }
                                         }
-                                    )
-                                    HorizontalDivider(
-                                        thickness = 0.75.dp,
-                                        color = glossPalette.rimTop.copy(alpha = 0.4f)
-                                    )
-                                }
+                                    },
+                                    title = {
+                                        when {
+                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.HUB -> Text("Scanner")
+                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.CROP -> Text("Adjust Crop")
+                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.ENHANCE -> Text("Filter Studio")
+                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.EXPORT_HUB -> Text("Export Document")
+                                            else -> SrinivasAnimatedBrandLogo(
+                                                darkTheme = appSettings.darkTheme,
+                                                logoHeight = 52.dp
+                                            )
+                                        }
+                                    },
+                                    actions = {
+                                        if (activeTab == AppTab.LIBRARY) {
+                                            GlowingExpiryBinAction(
+                                                trashedCount = trashedLibraryDocs.size,
+                                                hasExpiringToday = hasBinExpiringToday,
+                                                onClick = { showExpiryBinSheet = true }
+                                            )
+                                        }
+                                        IconButton(onClick = {
+                                            updateSettings(appSettings.copy(darkTheme = !appSettings.darkTheme))
+                                        }) {
+                                            Icon(
+                                                imageVector = if (appSettings.darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                                contentDescription = "Toggle theme",
+                                                tint = glossPalette.accent
+                                            )
+                                        }
+                                    }
+                                )
+                                HorizontalDivider(
+                                    thickness = 0.75.dp,
+                                    color = glossPalette.rimTop.copy(alpha = 0.4f)
+                                )
                             }
                         },
                         bottomBar = {
-                            if (!isImmersiveReader) {
-                                // Translucent Liquid-Glass Bottom Navigation Bar with 5 compact tabs
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(glossPalette.chromeBgTop, glossPalette.chromeBgBottom)
-                                            )
+                            // Translucent Liquid-Glass Bottom Navigation Bar with luminous theme-matched active pill
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(glossPalette.chromeBgTop, glossPalette.chromeBgBottom)
                                         )
-                                ) {
-                                    HorizontalDivider(
-                                        thickness = 0.75.dp,
-                                        color = glossPalette.rimTop.copy(alpha = 0.45f)
                                     )
-                                    NavigationBar(
-                                        containerColor = Color.Transparent,
-                                        tonalElevation = 0.dp
-                                    ) {
-                                        NavigationBarItem(
-                                            selected = activeTab == AppTab.LIBRARY,
-                                            onClick = { activeTab = AppTab.LIBRARY },
-                                            colors = navItemColors,
-                                            icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
-                                            label = { Text("Library", maxLines = 1) }
-                                        )
-                                        NavigationBarItem(
-                                            selected = activeTab == AppTab.SCANNER,
-                                            onClick = {
-                                                // Always open Scanner Hub so user sees In Progress draft + Scan/Import quick start
-                                                scannerStage = ScannerStage.HUB
-                                                activeTab = AppTab.SCANNER
-                                            },
-                                            colors = navItemColors,
-                                            icon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
-                                            label = { Text("Scanner", maxLines = 1) }
-                                        )
-                                        NavigationBarItem(
-                                            selected = activeTab == AppTab.READER,
-                                            onClick = { activeTab = AppTab.READER },
-                                            colors = navItemColors,
-                                            icon = { Icon(Icons.Default.MenuBook, contentDescription = null) },
-                                            label = { Text("Reader", maxLines = 1) }
-                                        )
-                                        NavigationBarItem(
-                                            selected = activeTab == AppTab.DRIVE,
-                                            onClick = { activeTab = AppTab.DRIVE },
-                                            colors = navItemColors,
-                                            icon = { Icon(Icons.Default.Cloud, contentDescription = null) },
-                                            label = { Text("Cloud", maxLines = 1) }
-                                        )
-                                        NavigationBarItem(
-                                            selected = activeTab == AppTab.SETTINGS,
-                                            onClick = { activeTab = AppTab.SETTINGS },
-                                            colors = navItemColors,
-                                            icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                                            label = { Text("Settings", maxLines = 1) }
-                                        )
-                                    }
+                            ) {
+                                HorizontalDivider(
+                                    thickness = 0.75.dp,
+                                    color = glossPalette.rimTop.copy(alpha = 0.45f)
+                                )
+                                NavigationBar(
+                                    containerColor = Color.Transparent,
+                                    tonalElevation = 0.dp
+                                ) {
+                                    NavigationBarItem(
+                                        selected = activeTab == AppTab.LIBRARY,
+                                        onClick = { activeTab = AppTab.LIBRARY },
+                                        colors = navItemColors,
+                                        icon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+                                        label = { Text("Library") }
+                                    )
+                                    NavigationBarItem(
+                                        selected = activeTab == AppTab.SCANNER,
+                                        onClick = {
+                                            // Always open Scanner Hub so user sees In Progress draft + Scan/Import quick start
+                                            scannerStage = ScannerStage.HUB
+                                            activeTab = AppTab.SCANNER
+                                        },
+                                        colors = navItemColors,
+                                        icon = { Icon(Icons.Default.DocumentScanner, contentDescription = null) },
+                                        label = { Text("Scanner") }
+                                    )
+                                    NavigationBarItem(
+                                        selected = activeTab == AppTab.DRIVE,
+                                        onClick = { activeTab = AppTab.DRIVE },
+                                        colors = navItemColors,
+                                        icon = { Icon(Icons.Default.Cloud, contentDescription = null) },
+                                        label = { Text("Drive") }
+                                    )
+                                    NavigationBarItem(
+                                        selected = activeTab == AppTab.SETTINGS,
+                                        onClick = { activeTab = AppTab.SETTINGS },
+                                        colors = navItemColors,
+                                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                                        label = { Text("Settings") }
+                                    )
                                 }
                             }
                         }
@@ -3086,65 +3070,6 @@ class MainActivity : ComponentActivity() {
                                 }
                             )
 
-                            AppTab.READER -> PdfReaderScreen(
-                                activeEntry = activeReaderEntry,
-                                recentPdfs = readerRecents,
-                                libraryDocs = activeLibraryDocs,
-                                darkTheme = appSettings.darkTheme,
-                                onPickPdfFromPhone = {
-                                    readerPdfPickerLauncher.launch(arrayOf("application/pdf"))
-                                },
-                                onOpenRecentEntry = { entry ->
-                                    activeReaderEntry = entry
-                                },
-                                onOpenLibraryDocAsPdf = { doc ->
-                                    scope.launch {
-                                        showToast("Preparing ${doc.title} for Reader…", durationMs = 1300L)
-                                        val entry = withContext(Dispatchers.IO) {
-                                            runCatching {
-                                                val pdfFile = PdfUtils.exportPagesToPdfFile(
-                                                    context = this@MainActivity,
-                                                    pages = doc.pages,
-                                                    title = doc.title,
-                                                    quality = appSettings.defaultQuality
-                                                )
-                                                PdfReaderRepository.ingestLocalFile(
-                                                    context = this@MainActivity,
-                                                    sourceFile = pdfFile,
-                                                    displayName = "${doc.title}.pdf"
-                                                )
-                                            }.getOrNull()
-                                        }
-                                        if (entry != null) {
-                                            readerRecents = PdfReaderRepository.loadRecents(this@MainActivity)
-                                            activeReaderEntry = entry
-                                        } else {
-                                            showToast("Could not open document as PDF")
-                                        }
-                                    }
-                                },
-                                onCloseActiveEntry = {
-                                    activeReaderEntry = null
-                                },
-                                onRecentsUpdated = { updated ->
-                                    readerRecents = updated
-                                },
-                                onSendPageToScanner = { title, bmp ->
-                                    activeReaderEntry = null
-                                    scope.launch {
-                                        editState.resetSession(emptyList())
-                                        activeDocId = UUID.randomUUID().toString()
-                                        openedFromLibrary = false
-                                        activeTab = AppTab.SCANNER
-                                        ingestBitmaps(listOf(bmp), title, openCropIfSingle = true)
-                                    }
-                                },
-                                onSharePdfFile = { file, _ ->
-                                    sharePdfFile(file)
-                                },
-                                onFeedback = { msg -> showToast(msg) }
-                            )
-
                             AppTab.DRIVE -> DriveBrowserScreen(
                                 accessToken = driveToken,
                                 accountInfo = driveAccountInfo,
@@ -3184,14 +3109,12 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onCopyFeedback = { msg -> showToast(msg) },
                                 onSignOut = {
-                                    val oldToken = driveToken
                                     driveToken = null
                                     driveAccountInfo = null
                                     driveAuthError = null
                                     if (appSettings.savedGoogleDriveEmail.isNotEmpty()) {
                                         updateSettings(appSettings.copy(savedGoogleDriveEmail = ""))
                                     }
-                                    scope.launch { driveAuthManager.signOut(oldToken) }
                                     showToast("Signed out of Google Drive")
                                 },
                                 onTokenExpired = {
