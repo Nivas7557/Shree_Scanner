@@ -143,9 +143,9 @@ jobs:
           else
             rm -rf private_apk_repo_ks
             if git -c "$GIT_AUTH_ARG" clone --depth 1 --filter=blob:none --no-checkout --branch "$PRIVATE_BRANCH" "$REPO_URL" private_apk_repo_ks; then
-              git -C private_apk_repo_ks sparse-checkout init --cone
-              git -C private_apk_repo_ks sparse-checkout set _signing
-              git -C private_apk_repo_ks checkout "$PRIVATE_BRANCH"
+              git -c "$GIT_AUTH_ARG" -C private_apk_repo_ks sparse-checkout init --cone
+              git -c "$GIT_AUTH_ARG" -C private_apk_repo_ks sparse-checkout set _signing
+              git -c "$GIT_AUTH_ARG" -C private_apk_repo_ks checkout "$PRIVATE_BRANCH"
               echo "Sparse-cloned _signing/ from private storage repo (~2 KB instead of all APKs)."
             else
               LS_OUT=""
