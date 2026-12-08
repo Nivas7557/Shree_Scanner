@@ -35,17 +35,6 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Cache Android NDK & CMake
-        id: cache-ndk
-        uses: actions/cache@v4
-        with:
-          path: |
-            /usr/local/lib/android/sdk/ndk/26.3.11579264
-            /usr/local/lib/android/sdk/cmake/3.22.1
-            /usr/local/lib/android/sdk/platforms/android-35
-            /usr/local/lib/android/sdk/build-tools/35.0.0
-          key: android-sdk-ndk26.3-api35-v1
-
       - name: Configure Android SDK, NDK & CMake (only if missing)
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -297,11 +286,11 @@ jobs:
 
           mkdir -p "private_apk_repo/${TARGET_FOLDER}"
           (
+            shopt -s nullglob
             cd "private_apk_repo/${TARGET_FOLDER}"
             OLDEST=$((MAX_BUILDS - 1))
 
             for f in LumenScan_old_*.apk; do
-              [ -e "$f" ] || continue
               num="$(printf '%s' "$f" | sed -n 's/^LumenScan_old_\([0-9]\+\)_.*\.apk$/\1/p')"
               if [ -n "$num" ] && [ "$num" -ge "$OLDEST" ]; then
                 rm -f "$f"
@@ -311,13 +300,13 @@ jobs:
             for ((i=OLDEST-1; i>=1; i--)); do
               next=$((i + 1))
               for f in LumenScan_old_${i}_*.apk; do
-                [ -e "$f" ] && mv "$f" "${f/LumenScan_old_${i}_/LumenScan_old_${next}_}"
+                mv "$f" "${f/LumenScan_old_${i}_/LumenScan_old_${next}_}"
               done
             done
 
             if [ "$OLDEST" -ge 1 ]; then
               for f in LumenScan_new_*.apk; do
-                [ -e "$f" ] && mv "$f" "${f/LumenScan_new_/LumenScan_old_1_}"
+                mv "$f" "${f/LumenScan_new_/LumenScan_old_1_}"
               done
             else
               rm -f LumenScan_new_*.apk
