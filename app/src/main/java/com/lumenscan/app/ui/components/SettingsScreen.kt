@@ -26,6 +26,8 @@ import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.SettingsSuggest
@@ -76,7 +78,8 @@ fun SettingsScreen(
     onClearCacheFeedback: (String) -> Unit,
     backupBusy: Boolean = false,
     onExportBackupZip: () -> Unit = {},
-    onRestoreBackupZip: () -> Unit = {}
+    onRestoreBackupZip: () -> Unit = {},
+    onOpenQuickStartGuide: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val glossPalette = LocalGlossPalette.current
@@ -561,6 +564,50 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+
+        // Help & Interactive Quick Start Guide (replay anytime)
+        item {
+            GlossPanel(darkTheme = settings.darkTheme, modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lightbulb,
+                            contentDescription = null,
+                            tint = Color(0xFFF59E0B),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Quick Start Guide & Hints",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                    }
+                    Text(
+                        text = "Revisit the 5-step walkthrough covering Smart Crop segments, Torn-Corner Paper Fill, Printer Pro alignment, Biometric Vault, and Cloud Sync.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onOpenQuickStartGuide,
+                        colors = ButtonDefaults.buttonColors(containerColor = dynamicAccentDeep),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MenuBook,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(" Open 5-Step Quick Start Guide", color = Color.White, maxLines = 1)
+                    }
                 }
             }
         }

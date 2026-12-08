@@ -117,6 +117,7 @@ import com.lumenscan.app.nativebridge.NativeScannerEngine
 import com.lumenscan.app.state.rememberDocumentEditStateManager
 import com.lumenscan.app.ui.components.BackupBuilderDialog
 import com.lumenscan.app.ui.components.CameraCaptureScreen
+import com.lumenscan.app.ui.components.ContextualHintSheet
 import com.lumenscan.app.ui.components.CropMeshCanvas
 import com.lumenscan.app.ui.components.DocumentExportHubScreen
 import com.lumenscan.app.ui.components.DriveBrowserScreen
@@ -125,6 +126,8 @@ import com.lumenscan.app.ui.components.ExpiryBinSheet
 import com.lumenscan.app.ui.components.FilterStudioScreen
 import com.lumenscan.app.ui.components.FolderImportHubDialog
 import com.lumenscan.app.ui.components.GlowingExpiryBinAction
+import com.lumenscan.app.ui.components.GlowingHintBulbButton
+import com.lumenscan.app.ui.components.HintContext
 import com.lumenscan.app.ui.components.ImportEntryDialog
 import com.lumenscan.app.ui.components.LibraryScreen
 import com.lumenscan.app.ui.components.LocalAnimatedVisibilityScope
@@ -132,6 +135,7 @@ import com.lumenscan.app.ui.components.LocalSharedTransitionScope
 import com.lumenscan.app.ui.components.LumenFloatingSnackbarOverlay
 import com.lumenscan.app.ui.components.MegaConnectPanel
 import com.lumenscan.app.ui.components.OcrTextResultDialog
+import com.lumenscan.app.ui.components.QuickStartGuideDialog
 import com.lumenscan.app.ui.components.ScannerHubScreen
 import com.lumenscan.app.ui.components.SettingsScreen
 import com.lumenscan.app.ui.components.ShareInImportDialog
@@ -356,6 +360,12 @@ class MainActivity : ComponentActivity() {
             var folderImportBusy by remember { mutableStateOf(false) }
             var folderImportProgressText by remember { mutableStateOf("") }
             var pendingShareInItems by remember { mutableStateOf<List<ExternalImportFile>>(emptyList()) }
+
+            // First-launch 5-step Quick Start Guide & non-intrusive Glowing Bulb contextual hints
+            var showQuickStartGuide by remember {
+                mutableStateOf(!AppPreferences.hasSeenQuickStartGuide(this@MainActivity))
+            }
+            var showContextualHints by remember { mutableStateOf(false) }
 
             val toastController = rememberLumenToastController()
             val scope = rememberCoroutineScope()
@@ -1557,7 +1567,7 @@ class MainActivity : ComponentActivity() {
                                         .height(dynamicTopBarHeight)
                                         .padding(horizontal = 6.dp)
                                 ) {
-                                    // Left Back Navigation Icon (only in full-screen work stages)
+                                    // Left Slot: Back Arrow on full-screen work stages, or non-intrusive Glowing Hint Bulb on all 4 main tabs
                                     if (isFullScreenWork) {
                                         IconButton(
                                             onClick = { handleStepBack() },
@@ -1568,6 +1578,14 @@ class MainActivity : ComponentActivity() {
                                                 contentDescription = "Back"
                                             )
                                         }
+                                    } else {
+                                        GlowingHintBulbButton(
+                                            darkTheme = appSettings.darkTheme,
+                                            onClick = { showContextualHints = true },
+                                            modifier = Modifier
+                                                .align(Alignment.CenterStart)
+                                                .padding(start = 4.dp)
+                                        )
                                     }
 
                                     // Center Title or Responsive Brand Logo (all 4 main tabs show SrinivasAnimatedBrandLogo)
@@ -1586,7 +1604,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
 
-                                    // Right Actions (Expiry Bin on Library + Theme Toggle)
+                                    // Right Actions (Expiry Bin on Library + Glowing Hint Bulb in editors + Theme Toggle)
                                     Row(
                                         modifier = Modifier.align(Alignment.CenterEnd),
                                         verticalAlignment = Alignment.CenterVertically
@@ -1596,6 +1614,11 @@ class MainActivity : ComponentActivity() {
                                                 trashedCount = trashedLibraryDocs.size,
                                                 hasExpiringToday = hasBinExpiringToday,
                                                 onClick = { showExpiryBinSheet = true }
+                                            )
+                                        } else if (isFullScreenWork) {
+                                            GlowingHintBulbButton(
+                                                darkTheme = appSettings.darkTheme,
+                                                onClick = { showContextualHints = true }
                                             )
                                         }
                                         IconButton(onClick = {
@@ -3166,6 +3189,9 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onRestoreBackupZip = {
                                     restoreBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+                                },
+                                onOpenQuickStartGuide = {
+                                    showQuickStartGuide = true
                                 }
                             )
                             }
@@ -3634,6 +3660,39 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                             }
+                        }
+                    )
+                }
+
+                // Context-aware Glowing Bulb Hint Sheet (tailored tips for the current screen)
+                if (showContextualHints) {
+                    val activeHintContext = when {
+                        activeTab == AppTab.LIBRARY -> HintContext.LIBRARY
+                        activeTab == AppTab.DRIVE -> HintContext.CLOUD
+                        activeTab == AppTab.SETTINGS -> HintContext.SETTINGS
+                        scannerStage == ScannerStage.CROP -> HintContext.CROP
+                        scannerStage == ScannerStage.ENHANCE -> HintContext.FILTER_STUDIO
+                        scannerStage == ScannerStage.EXPORT_HUB -> HintContext.EXPORT_HUB
+                        else -> HintContext.SCANNER_HUB
+                    }
+                    ContextualHintSheet(
+                        context = activeHintContext,
+                        darkTheme = appSettings.darkTheme,
+                        onOpenFullGuide = {
+                            showContextualHints = false
+                            showQuickStartGuide = true
+                        },
+                        onDismiss = { showContextualHints = false }
+                    )
+                }
+
+                // 5-Step Quick Start Guide (auto-shown once on fresh install, replayable anytime)
+                if (showQuickStartGuide) {
+                    QuickStartGuideDialog(
+                        darkTheme = appSettings.darkTheme,
+                        onFinish = {
+                            AppPreferences.setQuickStartGuideSeen(this@MainActivity, true)
+                            showQuickStartGuide = false
                         }
                     )
                 }
