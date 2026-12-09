@@ -1007,15 +1007,22 @@ object PdfUtils {
         }
     }
 
-    // Real-Size ISO/IEC 7810 ID-1 Print Sheet (Aadhaar / PAN / Driving Licence):
-    // Renders Front & Back at exact physical 85.6 x 54.0 mm proportions on a crisp 250-DPI A4 sheet
-    // (210 x 297 mm -> 2067 x 2923 px) with dashed scissor cut-guides & corner crop marks for 100% scale printing!
-    fun mergeIdCardBitmaps(front: Bitmap, back: Bitmap): Bitmap {
+    // Flexible ISO ID Card Sheet Composer (Aadhaar / PAN / Driving Licence):
+    // Supports BOTH Side-by-Side (1×2, exact equal height composition!) AND Top-and-Bottom (2×1),
+    // with manual card size scaling (65%..135%) and optional scissor cut-guides & crop ticks!
+    fun mergeIdCardBitmaps(
+        front: Bitmap,
+        back: Bitmap,
+        sideBySide: Boolean = true,
+        scalePercent: Int = 100,
+        showCutGuides: Boolean = true
+    ): Bitmap {
         val pageW = 2067 // 210 mm @ 250 DPI
         val pageH = 2923 // 297 mm @ 250 DPI
-        val cardW = (85.60f / 210.0f) * pageW // 842.5 px = exact 85.6 mm
-        val cardH = (53.98f / 297.0f) * pageH // 531.2 px = exact 54.0 mm
-        val cornerR = (3.18f / 210.0f) * pageW // standard ID-1 corner radius
+        val scale = (scalePercent.coerceIn(65, 135)) / 100f
+        val stdCardW = (85.60f / 210.0f) * pageW // 842.5 px = exact 85.6 mm
+        val stdCardH = (53.98f / 297.0f) * pageH // 531.2 px = exact 54.0 mm
+        val cornerR = (3.18f / 210.0f) * pageW * scale.coerceIn(0.8f, 1.15f)
 
         val out = Bitmap.createBitmap(pageW, pageH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
@@ -1034,13 +1041,13 @@ object PdfUtils {
         }
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#64748B")
-            textSize = 26f
+            textSize = 25f
             textAlign = Paint.Align.CENTER
-            letterSpacing = 0.08f
+            letterSpacing = 0.06f
         }
         val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#94A3B8")
-            textSize = 24f
+            textSize = 23f
             textAlign = Paint.Align.CENTER
         }
         val imgPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
@@ -1051,61 +1058,98 @@ object PdfUtils {
             return Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true) to true
         }
 
-        fun drawRealSizeCard(rawBmp: Bitmap, centerY: Float, caption: String) {
-            val (bmp, shouldRecycle) = normalizeLandscape(rawBmp)
-            try {
-                val left = (pageW - cardW) * 0.5f
-                val top = centerY - cardH * 0.5f
-                val cardRect = RectF(left, top, left + cardW, top + cardH)
+        val (bmp1, rec1) = normalizeLandscape(front)
+        val (bmp2, rec2) = normalizeLandscape(back)
 
-                // Draw card cleanly clipped to ISO ID-1 rounded corners, preserving full readability
-                val clipPath = android.graphics.Path().apply {
-                    addRoundRect(cardRect, cornerR, cornerR, android.graphics.Path.Direction.CW)
-                }
-                canvas.save()
-                canvas.clipPath(clipPath)
-                canvas.drawBitmap(bmp, null, cardRect, imgPaint)
-                canvas.restore()
+        fun drawCardInRect(bmp: Bitmap, cardRect: RectF, caption: String) {
+            val clipPath = android.graphics.Path().apply {
+                addRoundRect(cardRect, cornerR, cornerR, android.graphics.Path.Direction.CW)
+            }
+            canvas.save()
+            canvas.clipPath(clipPath)
+            canvas.drawBitmap(bmp, null, cardRect, imgPaint)
+            canvas.restore()
 
-                // Subtle dashed scissor cut guide right along card outline
+            if (showCutGuides) {
                 canvas.drawRoundRect(cardRect, cornerR, cornerR, cutGuidePaint)
-
-                // Crisp L-shaped print-shop corner crop ticks (outside the cut line)
-                val gap = 14f
-                val tick = 28f
+                val gap = 12f
+                val tick = 24f
                 val l = cardRect.left
                 val t = cardRect.top
                 val r = cardRect.right
                 val b = cardRect.bottom
-                // Top-left
                 canvas.drawLine(l - gap - tick, t, l - gap, t, cropMarkPaint)
                 canvas.drawLine(l, t - gap - tick, l, t - gap, cropMarkPaint)
-                // Top-right
                 canvas.drawLine(r + gap, t, r + gap + tick, t, cropMarkPaint)
                 canvas.drawLine(r, t - gap - tick, r, t - gap, cropMarkPaint)
-                // Bottom-left
                 canvas.drawLine(l - gap - tick, b, l - gap, b, cropMarkPaint)
                 canvas.drawLine(l, b + gap, l, b + gap + tick, cropMarkPaint)
-                // Bottom-right
                 canvas.drawLine(r + gap, b, r + gap + tick, b, cropMarkPaint)
                 canvas.drawLine(r, b + gap, r, b + gap + tick, cropMarkPaint)
-
-                canvas.drawText(caption, pageW * 0.5f, t - 36f, labelPaint)
-            } finally {
-                if (shouldRecycle) bmp.recycle()
+                canvas.drawText(caption, cardRect.centerX(), t - 32f, labelPaint)
             }
         }
 
-        // Spacious centered layout: Front in upper third, Back below with generous cutting room
-        drawRealSizeCard(front, pageH * 0.30f, "FRONT  ·  85.6 × 54 mm")
-        drawRealSizeCard(back, pageH * 0.58f, "BACK  ·  85.6 × 54 mm")
+        try {
+            // Preserve each card's clean landscape proportion while locking BOTH cards to the EXACT SAME HEIGHT!
+            val ar1 = (bmp1.width.toFloat() / max(1, bmp1.height)).coerceIn(1.20f, 1.92f)
+            val ar2 = (bmp2.width.toFloat() / max(1, bmp2.height)).coerceIn(1.20f, 1.92f)
 
-        canvas.drawText(
-            "ISO ID-1 Actual Size (85.6 × 54 mm)  ·  Print on A4 at 100% Scale",
-            pageW * 0.5f,
-            pageH - 72f,
-            footerPaint
-        )
+            if (sideBySide) {
+                val gapX = pageW * 0.042f
+                val maxAvailW = pageW * 0.90f
+                val maxAvailH = pageH * 0.42f
+                var targetH = (stdCardH * scale).coerceAtMost(maxAvailH)
+                var w1 = targetH * ar1
+                var w2 = targetH * ar2
+                val totalW = w1 + gapX + w2
+                if (totalW > maxAvailW) {
+                    val shrink = maxAvailW / totalW
+                    targetH *= shrink
+                    w1 *= shrink
+                    w2 *= shrink
+                }
+                val startX = (pageW - (w1 + gapX + w2)) * 0.5f
+                val topY = pageH * 0.24f - targetH * 0.5f
+                val rect1 = RectF(startX, topY, startX + w1, topY + targetH)
+                val rect2 = RectF(startX + w1 + gapX, topY, startX + w1 + gapX + w2, topY + targetH)
+                drawCardInRect(bmp1, rect1, "CARD 1 · FRONT")
+                drawCardInRect(bmp2, rect2, "CARD 2 · BACK")
+            } else {
+                val gapY = pageH * 0.065f
+                val maxAvailW = pageW * 0.84f
+                val maxAvailH = (pageH * 0.72f - gapY) * 0.5f
+                var targetH = (stdCardH * scale).coerceAtMost(maxAvailH)
+                var w1 = targetH * ar1
+                var w2 = targetH * ar2
+                val maxW = max(w1, w2)
+                if (maxW > maxAvailW) {
+                    val shrink = maxAvailW / maxW
+                    targetH *= shrink
+                    w1 *= shrink
+                    w2 *= shrink
+                }
+                val top1 = pageH * 0.16f
+                val top2 = top1 + targetH + gapY
+                val rect1 = RectF((pageW - w1) * 0.5f, top1, (pageW + w1) * 0.5f, top1 + targetH)
+                val rect2 = RectF((pageW - w2) * 0.5f, top2, (pageW + w2) * 0.5f, top2 + targetH)
+                drawCardInRect(bmp1, rect1, "FRONT")
+                drawCardInRect(bmp2, rect2, "BACK")
+            }
+
+            if (showCutGuides) {
+                val layoutTag = if (sideBySide) "Side-by-Side (Equal Height)" else "Top & Bottom"
+                canvas.drawText(
+                    "ID Print Sheet · $layoutTag · Scale $scalePercent% · A4 100%",
+                    pageW * 0.5f,
+                    pageH - 72f,
+                    footerPaint
+                )
+            }
+        } finally {
+            if (rec1) bmp1.recycle()
+            if (rec2) bmp2.recycle()
+        }
         return out
     }
 

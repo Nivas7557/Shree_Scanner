@@ -43,6 +43,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
@@ -85,6 +86,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -111,6 +113,7 @@ import com.lumenscan.app.model.PageSizeOption
 import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.model.ScanPage
 import com.lumenscan.app.model.TargetPdfSize
+import com.lumenscan.app.ui.theme.GlossyStagePill
 import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
@@ -174,7 +177,8 @@ fun DocumentExportHubScreen(
     onSaveViaSystemPicker: (ExportOptions) -> Unit,
     onUploadDirectDrive: (ExportOptions) -> Unit,
     onUploadDirectMega: (ExportOptions) -> Unit = {},
-    onPrintPdf: (ExportOptions) -> Unit
+    onPrintPdf: (ExportOptions) -> Unit,
+    onDoneToHome: () -> Unit = {}
 ) {
     // Unified export state (50..100% slider, preset or custom KB target, watermark, searchable OCR PDF)
     var qualitySlider by remember(defaultQuality) {
@@ -410,12 +414,16 @@ fun DocumentExportHubScreen(
                 )
             }
 
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
             LazyVerticalGrid(
                 state = gridState,
                 columns = GridCells.Fixed(2),
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                    .fillMaxSize()
                     .pointerInput(Unit) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = { downPos ->
@@ -472,7 +480,7 @@ fun DocumentExportHubScreen(
                             }
                         )
                     },
-                contentPadding = PaddingValues(vertical = 4.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 54.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -630,6 +638,64 @@ fun DocumentExportHubScreen(
                         }
                     }
                 }
+            }
+
+            // Floating Fully-Transparent Glossy "Export Document" Title Pill + Glossy "✓ Done" Button
+            // Sitting right above the Save JPG / Save PDF / Share / Drive / Size dock!
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
+            ) {
+                GlossyStagePill(
+                    title = "Export Document",
+                    darkTheme = darkTheme,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+
+                val doneRim = Brush.linearGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.72f),
+                        LumenEmerald.copy(alpha = 0.88f),
+                        LumenEmerald.copy(alpha = 0.35f)
+                    )
+                )
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    LumenEmerald.copy(alpha = if (darkTheme) 0.24f else 0.18f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                        .border(1.15.dp, doneRim, RoundedCornerShape(50))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onDoneToHome()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = "Done",
+                        tint = if (darkTheme) LumenEmerald else Color(0xFF047857),
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Done",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = if (darkTheme) Color.White else Color(0xFF047857),
+                        maxLines = 1
+                    )
+                }
+            }
             }
 
             // Live inline export status strip when Save PDF / Save JPG / Pack ZIP is running

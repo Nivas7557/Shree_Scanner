@@ -121,6 +121,7 @@ import com.lumenscan.app.ui.components.BackupBuilderDialog
 import com.lumenscan.app.ui.components.BackupReadyDestinationDialog
 import com.lumenscan.app.ui.components.ReadyBackupFile
 import com.lumenscan.app.ui.components.CameraCaptureScreen
+import com.lumenscan.app.ui.components.ContextualHintSheet
 import com.lumenscan.app.ui.components.CropMeshCanvas
 import com.lumenscan.app.ui.components.DidYouKnowBreezeToast
 import com.lumenscan.app.ui.components.DocumentExportHubScreen
@@ -132,6 +133,7 @@ import com.lumenscan.app.ui.components.FolderImportHubDialog
 import com.lumenscan.app.ui.components.GlowingExpiryBinAction
 import com.lumenscan.app.ui.components.GlowingHintBulbButton
 import com.lumenscan.app.ui.components.HintContext
+import com.lumenscan.app.ui.components.IdCardMergeDialog
 import com.lumenscan.app.ui.components.ImportEntryDialog
 import com.lumenscan.app.ui.components.LibraryScreen
 import com.lumenscan.app.ui.components.LocalAnimatedVisibilityScope
@@ -380,6 +382,8 @@ class MainActivity : ComponentActivity() {
             var showQuickStartGuide by remember {
                 mutableStateOf(!AppPreferences.hasSeenQuickStartGuide(this@MainActivity))
             }
+            var showContextualHintsSheet by remember { mutableStateOf(false) }
+            var pendingIdMergePages by remember { mutableStateOf<Pair<ScanPage, ScanPage>?>(null) }
             var activeDidYouKnowHint by remember { mutableStateOf<ActiveDidYouKnowHint?>(null) }
             val sessionAutoHintedTabs = remember { mutableSetOf<HintContext>() }
             var dailyHintResetNonce by remember { mutableIntStateOf(0) }
@@ -423,10 +427,10 @@ class MainActivity : ComponentActivity() {
                 onDispose { appLifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
-            // Auto-fade each "Did you know?" breeze toast cleanly after 5 seconds
+            // Auto-fade each interactive Pro Tip cleanly after 7.5 seconds (matching its countdown bar)
             LaunchedEffect(activeDidYouKnowHint?.id) {
                 val currentId = activeDidYouKnowHint?.id ?: return@LaunchedEffect
-                delay(5000L)
+                delay(7500L)
                 if (activeDidYouKnowHint?.id == currentId) {
                     activeDidYouKnowHint = null
                 }
@@ -962,38 +966,15 @@ class MainActivity : ComponentActivity() {
                 }
 
                 if (mergeIdCards && rendered.size == 2) {
-                    val b1 = withContext(Dispatchers.IO) {
-                        ScanStorage.decodeSampledBitmap(rendered[0].processedPath, activeMaxDim)
-                    }
-                    val b2 = withContext(Dispatchers.IO) {
-                        ScanStorage.decodeSampledBitmap(rendered[1].processedPath, activeMaxDim)
-                    }
-                    if (b1 != null && b2 != null) {
-                        val sheet = withContext(Dispatchers.Default) {
-                            PdfUtils.mergeIdCardBitmaps(b1, b2)
-                        }
-                        b1.recycle()
-                        b2.recycle()
-                        val mergedPath = withContext(Dispatchers.IO) {
-                            ScanStorage.saveBitmapFile(this@MainActivity, "id_merged", sheet, 96)
-                        }
-                        sheet.recycle()
-                        val mergedPage = ScanPage(
-                            sourcePath = mergedPath,
-                            processedPath = mergedPath,
-                            mesh = EdgeMesh.fullFrame(),
-                            filter = FilterMode.ORIGINAL,
-                            sharpness = 0f,
-                            flatbedDewarp = false
-                        )
-                        idCardPendingMerge = false
-                        editState.commitTransformation("Merge ID Card", listOf(mergedPage), 0)
-                        scannerStage = ScannerStage.ENHANCE
-                        showToast("Merged ID Card Front & Back onto one sheet")
-                        return
-                    }
-                    b1?.recycle()
-                    b2?.recycle()
+                    idCardPendingMerge = false
+                    editState.commitTransformation(
+                        actionLabel = "Prepare ID Cards",
+                        nextPages = rendered,
+                        nextActiveIndex = 0
+                    )
+                    scannerStage = ScannerStage.ENHANCE
+                    pendingIdMergePages = rendered[0] to rendered[1]
+                    return
                 }
 
                 idCardPendingMerge = false
@@ -1892,75 +1873,20 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
 
-                                    // Center Title or Responsive Brand Logo (all 4 main tabs show SrinivasAnimatedBrandLogo)
+                                    // Center Brand Logo — ALWAYS stays centered across all tabs & work screens!
                                     Box(modifier = Modifier.align(Alignment.Center)) {
-                                        when {
-                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.CROP ->
-                                                Text("Adjust Crop", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
-                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.ENHANCE ->
-                                                Text("Filter Studio", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
-                                            activeTab == AppTab.SCANNER && scannerStage == ScannerStage.EXPORT_HUB ->
-                                                Text("Export Document", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
-                                            else -> SrinivasAnimatedBrandLogo(
-                                                darkTheme = appSettings.darkTheme,
-                                                logoHeight = dynamicLogoHeight
-                                            )
-                                        }
+                                        SrinivasAnimatedBrandLogo(
+                                            darkTheme = appSettings.darkTheme,
+                                            logoHeight = dynamicLogoHeight
+                                        )
                                     }
 
-                                    // Right Actions (Expiry Bin on Library + Export Done Pill + Glowing Hint Bulb + Theme Toggle)
+                                    // Right Actions (Expiry Bin on Library + Glowing Hint Bulb on work stages + Theme Toggle)
                                     Row(
                                         modifier = Modifier.align(Alignment.CenterEnd),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        if (activeTab == AppTab.SCANNER && scannerStage == ScannerStage.EXPORT_HUB) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .padding(end = 4.dp)
-                                                    .clip(RoundedCornerShape(50))
-                                                    .background(LumenEmerald.copy(alpha = 0.22f))
-                                                    .clickable {
-                                                        if (pages.isNotEmpty()) {
-                                                            val existing = libraryDocs.firstOrNull { it.id == activeDocId }
-                                                            val saved = SavedDocument(
-                                                                id = activeDocId,
-                                                                title = documentTitle.trim().ifEmpty { "Scanned Document" },
-                                                                pages = pages,
-                                                                folder = documentFolder,
-                                                                isImportant = documentImportant,
-                                                                expiresAt = documentExpiresAt,
-                                                                driveFileId = existing?.driveFileId,
-                                                                ocrSearchText = existing?.ocrSearchText.orEmpty()
-                                                            )
-                                                            libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
-                                                        }
-                                                        ScanStorage.saveDraft(this@MainActivity, null)
-                                                        editState.resetSession(emptyList())
-                                                        cornerAdjustedPageIds = emptySet()
-                                                        idCardPendingMerge = false
-                                                        openedFromLibrary = false
-                                                        scannerStage = ScannerStage.HUB
-                                                        lastWorkStage = ScannerStage.HUB
-                                                        activeTab = AppTab.LIBRARY
-                                                        showToast("Saved & returned to Home", durationMs = 2400L)
-                                                    }
-                                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Check,
-                                                    contentDescription = "Done",
-                                                    tint = LumenEmerald,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                                Text(
-                                                    text = "Done",
-                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                                    color = LumenEmerald
-                                                )
-                                            }
-                                        } else if (activeTab == AppTab.LIBRARY) {
+                                        if (activeTab == AppTab.LIBRARY) {
                                             GlowingExpiryBinAction(
                                                 trashedCount = trashedLibraryDocs.size,
                                                 hasExpiringToday = hasBinExpiringToday,
@@ -2613,44 +2539,7 @@ class MainActivity : ComponentActivity() {
                                         onMergeIdCards = {
                                             val curPages = editState.pages
                                             if (curPages.size == 2) {
-                                                scope.launch {
-                                                    processing = true
-                                                    try {
-                                                        val mergedPage = withContext(Dispatchers.Default) {
-                                                            val b1 = BitmapFactory.decodeFile(curPages[0].processedPath)
-                                                                ?: return@withContext null
-                                                            val b2 = BitmapFactory.decodeFile(curPages[1].processedPath)
-                                                            if (b2 == null) {
-                                                                b1.recycle()
-                                                                return@withContext null
-                                                            }
-                                                            val merged = PdfUtils.mergeIdCardBitmaps(b1, b2)
-                                                            b1.recycle()
-                                                            b2.recycle()
-                                                            val srcPath = ScanStorage.saveBitmapFile(this@MainActivity, "src", merged, 95)
-                                                            val outPath = ScanStorage.saveBitmapFile(this@MainActivity, "out", merged, 95)
-                                                            merged.recycle()
-                                                            ScanPage(
-                                                                sourcePath = srcPath,
-                                                                processedPath = outPath,
-                                                                mesh = EdgeMesh.fullFrame(),
-                                                                filter = FilterMode.ORIGINAL,
-                                                                sharpness = 0f,
-                                                                flatbedDewarp = false
-                                                            )
-                                                        }
-                                                        if (mergedPage != null) {
-                                                            editState.commitTransformation(
-                                                                actionLabel = "Merge ID Cards",
-                                                                nextPages = listOf(mergedPage),
-                                                                nextActiveIndex = 0
-                                                            )
-                                                            showToast("Merged Front & Back ID onto 1 sheet")
-                                                        }
-                                                    } finally {
-                                                        processing = false
-                                                    }
-                                                }
+                                                pendingIdMergePages = curPages[0] to curPages[1]
                                             }
                                         },
                                         onSplitCurrentPage = {
@@ -3238,6 +3127,31 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                     PdfUtils.printPdfFile(this@MainActivity, pdfFile, documentTitle)
                                                 }
+                                            },
+                                            onDoneToHome = {
+                                                if (pages.isNotEmpty()) {
+                                                    val existing = libraryDocs.firstOrNull { it.id == activeDocId }
+                                                    val saved = SavedDocument(
+                                                        id = activeDocId,
+                                                        title = documentTitle.trim().ifEmpty { "Scanned Document" },
+                                                        pages = pages,
+                                                        folder = documentFolder,
+                                                        isImportant = documentImportant,
+                                                        expiresAt = documentExpiresAt,
+                                                        driveFileId = existing?.driveFileId,
+                                                        ocrSearchText = existing?.ocrSearchText.orEmpty()
+                                                    )
+                                                    libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
+                                                }
+                                                ScanStorage.saveDraft(this@MainActivity, null)
+                                                editState.resetSession(emptyList())
+                                                cornerAdjustedPageIds = emptySet()
+                                                idCardPendingMerge = false
+                                                openedFromLibrary = false
+                                                scannerStage = ScannerStage.HUB
+                                                lastWorkStage = ScannerStage.HUB
+                                                activeTab = AppTab.LIBRARY
+                                                showToast("Saved & returned to Home", durationMs = 2600L)
                                             }
                                         )
                                     }
@@ -3710,11 +3624,17 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        // Full-transparent glossy, 100% touch-through "Did you know?" breeze toast at workspace top
+                        // Interactive liquid-glass Pro Tip card at workspace top
                         DidYouKnowBreezeToast(
                             activeHint = activeDidYouKnowHint,
                             darkTheme = appSettings.darkTheme,
-                            modifier = Modifier.align(Alignment.TopCenter)
+                            modifier = Modifier.align(Alignment.TopCenter),
+                            onNextTip = { showNextDidYouKnowTip(resolveCurrentHintContext()) },
+                            onOpenAllTips = {
+                                activeDidYouKnowHint = null
+                                showContextualHintsSheet = true
+                            },
+                            onDismiss = { activeDidYouKnowHint = null }
                         )
                     }
                     }
@@ -4330,6 +4250,80 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
+                    )
+                }
+
+                // Interactive ID Card Composer (Side-by-Side Equal Height vs Top & Bottom + Manual Size)
+                val idPair = pendingIdMergePages
+                if (idPair != null) {
+                    IdCardMergeDialog(
+                        card1Path = idPair.first.processedPath,
+                        card2Path = idPair.second.processedPath,
+                        darkTheme = appSettings.darkTheme,
+                        onDismiss = { pendingIdMergePages = null },
+                        onConfirmMerge = { cfg ->
+                            pendingIdMergePages = null
+                            scope.launch {
+                                processing = true
+                                try {
+                                    val firstPage = if (cfg.swapOrder) idPair.second else idPair.first
+                                    val secondPage = if (cfg.swapOrder) idPair.first else idPair.second
+                                    val mergedPage = withContext(Dispatchers.Default) {
+                                        val b1 = ScanStorage.decodeSampledBitmap(firstPage.processedPath, activeMaxDim)
+                                            ?: return@withContext null
+                                        val b2 = ScanStorage.decodeSampledBitmap(secondPage.processedPath, activeMaxDim)
+                                        if (b2 == null) {
+                                            b1.recycle()
+                                            return@withContext null
+                                        }
+                                        val merged = PdfUtils.mergeIdCardBitmaps(
+                                            front = b1,
+                                            back = b2,
+                                            sideBySide = cfg.sideBySide,
+                                            scalePercent = cfg.scalePercent,
+                                            showCutGuides = cfg.showCutGuides
+                                        )
+                                        b1.recycle()
+                                        b2.recycle()
+                                        val srcPath = ScanStorage.saveBitmapFile(this@MainActivity, "src", merged, 95)
+                                        val outPath = ScanStorage.saveBitmapFile(this@MainActivity, "out", merged, 95)
+                                        merged.recycle()
+                                        ScanPage(
+                                            sourcePath = srcPath,
+                                            processedPath = outPath,
+                                            mesh = EdgeMesh.fullFrame(),
+                                            filter = FilterMode.ORIGINAL,
+                                            sharpness = 0f,
+                                            flatbedDewarp = false
+                                        )
+                                    }
+                                    if (mergedPage != null) {
+                                        editState.commitTransformation(
+                                            actionLabel = if (cfg.sideBySide) "Merge ID Side-by-Side" else "Merge ID Stacked",
+                                            nextPages = listOf(mergedPage),
+                                            nextActiveIndex = 0
+                                        )
+                                        val modeName = if (cfg.sideBySide) "Side-by-Side" else "Top & Bottom"
+                                        showToast("Merged ID Sheet · $modeName (${cfg.scalePercent}%)", durationMs = 3000L)
+                                    }
+                                } finally {
+                                    processing = false
+                                }
+                            }
+                        }
+                    )
+                }
+
+                // Contextual All-Tips Sheet for the active screen
+                if (showContextualHintsSheet) {
+                    ContextualHintSheet(
+                        context = resolveCurrentHintContext(),
+                        darkTheme = appSettings.darkTheme,
+                        onOpenFullGuide = {
+                            showContextualHintsSheet = false
+                            showQuickStartGuide = true
+                        },
+                        onDismiss = { showContextualHintsSheet = false }
                     )
                 }
 

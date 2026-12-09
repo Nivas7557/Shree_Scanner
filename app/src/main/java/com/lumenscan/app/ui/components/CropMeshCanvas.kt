@@ -116,6 +116,7 @@ import com.lumenscan.app.model.NormPoint
 import com.lumenscan.app.model.SegmentCurveMode
 import com.lumenscan.app.nativebridge.NativeScannerEngine
 import com.lumenscan.app.ui.theme.GlossPanel
+import com.lumenscan.app.ui.theme.GlossyStagePill
 import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenCyan
 import com.lumenscan.app.ui.theme.LumenEmerald
@@ -927,10 +928,17 @@ fun CropMeshCanvas(
                 }
             }
 
-            // Multi-Page Batch Crop Strip: < Page 1 / N > + Delete Blurry Shot + Skip All (swipeable!)
+            // Multi-Page Batch Crop Strip: Center-aligned < Page 1 / N > pill (swipeable!)
             if (totalPages > 1) {
                 var barDragX = 0f
-                Row(
+                val pagePillRim = Brush.linearGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.58f),
+                        glossPalette.accent.copy(alpha = 0.62f),
+                        Color.White.copy(alpha = 0.22f)
+                    )
+                )
+                Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
@@ -953,15 +961,13 @@ fun CropMeshCanvas(
                                 onHorizontalDrag = { _, dragAmount -> barDragX += dragAmount }
                             )
                         },
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    contentAlignment = Alignment.Center
                 ) {
-                    // Left/Center Page Switcher Pill (< Page 1 / N >)
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(Color(0xD80A111F))
-                            .border(1.dp, glossPalette.accent.copy(alpha = 0.55f), RoundedCornerShape(50))
+                            .background(Color(0x9908101C))
+                            .border(1.1.dp, pagePillRim, RoundedCornerShape(50))
                             .padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -989,7 +995,7 @@ fun CropMeshCanvas(
                             },
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                             color = Color.White,
-                            modifier = Modifier.padding(horizontal = 4.dp)
+                            modifier = Modifier.padding(horizontal = 6.dp)
                         )
                         IconButton(
                             enabled = pageIndex < totalPages - 1 && !isBusyScanning,
@@ -1004,55 +1010,6 @@ fun CropMeshCanvas(
                                 contentDescription = "Next page",
                                 tint = if (pageIndex < totalPages - 1) Color.White else Color.White.copy(alpha = 0.3f),
                                 modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-
-                    // Right Actions: Delete blurry shot + Skip All fast-track
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (!isIdCardPair) {
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xD80A111F))
-                                    .border(1.dp, LumenRose.copy(alpha = 0.6f), CircleShape)
-                                    .clickable(enabled = !isBusyScanning) {
-                                        confirmDeleteBatchPage = true
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Default.Delete,
-                                    contentDescription = "Delete page",
-                                    tint = LumenRose,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(Color(0xD80A111F))
-                                .border(1.dp, Color.White.copy(alpha = 0.32f), RoundedCornerShape(50))
-                                .clickable(enabled = !isBusyScanning) { onSkipAll() }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.SkipNext,
-                                contentDescription = "Skip All",
-                                tint = glossPalette.accent,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = "Skip All",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.White
                             )
                         }
                     }
@@ -1321,6 +1278,56 @@ fun CropMeshCanvas(
                             )
                         }
                     }
+                }
+            }
+
+            // Floating Fully-Transparent Glossy Stage Title Pill ("Adjust Crop") above bottom dock
+            androidx.compose.animation.AnimatedVisibility(
+                visible = activeSeg == null,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(120)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 10.dp)
+            ) {
+                GlossyStagePill(
+                    title = "Adjust Crop",
+                    darkTheme = true
+                )
+            }
+
+            // Floating Bottom-Right Glossy Red Delete Page Button (consistent with Filter Studio!)
+            if (totalPages > 1 && !isIdCardPair && activeSeg == null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 12.dp, bottom = 10.dp)
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(LumenRose.copy(alpha = 0.18f), Color.Transparent)
+                            )
+                        )
+                        .border(
+                            width = 1.15.dp,
+                            brush = Brush.linearGradient(
+                                listOf(Color.White.copy(alpha = 0.55f), LumenRose.copy(alpha = 0.82f))
+                            ),
+                            shape = CircleShape
+                        )
+                        .clickable(enabled = !isBusyScanning) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            confirmDeleteBatchPage = true
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = "Delete page",
+                        tint = LumenRose,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
         }
@@ -1821,20 +1828,64 @@ fun CropMeshCanvas(
                     }
 
                     val primaryLabel = when {
-                        applying -> " Processing…"
+                        applying -> " Wait…"
                         totalPages > 1 && pageIndex < totalPages - 1 -> " Next (${pageIndex + 1}/$totalPages)"
                         totalPages > 1 && isIdCardPair -> " Merge ID"
-                        totalPages > 1 -> " Done & Enhance"
+                        totalPages > 1 -> " Done"
                         else -> " Dewarp & Next"
                     }
-                    Button(
-                        onClick = onApply,
-                        enabled = !isBusyScanning && !steppingPoint,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Text(primaryLabel, color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        // Compact Glossy "Skip All" button nestled right next to Next in Row 2
+                        if (totalPages > 1 && pageIndex < totalPages - 1) {
+                            val skipRim = Brush.linearGradient(
+                                listOf(
+                                    Color.White.copy(alpha = if (darkTheme) 0.52f else 0.78f),
+                                    glossPalette.accent.copy(alpha = 0.55f)
+                                )
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(
+                                        if (darkTheme) Color.White.copy(alpha = 0.06f)
+                                        else Color.White.copy(alpha = 0.25f)
+                                    )
+                                    .border(1.dp, skipRim, RoundedCornerShape(50))
+                                    .clickable(enabled = !isBusyScanning && !steppingPoint) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSkipAll()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.SkipNext,
+                                    contentDescription = "Skip All",
+                                    tint = glossPalette.accent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Skip",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = onApply,
+                            enabled = !isBusyScanning && !steppingPoint,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep)
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Text(primaryLabel, color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        }
                     }
                 }
             }

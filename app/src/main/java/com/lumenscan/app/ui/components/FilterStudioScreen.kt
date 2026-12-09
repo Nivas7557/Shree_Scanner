@@ -126,6 +126,7 @@ import androidx.compose.ui.unit.sp
 import com.lumenscan.app.model.FilterMode
 import com.lumenscan.app.model.ScanPage
 import com.lumenscan.app.nativebridge.NativeScannerEngine
+import com.lumenscan.app.ui.theme.GlossyStagePill
 import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
@@ -185,10 +186,9 @@ fun FilterStudioScreen(
     val density = LocalDensity.current
     var activeOverlay by remember { mutableStateOf(StudioOverlayPanel.FILTERS) }
 
-    // Interactive preview zoom/pan + Before/After split-curtain compare + original peek + Delete confirmation state
+    // Interactive preview zoom/pan + Before/After split-curtain compare + Delete confirmation state
     var zoomScale by remember(activePage.id) { mutableFloatStateOf(1f) }
     var panOffset by remember(activePage.id) { mutableStateOf(Offset.Zero) }
-    var peekingOriginal by remember { mutableStateOf(false) }
     var splitCompareMode by remember(activePage.id) { mutableStateOf(false) }
     var splitRatio by remember(activePage.id) { mutableFloatStateOf(0.5f) }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
@@ -363,14 +363,6 @@ fun FilterStudioScreen(
                             } else {
                                 zoomScale = 2.2f
                             }
-                        },
-                        onPress = {
-                            // Press-and-hold peeks at original capture (Before/After comparison)
-                            tryAwaitRelease()
-                            peekingOriginal = false
-                        },
-                        onLongPress = {
-                            peekingOriginal = true
                         }
                     )
                 },
@@ -382,8 +374,8 @@ fun FilterStudioScreen(
                 animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f),
                 label = "studioProcessingScale"
             )
-            val displayedBmp = if (peekingOriginal && originalBitmap != null) originalBitmap else previewBitmap
-            val previewKey = "${activePage.id}_${activePage.processedPath}_$peekingOriginal"
+            val displayedBmp = previewBitmap
+            val previewKey = "${activePage.id}_${activePage.processedPath}"
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -613,7 +605,22 @@ fun FilterStudioScreen(
                 }
             }
 
-            // Floating Bottom-Right Delete Page Icon (sits right above Crop in thumb reach, asks confirmation)
+            // Floating Fully-Transparent Glossy Stage Title Pill ("Filter Studio") above bottom controls
+            androidx.compose.animation.AnimatedVisibility(
+                visible = activeOverlay == StudioOverlayPanel.NONE && !processingFilter && !splitCompareMode,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(120)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp)
+            ) {
+                GlossyStagePill(
+                    title = "Filter Studio",
+                    darkTheme = darkTheme
+                )
+            }
+
+            // Floating Bottom-Right Delete Page Icon (transparent glossy red rim matching Adjust Crop)
             androidx.compose.animation.AnimatedVisibility(
                 visible = activeOverlay == StudioOverlayPanel.NONE && !processingFilter,
                 enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.85f),
@@ -624,10 +631,20 @@ fun FilterStudioScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
-                        .background(overlayBg)
-                        .border(1.dp, LumenRose.copy(alpha = 0.65f), CircleShape)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(LumenRose.copy(alpha = 0.18f), Color.Transparent)
+                            )
+                        )
+                        .border(
+                            width = 1.15.dp,
+                            brush = Brush.linearGradient(
+                                listOf(Color.White.copy(alpha = 0.55f), LumenRose.copy(alpha = 0.82f))
+                            ),
+                            shape = CircleShape
+                        )
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             confirmDeletePageIndex = activeIndex
@@ -638,7 +655,7 @@ fun FilterStudioScreen(
                         imageVector = Icons.Default.Delete,
                         contentDescription = "Delete page",
                         tint = LumenRose,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -678,7 +695,7 @@ fun FilterStudioScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "Clarity Filter · Long-press page for Original",
+                                        text = "Clarity Filter · Tap Compare for Before / After",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1011,7 +1028,7 @@ fun FilterStudioScreen(
                         .padding(horizontal = 7.dp, vertical = 3.dp)
                 ) {
                     Text(
-                        text = if (peekingOriginal) "Original" else "P${activeIndex + 1}/${pages.size}",
+                        text = "P${activeIndex + 1}/${pages.size}",
                         style = MaterialTheme.typography.labelSmall,
                         color = LumenSky
                     )

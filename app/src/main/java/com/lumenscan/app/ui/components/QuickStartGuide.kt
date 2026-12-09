@@ -2,7 +2,9 @@ package com.lumenscan.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
@@ -55,7 +57,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -449,89 +453,210 @@ fun GlowingHintBulbButton(
 }
 
 /**
- * Full-transparent glossy, 100% touch-through "Did you know?" breeze toast.
- * Floats gently at the top of the workspace for ~5 seconds with zero buttons and zero touch interception,
- * so every element underneath remains completely active and tappable while the tip glides by.
+ * Interactive liquid-glass "Pro Tip" card floating cleanly at the top of the workspace.
+ * High-contrast frosted glass + luminous glossy rim + live countdown bar + instant Next / All Tips / Close actions.
  */
 @Composable
 fun DidYouKnowBreezeToast(
     activeHint: ActiveDidYouKnowHint?,
     darkTheme: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onNextTip: () -> Unit = {},
+    onOpenAllTips: () -> Unit = {},
+    onDismiss: () -> Unit = {}
 ) {
     val gloss = LocalGlossPalette.current
-    val amber = if (darkTheme) Color(0xFFFBBF24) else Color(0xFFD97706)
-    val shape = RoundedCornerShape(16.dp)
+    val amber = Color(0xFFFBBF24)
+    val shape = RoundedCornerShape(18.dp)
 
     AnimatedVisibility(
         visible = activeHint != null,
-        enter = fadeIn(tween(durationMillis = 360, easing = FastOutSlowInEasing)) +
-            slideInVertically(tween(durationMillis = 380, easing = FastOutSlowInEasing)) { -it / 2 },
-        exit = fadeOut(tween(durationMillis = 480, easing = FastOutSlowInEasing)) +
-            slideOutVertically(tween(durationMillis = 420, easing = FastOutSlowInEasing)) { -it / 3 },
+        enter = fadeIn(tween(durationMillis = 260, easing = FastOutSlowInEasing)) +
+            slideInVertically(tween(durationMillis = 280, easing = FastOutSlowInEasing)) { -it / 2 },
+        exit = fadeOut(tween(durationMillis = 260, easing = FastOutSlowInEasing)) +
+            slideOutVertically(tween(durationMillis = 240, easing = FastOutSlowInEasing)) { -it / 3 },
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         val hint = activeHint ?: return@AnimatedVisibility
-        val topGlass = if (darkTheme) Color(0x9A0D192B) else Color(0xC2FFFFFF)
-        val bottomGlass = if (darkTheme) Color(0x780A1424) else Color(0x9CF0F6FC)
-        val borderBrush = Brush.verticalGradient(
+        val cardBg = Brush.verticalGradient(
+            if (darkTheme) {
+                listOf(Color(0xEA0E192B), Color(0xF208101E))
+            } else {
+                listOf(Color(0xEE111E33), Color(0xF50A1322))
+            }
+        )
+        val borderBrush = Brush.linearGradient(
             listOf(
-                amber.copy(alpha = if (darkTheme) 0.52f else 0.45f),
-                gloss.rimBottom.copy(alpha = if (darkTheme) 0.28f else 0.35f)
+                Color.White.copy(alpha = 0.56f),
+                amber.copy(alpha = 0.78f),
+                gloss.accent.copy(alpha = 0.42f)
             )
         )
 
-        // Intentionally ZERO clickable/pointerInput modifiers so all touches pass straight through!
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(Brush.verticalGradient(listOf(topGlass, bottomGlass)))
-                .border(width = 0.9.dp, brush = borderBrush, shape = shape)
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        Surface(
+            shape = shape,
+            color = Color.Transparent,
+            border = BorderStroke(1.1.dp, borderBrush),
+            shadowElevation = 12.dp,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(amber.copy(alpha = if (darkTheme) 0.18f else 0.14f))
-                    .border(0.8.dp, amber.copy(alpha = 0.55f), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Lightbulb,
-                    contentDescription = null,
-                    tint = amber,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = "Did you know?  •  ${hint.tip.title}",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.5.sp
-                    ),
-                    color = amber,
-                    maxLines = 1
-                )
-                Text(
-                    text = hint.tip.message,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontSize = 11.5.sp,
-                        lineHeight = 15.sp
-                    ),
-                    color = if (darkTheme) Color(0xFFEAF2FF).copy(alpha = 0.92f)
-                    else Color(0xFF1E293B).copy(alpha = 0.90f),
-                    maxLines = 2
-                )
+            Column(modifier = Modifier.background(cardBg)) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(amber.copy(alpha = 0.20f))
+                                .border(0.9.dp, amber.copy(alpha = 0.65f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lightbulb,
+                                contentDescription = null,
+                                tint = amber,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = hint.tip.title,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp
+                                    ),
+                                    color = amber,
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.White.copy(alpha = 0.12f))
+                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = "${hint.index + 1}/${hint.total}",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White.copy(alpha = 0.85f)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = hint.tip.message,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp
+                                ),
+                                color = Color(0xFFF1F5F9),
+                                maxLines = 3
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.10f))
+                                .clickable(onClick = onDismiss),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Dismiss tip",
+                                tint = Color.White.copy(alpha = 0.80f),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+
+                    // Compact interactive utility strip: Next Tip + All Screen Tips
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.White.copy(alpha = 0.08f))
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(50))
+                                    .clickable(onClick = onOpenAllTips)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "All Tips",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White.copy(alpha = 0.90f)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(amber.copy(alpha = 0.22f))
+                                    .border(0.8.dp, amber.copy(alpha = 0.58f), RoundedCornerShape(50))
+                                    .clickable(onClick = onNextTip)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = "Next Tip",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = amber
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = null,
+                                    tint = amber,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Slim animated countdown bar (7.5s)
+                val progress = remember(hint.id) { Animatable(1f) }
+                LaunchedEffect(hint.id) {
+                    progress.snapTo(1f)
+                    progress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = 7500, easing = LinearEasing)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.2.dp)
+                        .background(Color.White.copy(alpha = 0.08f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progress.value.coerceIn(0f, 1f))
+                            .height(2.2.dp)
+                            .background(amber.copy(alpha = 0.85f))
+                    )
+                }
             }
         }
     }

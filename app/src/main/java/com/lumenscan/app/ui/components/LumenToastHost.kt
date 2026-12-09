@@ -50,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenAmber
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
@@ -79,7 +81,7 @@ data class LumenToastMessage(
     val id: Long,
     val text: String,
     val tone: ToastTone = ToastTone.NEUTRAL,
-    val durationMs: Long = 2000L,
+    val durationMs: Long = 2400L,
     val actionLabel: String? = null,
     val onAction: (() -> Unit)? = null
 )
@@ -87,7 +89,7 @@ data class LumenToastMessage(
 /**
  * Non-queueing global floating snackbar controller:
  * - Replaces any active message immediately so rapid taps (e.g. Undo/Redo) never pile up.
- * - Defaults to a crisp 2-second duration (and auto-dismisses stale passive notices on navigation).
+ * - Defaults to a crisp 2.4-second duration (and auto-dismisses stale passive notices on navigation).
  */
 @Stable
 class LumenToastController(
@@ -101,7 +103,7 @@ class LumenToastController(
 
     fun show(
         text: String,
-        durationMs: Long = 2000L,
+        durationMs: Long = 2400L,
         tone: ToastTone = inferTone(text),
         actionLabel: String? = null,
         onAction: (() -> Unit)? = null
@@ -111,7 +113,7 @@ class LumenToastController(
             id = nextId++,
             text = text,
             tone = tone,
-            durationMs = durationMs.coerceAtLeast(600L),
+            durationMs = durationMs.coerceAtLeast(800L),
             actionLabel = actionLabel,
             onAction = onAction
         )
@@ -162,8 +164,9 @@ fun rememberLumenToastController(): LumenToastController {
 }
 
 /**
- * Compact, translucent, non-blocking floating Snackbar overlay anchored near the bottom
- * without occupying full screen width/height or intercepting touches outside the pill.
+ * Luminous liquid-glass floating toast anchored cleanly above the bottom dock.
+ * Features a glossy specular rim, up to 3 crisp readable lines (so full save paths never truncate),
+ * a smooth live countdown bar, and instant tap-to-dismiss.
  */
 @Composable
 fun LumenFloatingSnackbarOverlay(
@@ -172,6 +175,7 @@ fun LumenFloatingSnackbarOverlay(
     bottomPadding: Dp = 92.dp,
     modifier: Modifier = Modifier
 ) {
+    val glossPalette = LocalGlossPalette.current
     val active = controller.currentToast
     var lastRendered by remember { mutableStateOf<LumenToastMessage?>(null) }
     if (active != null) {
@@ -180,7 +184,7 @@ fun LumenFloatingSnackbarOverlay(
 
     Box(
         modifier = modifier
-            .padding(start = 20.dp, end = 20.dp, bottom = bottomPadding),
+            .padding(start = 16.dp, end = 16.dp, bottom = bottomPadding),
         contentAlignment = Alignment.BottomCenter
     ) {
         AnimatedVisibility(
@@ -192,17 +196,17 @@ fun LumenFloatingSnackbarOverlay(
                         stiffness = Spring.StiffnessMediumLow
                     )
                 ) { it / 2 } +
-                scaleIn(initialScale = 0.93f, animationSpec = tween(170)),
-            exit = fadeOut(tween(130)) +
+                scaleIn(initialScale = 0.94f, animationSpec = tween(170)),
+            exit = fadeOut(tween(140)) +
                 slideOutVertically(tween(140)) { it / 3 } +
-                scaleOut(targetScale = 0.94f, animationSpec = tween(130)),
+                scaleOut(targetScale = 0.95f, animationSpec = tween(130)),
             label = "lumenFloatingSnackbar"
         ) {
             val shown = active ?: lastRendered ?: return@AnimatedVisibility
             val accentColor = when (shown.tone) {
                 ToastTone.SUCCESS -> LumenEmerald
                 ToastTone.WARNING -> LumenRose
-                ToastTone.UNDO, ToastTone.REDO -> LumenSky
+                ToastTone.UNDO, ToastTone.REDO -> glossPalette.accent
                 ToastTone.NEUTRAL -> LumenAmber
             }
             val icon: ImageVector = when (shown.tone) {
@@ -213,24 +217,37 @@ fun LumenFloatingSnackbarOverlay(
                 ToastTone.NEUTRAL -> Icons.Default.Info
             }
 
-            val containerBg = if (darkTheme) {
-                Color(0xD90E1726)
-            } else {
-                Color(0xDB111C2D)
-            }
+            val glassBg = Brush.verticalGradient(
+                if (darkTheme) {
+                    listOf(Color(0xE8101C2F), Color(0xF0080F1D))
+                } else {
+                    listOf(Color(0xEA121F33), Color(0xF20A1322))
+                }
+            )
+            val rimBrush = Brush.linearGradient(
+                listOf(
+                    Color.White.copy(alpha = 0.50f),
+                    accentColor.copy(alpha = 0.78f),
+                    accentColor.copy(alpha = 0.28f)
+                )
+            )
+            val shape = RoundedCornerShape(18.dp)
 
             Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = containerBg,
-                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.34f)),
-                shadowElevation = 8.dp,
-                modifier = Modifier.widthIn(min = 120.dp, max = 340.dp)
+                shape = shape,
+                color = Color.Transparent,
+                border = BorderStroke(1.1.dp, rimBrush),
+                shadowElevation = 12.dp,
+                modifier = Modifier
+                    .widthIn(min = 160.dp, max = 360.dp)
+                    .clip(shape)
+                    .clickable { controller.dismiss() }
             ) {
-                Column {
+                Column(modifier = Modifier.background(glassBg)) {
                     AnimatedContent(
                         targetState = shown,
                         transitionSpec = {
-                            fadeIn(tween(120)) togetherWith fadeOut(tween(90))
+                            fadeIn(tween(130)) togetherWith fadeOut(tween(90))
                         },
                         contentKey = { it.id },
                         label = "lumenSnackbarTextSwap"
@@ -238,34 +255,35 @@ fun LumenFloatingSnackbarOverlay(
                         Row(
                             modifier = Modifier.padding(
                                 horizontal = 14.dp,
-                                vertical = if (msg.actionLabel != null) 10.dp else 9.dp
+                                vertical = 10.dp
                             ),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(9.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(22.dp)
+                                    .size(26.dp)
                                     .clip(CircleShape)
-                                    .background(accentColor.copy(alpha = 0.18f)),
+                                    .background(accentColor.copy(alpha = 0.22f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = icon,
                                     contentDescription = null,
                                     tint = accentColor,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
 
                             Text(
                                 text = msg.text,
-                                color = Color(0xFFF4F8FF),
+                                color = Color(0xFFF8FAFC),
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     fontWeight = FontWeight.Medium,
-                                    lineHeight = 16.sp
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp
                                 ),
-                                maxLines = 2,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
@@ -275,17 +293,17 @@ fun LumenFloatingSnackbarOverlay(
                             if (actionText != null && actionCallback != null) {
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(LumenSky.copy(alpha = 0.22f))
+                                        .clip(RoundedCornerShape(50))
+                                        .background(glossPalette.accent.copy(alpha = 0.24f))
                                         .clickable {
                                             controller.dismiss()
                                             actionCallback()
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        .padding(horizontal = 11.dp, vertical = 5.dp)
                                 ) {
                                     Text(
                                         text = actionText,
-                                        color = LumenSky,
+                                        color = glossPalette.accent,
                                         style = MaterialTheme.typography.labelMedium.copy(
                                             fontWeight = FontWeight.Bold
                                         )
@@ -295,32 +313,30 @@ fun LumenFloatingSnackbarOverlay(
                         }
                     }
 
-                    // Slim countdown progress bar for actionable snackbars (e.g., Undo)
-                    if (shown.actionLabel != null) {
-                        val progress = remember(shown.id) { Animatable(1f) }
-                        LaunchedEffect(shown.id) {
-                            progress.snapTo(1f)
-                            progress.animateTo(
-                                targetValue = 0f,
-                                animationSpec = tween(
-                                    durationMillis = shown.durationMs.toInt(),
-                                    easing = LinearEasing
-                                )
+                    // Smooth thin countdown progress accent bar along the bottom edge of every toast
+                    val progress = remember(shown.id) { Animatable(1f) }
+                    LaunchedEffect(shown.id) {
+                        progress.snapTo(1f)
+                        progress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(
+                                durationMillis = shown.durationMs.toInt(),
+                                easing = LinearEasing
                             )
-                        }
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.2.dp)
+                            .background(Color.White.copy(alpha = 0.08f))
+                    ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.5.dp)
-                                .background(Color.White.copy(alpha = 0.08f))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(progress.value.coerceIn(0f, 1f))
-                                    .height(2.5.dp)
-                                    .background(LumenSky)
-                            )
-                        }
+                                .fillMaxWidth(progress.value.coerceIn(0f, 1f))
+                                .height(2.2.dp)
+                                .background(accentColor.copy(alpha = 0.85f))
+                        )
                     }
                 }
             }
