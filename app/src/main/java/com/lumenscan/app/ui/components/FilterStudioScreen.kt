@@ -16,7 +16,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
@@ -278,6 +280,8 @@ fun FilterStudioScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Fixed Full-Screen Preview Stage — NEVER shifts or shrinks when overlay tabs change!
+        var liveSwipeDragX by remember { mutableFloatStateOf(0f) }
+
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -286,7 +290,7 @@ fun FilterStudioScreen(
                 .pointerInput(Unit) {
                     // Unified gesture handler:
                     // - 2-finger pinch zoom & zoomed pan
-                    // - Smooth 1-finger Left/Right swipe to flip pages when at 1x zoom (and not in Split Compare!)
+                    // - Smooth finger-following 1-finger Left/Right Card Slide to flip pages at 1x zoom
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         var swipeDx = 0f
@@ -297,6 +301,7 @@ fun FilterStudioScreen(
                             val activePointers = event.changes.count { it.pressed }
                             if (activePointers >= 2) {
                                 wasMultiTouch = true
+                                liveSwipeDragX = 0f
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
                                 if (zoomChange != 1f || panChange != Offset.Zero) {
@@ -313,13 +318,24 @@ fun FilterStudioScreen(
                                 } else if (!currentSplitCompare && currentPageCount > 1 && !currentProcessing) {
                                     swipeDx += panChange.x
                                     swipeDy += panChange.y
+                                    if (kotlin.math.abs(swipeDx) > kotlin.math.abs(swipeDy) * 1.1f) {
+                                        val canPrev = currentActiveIndex > 0
+                                        val canNext = currentActiveIndex < currentPageCount - 1
+                                        val damp = when {
+                                            swipeDx > 0f && !canPrev -> 0.15f
+                                            swipeDx < 0f && !canNext -> 0.15f
+                                            else -> 0.50f
+                                        }
+                                        liveSwipeDragX = (swipeDx * damp).coerceIn(-170f, 170f)
+                                    }
                                 }
                             }
                         } while (event.changes.any { it.pressed })
 
+                        liveSwipeDragX = 0f
                         if (!wasMultiTouch && zoomScale <= 1.03f && !currentSplitCompare && !currentProcessing && currentPageCount > 1) {
-                            if (kotlin.math.abs(swipeDx) > 85f &&
-                                kotlin.math.abs(swipeDx) > kotlin.math.abs(swipeDy) * 1.3f
+                            if (kotlin.math.abs(swipeDx) > 80f &&
+                                kotlin.math.abs(swipeDx) > kotlin.math.abs(swipeDy) * 1.25f
                             ) {
                                 if (swipeDx < 0f && currentActiveIndex < currentPageCount - 1) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -492,15 +508,26 @@ fun FilterStudioScreen(
                         }
                     }
                 } else {
+                    val liveDragFraction = (kotlin.math.abs(liveSwipeDragX) / 680f).coerceIn(0f, 0.06f)
                     AnimatedContent(
-                        targetState = previewKey to displayedBmp,
+                        targetState = Triple(activeIndex, previewKey, displayedBmp),
                         transitionSpec = {
-                            (fadeIn(tween(180)) + scaleIn(initialScale = 0.985f, animationSpec = tween(180))) togetherWith
-                                (fadeOut(tween(130)) + scaleOut(targetScale = 1.01f, animationSpec = tween(130)))
+                            if (targetState.first != initialState.first) {
+                                val dir = if (targetState.first > initialState.first) 1 else -1
+                                (slideInHorizontally(tween(210)) { (it * 0.34f * dir).roundToInt() } +
+                                    fadeIn(tween(170)) +
+                                    scaleIn(initialScale = 0.95f, animationSpec = tween(210))) togetherWith
+                                    (slideOutHorizontally(tween(180)) { -(it * 0.34f * dir).roundToInt() } +
+                                        fadeOut(tween(140)) +
+                                        scaleOut(targetScale = 0.95f, animationSpec = tween(180)))
+                            } else {
+                                (fadeIn(tween(160)) + scaleIn(initialScale = 0.985f, animationSpec = tween(160))) togetherWith
+                                    (fadeOut(tween(120)) + scaleOut(targetScale = 1.01f, animationSpec = tween(120)))
+                            }
                         },
-                        contentKey = { it.first },
+                        contentKey = { "${it.first}_${it.second}" },
                         label = "studioPreviewSwap"
-                    ) { (_, bmp) ->
+                    ) { (_, _, bmp) ->
                         if (bmp != null) {
                             Image(
                                 bitmap = bmp.asImageBitmap(),
@@ -509,9 +536,9 @@ fun FilterStudioScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .graphicsLayer(
-                                        scaleX = zoomScale,
-                                        scaleY = zoomScale,
-                                        translationX = panOffset.x,
+                                        scaleX = zoomScale * (1f - liveDragFraction),
+                                        scaleY = zoomScale * (1f - liveDragFraction),
+                                        translationX = panOffset.x + liveSwipeDragX,
                                         translationY = panOffset.y
                                     )
                             )

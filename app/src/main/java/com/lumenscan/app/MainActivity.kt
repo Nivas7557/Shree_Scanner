@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DocumentScanner
@@ -150,6 +151,7 @@ import com.lumenscan.app.ui.components.WordViewDialog
 import com.lumenscan.app.ui.components.isBinDocExpiringToday
 import com.lumenscan.app.ui.components.rememberLumenToastController
 import com.lumenscan.app.ui.theme.LocalGlossPalette
+import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenGlossBackdrop
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenScanTheme
@@ -287,6 +289,7 @@ class MainActivity : ComponentActivity() {
             var fallbackDeleteInput by remember { mutableStateOf("") }
             var requestedLibraryTab by remember { mutableStateOf<String?>(null) }
             var backupBusy by remember { mutableStateOf(false) }
+            var exportBusyLabel by remember { mutableStateOf<String?>(null) }
             var showBackupBuilderDialog by remember { mutableStateOf(false) }
             var pendingBackupOptions by remember { mutableStateOf(BackupOptions()) }
             var readyBackupFile by remember { mutableStateOf<ReadyBackupFile?>(null) }
@@ -1427,6 +1430,25 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Default Export Save Location picker via Android Storage Access Framework (persists across restarts)
+            val pickCustomSaveFolderLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocumentTree()
+            ) { treeUri: Uri? ->
+                if (treeUri == null) return@rememberLauncherForActivityResult
+                runCatching {
+                    val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    contentResolver.takePersistableUriPermission(treeUri, flags)
+                }
+                val label = PdfUtils.resolveTreeFolderLabel(this@MainActivity, treeUri)
+                updateSettings(
+                    appSettings.copy(
+                        customSaveTreeUri = treeUri.toString(),
+                        customSaveFolderLabel = label
+                    )
+                )
+                showToast("Default Save Folder set to: $label", durationMs = 3600L)
+            }
+
             val filePickerLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenMultipleDocuments()
             ) { uris: List<Uri> ->
@@ -1510,6 +1532,20 @@ class MainActivity : ComponentActivity() {
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 startActivity(Intent.createChooser(shareIntent, "Share Word Document (.docx)"))
+            }
+
+            fun shareZipFile(zipFile: File) {
+                val uri = FileProvider.getUriForFile(
+                    this,
+                    "${packageName}.fileprovider",
+                    zipFile
+                )
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/zip"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(shareIntent, "Share Batch JPGs (.zip)"))
             }
 
             // Converts scanned pages into live Exact-Original-Format Word View:
@@ -1797,8 +1833,10 @@ class MainActivity : ComponentActivity() {
             val toastBottomOffset by animateDpAsState(
                 targetValue = when {
                     activeTab == AppTab.SCANNER &&
+                        scannerStage == ScannerStage.EXPORT_HUB -> dynamicBottomBarHeight + 92.dp
+                    activeTab == AppTab.SCANNER &&
                         scannerStage != ScannerStage.CAPTURE &&
-                        scannerStage != ScannerStage.HUB -> dynamicBottomBarHeight + 44.dp
+                        scannerStage != ScannerStage.HUB -> dynamicBottomBarHeight + 76.dp
                     else -> dynamicBottomBarHeight + 24.dp
                 },
                 animationSpec = tween(220),
@@ -1870,12 +1908,59 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
 
-                                    // Right Actions (Expiry Bin on Library + Glowing Hint Bulb in editors + Theme Toggle)
+                                    // Right Actions (Expiry Bin on Library + Export Done Pill + Glowing Hint Bulb + Theme Toggle)
                                     Row(
                                         modifier = Modifier.align(Alignment.CenterEnd),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        if (activeTab == AppTab.LIBRARY) {
+                                        if (activeTab == AppTab.SCANNER && scannerStage == ScannerStage.EXPORT_HUB) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .padding(end = 4.dp)
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(LumenEmerald.copy(alpha = 0.22f))
+                                                    .clickable {
+                                                        if (pages.isNotEmpty()) {
+                                                            val existing = libraryDocs.firstOrNull { it.id == activeDocId }
+                                                            val saved = SavedDocument(
+                                                                id = activeDocId,
+                                                                title = documentTitle.trim().ifEmpty { "Scanned Document" },
+                                                                pages = pages,
+                                                                folder = documentFolder,
+                                                                isImportant = documentImportant,
+                                                                expiresAt = documentExpiresAt,
+                                                                driveFileId = existing?.driveFileId,
+                                                                ocrSearchText = existing?.ocrSearchText.orEmpty()
+                                                            )
+                                                            libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
+                                                        }
+                                                        ScanStorage.saveDraft(this@MainActivity, null)
+                                                        editState.resetSession(emptyList())
+                                                        cornerAdjustedPageIds = emptySet()
+                                                        idCardPendingMerge = false
+                                                        openedFromLibrary = false
+                                                        scannerStage = ScannerStage.HUB
+                                                        lastWorkStage = ScannerStage.HUB
+                                                        activeTab = AppTab.LIBRARY
+                                                        showToast("Saved & returned to Home", durationMs = 2400L)
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = "Done",
+                                                    tint = LumenEmerald,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Text(
+                                                    text = "Done",
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = LumenEmerald
+                                                )
+                                            }
+                                        } else if (activeTab == AppTab.LIBRARY) {
                                             GlowingExpiryBinAction(
                                                 trashedCount = trashedLibraryDocs.size,
                                                 hasExpiringToday = hasBinExpiringToday,
@@ -2175,15 +2260,19 @@ class MainActivity : ComponentActivity() {
 
                                     ScannerStage.CROP -> {
                                         val page = pages.getOrNull(activePageIndex)
-                                        val srcBmp = remember(page?.sourcePath, page?.rotation, activeMaxDim) {
-                                            page?.let {
-                                                ScanStorage.decodeSampledBitmap(it.sourcePath, activeMaxDim)?.let { b ->
-                                                    val rot = NativeScannerEngine.rotateBitmap(b, it.rotation)
+                                        var loadedCropBmp by remember { mutableStateOf<Bitmap?>(null) }
+                                        LaunchedEffect(page?.sourcePath, page?.rotation, activeMaxDim) {
+                                            val targetPage = page ?: return@LaunchedEffect
+                                            val decoded = withContext(Dispatchers.IO) {
+                                                ScanStorage.decodeSampledBitmap(targetPage.sourcePath, activeMaxDim)?.let { b ->
+                                                    val rot = NativeScannerEngine.rotateBitmap(b, targetPage.rotation)
                                                     if (rot !== b) b.recycle()
                                                     rot
                                                 }
                                             }
+                                            loadedCropBmp = decoded
                                         }
+                                        val srcBmp = loadedCropBmp
                                         if (page != null && srcBmp != null) {
                                             // Only auto-runs AI 4-corner detection when Settings -> Auto AI Edge Detection is ON
                                             LaunchedEffect(page.id, pendingAiScanPageId, srcBmp) {
@@ -2648,7 +2737,7 @@ class MainActivity : ComponentActivity() {
                                             val target = pages.getOrNull(activePageIndex) ?: return@FilterStudioScreen
                                             scope.launch {
                                                 val bmp = withContext(Dispatchers.IO) {
-                                                    BitmapFactory.decodeFile(target.processedPath)
+                                                    ScanStorage.decodeSampledBitmap(target.processedPath, 2800)
                                                 }
                                                 if (bmp != null) signaturePageBitmap = bmp
                                             }
@@ -2657,7 +2746,7 @@ class MainActivity : ComponentActivity() {
                                             val target = pages.getOrNull(activePageIndex) ?: return@FilterStudioScreen
                                             scope.launch {
                                                 val bmp = withContext(Dispatchers.IO) {
-                                                    BitmapFactory.decodeFile(target.processedPath)
+                                                    ScanStorage.decodeSampledBitmap(target.processedPath, 2800)
                                                 }
                                                 if (bmp != null) redactPageBitmap = bmp
                                             }
@@ -2853,6 +2942,8 @@ class MainActivity : ComponentActivity() {
                                             defaultWatermark = appSettings.defaultWatermark,
                                             pageSetup = appSettings.pageSetup,
                                             driveUploading = driveUploading,
+                                            exportingAction = exportBusyLabel,
+                                            customSaveFolderLabel = appSettings.customSaveFolderLabel,
                                             isDriveConnected = driveToken != null,
                                             isMegaConnected = megaSession != null,
                                             onTitleChange = { newTitle ->
@@ -2959,69 +3050,157 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onSaveToGalleryJpg = { options ->
                                                 scope.launch {
-                                                    val savedCount = withContext(Dispatchers.IO) {
-                                                        PdfUtils.savePagesToGalleryWithOptions(
-                                                            context = this@MainActivity,
-                                                            pages = pages,
-                                                            title = documentTitle,
-                                                            options = options
+                                                    exportBusyLabel = if (pages.size > 1) "Saving ${pages.size} JPG images…" else "Saving JPG…"
+                                                    try {
+                                                        val (savedCount, locationLabel) = withContext(Dispatchers.IO) {
+                                                            PdfUtils.savePagesToLocationJpgWithOptions(
+                                                                context = this@MainActivity,
+                                                                pages = pages,
+                                                                title = documentTitle,
+                                                                options = options,
+                                                                customTreeUri = appSettings.customSaveTreeUri,
+                                                                customFolderLabel = appSettings.customSaveFolderLabel
+                                                            )
+                                                        }
+                                                        showToast(
+                                                            if (savedCount > 0) "✓ Saved $savedCount JPG image(s) → $locationLabel"
+                                                            else "Failed to save JPG images",
+                                                            durationMs = 4000L
                                                         )
+                                                    } catch (e: Exception) {
+                                                        showToast("JPG save failed: ${e.message ?: "Storage error"}", durationMs = 4000L)
+                                                    } finally {
+                                                        exportBusyLabel = null
                                                     }
-                                                    showToast(
-                                                        if (savedCount > 0) "Saved $savedCount JPG image(s) to Gallery → LumenScan"
-                                                        else "Failed to save images to Gallery"
-                                                    )
+                                                }
+                                            },
+                                            onSaveJpgZip = { options ->
+                                                scope.launch {
+                                                    exportBusyLabel = "Packing ${pages.size} JPGs into ZIP…"
+                                                    try {
+                                                        val safeBase = PdfUtils.sanitizeFilename(documentTitle, "LumenScan")
+                                                        val (ok, loc, zipBytes) = withContext(Dispatchers.IO) {
+                                                            val zipFile = PdfUtils.exportPagesToJpgZipWithOptions(
+                                                                context = this@MainActivity,
+                                                                pages = pages,
+                                                                title = documentTitle,
+                                                                options = options
+                                                            )
+                                                            val (savedOk, locationLabel) = PdfUtils.saveZipToLocation(
+                                                                context = this@MainActivity,
+                                                                sourceZip = zipFile,
+                                                                displayName = "${safeBase}_JPGs.zip",
+                                                                customTreeUri = appSettings.customSaveTreeUri,
+                                                                customFolderLabel = appSettings.customSaveFolderLabel
+                                                            )
+                                                            Triple(savedOk, locationLabel, zipFile.length())
+                                                        }
+                                                        showToast(
+                                                            if (ok) "✓ Saved \"${safeBase}_JPGs.zip\" (${PdfUtils.formatBytes(zipBytes)}) → $loc"
+                                                            else "Could not save Batch JPG ZIP",
+                                                            durationMs = 4200L
+                                                        )
+                                                    } catch (e: Exception) {
+                                                        showToast("ZIP save failed: ${e.message ?: "Storage error"}", durationMs = 4000L)
+                                                    } finally {
+                                                        exportBusyLabel = null
+                                                    }
                                                 }
                                             },
                                             onSavePdfToDownloads = { options ->
                                                 scope.launch {
-                                                    val result = withContext(Dispatchers.IO) {
-                                                        val pdf = PdfUtils.exportPagesToPdfWithOptions(
-                                                            context = this@MainActivity,
-                                                            pages = pages,
-                                                            title = documentTitle,
-                                                            options = options,
-                                                            pageSetup = appSettings.pageSetup
+                                                    exportBusyLabel = "Saving PDF (${pages.size} pages)…"
+                                                    try {
+                                                        val safeName = PdfUtils.sanitizeFilename(documentTitle, "LumenScan")
+                                                        val (ok, loc, pdfBytes) = withContext(Dispatchers.IO) {
+                                                            val pdf = PdfUtils.exportPagesToPdfWithOptions(
+                                                                context = this@MainActivity,
+                                                                pages = pages,
+                                                                title = documentTitle,
+                                                                options = options,
+                                                                pageSetup = appSettings.pageSetup
+                                                            )
+                                                            val (savedOk, locationLabel) = PdfUtils.savePdfToLocation(
+                                                                context = this@MainActivity,
+                                                                sourcePdf = pdf,
+                                                                displayName = safeName,
+                                                                customTreeUri = appSettings.customSaveTreeUri,
+                                                                customFolderLabel = appSettings.customSaveFolderLabel
+                                                            )
+                                                            Triple(savedOk, locationLabel, pdf.length())
+                                                        }
+                                                        val lockTag = if (options.pdfPassword.isNotBlank()) "🔒 " else ""
+                                                        showToast(
+                                                            if (ok) "✓ Saved $lockTag\"$safeName.pdf\" (${PdfUtils.formatBytes(pdfBytes)}) → $loc"
+                                                            else "Could not save PDF",
+                                                            durationMs = 4200L
                                                         )
-                                                        val ok = PdfUtils.savePdfToDownloads(
-                                                            context = this@MainActivity,
-                                                            sourcePdf = pdf,
-                                                            displayName = PdfUtils.sanitizeFilename(documentTitle, "LumenScan")
-                                                        )
-                                                        ok to pdf.length()
+                                                    } catch (e: Exception) {
+                                                        showToast("PDF save failed: ${e.message ?: "Storage error"}", durationMs = 4000L)
+                                                    } finally {
+                                                        exportBusyLabel = null
                                                     }
-                                                    val lockTag = if (options.pdfPassword.isNotBlank()) "🔒 Protected " else ""
-                                                    showToast(
-                                                        if (result.first) "Saved ${lockTag}PDF (${PdfUtils.formatBytes(result.second)}) to Downloads → LumenScan"
-                                                        else "Could not save PDF to Downloads"
-                                                    )
                                                 }
                                             },
                                             onShareJpg = { options ->
                                                 scope.launch {
-                                                    val jpgs = withContext(Dispatchers.IO) {
-                                                        PdfUtils.exportPagesToJpegWithOptions(
-                                                            context = this@MainActivity,
-                                                            pages = pages,
-                                                            title = documentTitle,
-                                                            options = options
-                                                        )
+                                                    exportBusyLabel = "Preparing JPG(s) to share…"
+                                                    try {
+                                                        val jpgs = withContext(Dispatchers.IO) {
+                                                            PdfUtils.exportPagesToJpegWithOptions(
+                                                                context = this@MainActivity,
+                                                                pages = pages,
+                                                                title = documentTitle,
+                                                                options = options
+                                                            )
+                                                        }
+                                                        shareImageFiles(jpgs)
+                                                    } catch (e: Exception) {
+                                                        showToast("Share failed: ${e.message ?: "Error"}", durationMs = 3600L)
+                                                    } finally {
+                                                        exportBusyLabel = null
                                                     }
-                                                    shareImageFiles(jpgs)
+                                                }
+                                            },
+                                            onShareJpgZip = { options ->
+                                                scope.launch {
+                                                    exportBusyLabel = "Packing JPG ZIP to share…"
+                                                    try {
+                                                        val zipFile = withContext(Dispatchers.IO) {
+                                                            PdfUtils.exportPagesToJpgZipWithOptions(
+                                                                context = this@MainActivity,
+                                                                pages = pages,
+                                                                title = documentTitle,
+                                                                options = options
+                                                            )
+                                                        }
+                                                        shareZipFile(zipFile)
+                                                    } catch (e: Exception) {
+                                                        showToast("ZIP share failed: ${e.message ?: "Error"}", durationMs = 3600L)
+                                                    } finally {
+                                                        exportBusyLabel = null
+                                                    }
                                                 }
                                             },
                                             onSharePdf = { options ->
                                                 scope.launch {
-                                                    val pdfFile = withContext(Dispatchers.IO) {
-                                                        PdfUtils.exportPagesToPdfWithOptions(
-                                                            context = this@MainActivity,
-                                                            pages = pages,
-                                                            title = documentTitle,
-                                                            options = options,
-                                                            pageSetup = appSettings.pageSetup
-                                                        )
+                                                    exportBusyLabel = "Preparing PDF to share…"
+                                                    try {
+                                                        val pdfFile = withContext(Dispatchers.IO) {
+                                                            PdfUtils.exportPagesToPdfWithOptions(
+                                                                context = this@MainActivity,
+                                                                pages = pages,
+                                                                title = documentTitle,
+                                                                options = options,
+                                                                pageSetup = appSettings.pageSetup
+                                                            )
+                                                        }
+                                                        sharePdfFile(pdfFile)
+                                                    } catch (e: Exception) {
+                                                        showToast("PDF share failed: ${e.message ?: "Error"}", durationMs = 3600L)
+                                                    } finally {
+                                                        exportBusyLabel = null
                                                     }
-                                                    sharePdfFile(pdfFile)
                                                 }
                                             },
                                             onSaveViaSystemPicker = { options ->
@@ -3513,6 +3692,18 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onOpenQuickStartGuide = {
                                     showQuickStartGuide = true
+                                },
+                                onPickCustomSaveFolder = {
+                                    pickCustomSaveFolderLauncher.launch(null)
+                                },
+                                onResetSaveFolder = {
+                                    updateSettings(
+                                        appSettings.copy(
+                                            customSaveTreeUri = "",
+                                            customSaveFolderLabel = ""
+                                        )
+                                    )
+                                    showToast("Save folder reset to default (Downloads / Gallery)", durationMs = 3000L)
                                 }
                             )
                             }

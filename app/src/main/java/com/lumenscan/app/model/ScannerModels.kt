@@ -351,7 +351,10 @@ data class AppSettings(
     // Persisted Camera2 capture resolution id (e.g. "3264x2448"); empty = Top 2nd device resolution
     val captureResolutionId: String = "",
     // Remembered Google Drive account email (non-secret) for silent background token auto-refresh
-    val savedGoogleDriveEmail: String = ""
+    val savedGoogleDriveEmail: String = "",
+    // Optional user-picked Android SAF tree URI for default PDF/JPG/ZIP export location
+    val customSaveTreeUri: String = "",
+    val customSaveFolderLabel: String = ""
 )
 
 data class ScanPage(

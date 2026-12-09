@@ -493,7 +493,7 @@ object ScanStorage {
                 }
                 for ((webpName, srcFile) in compactJobs) {
                     if (!writtenImages.add(webpName)) continue
-                    val bmp = BitmapFactory.decodeFile(srcFile.absolutePath)
+                    val bmp = decodeSampledBitmap(srcFile.absolutePath, 3200)
                     if (bmp != null) {
                         val baos = ByteArrayOutputStream()
                         bmp.compress(webpFmt, 92, baos)

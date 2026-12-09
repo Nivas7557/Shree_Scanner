@@ -1,5 +1,6 @@
 package com.lumenscan.app.ui.components
 
+import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -510,8 +511,12 @@ fun LibraryDocGridCard(
     modifier: Modifier = Modifier
 ) {
     val firstPage = doc.pages.firstOrNull()
-    val thumb = remember(firstPage?.processedPath) {
-        firstPage?.let { ScanStorage.decodeSampledBitmap(it.processedPath, 380) }
+    val thumb by androidx.compose.runtime.produceState<Bitmap?>(initialValue = null, firstPage?.processedPath) {
+        value = firstPage?.processedPath?.let { path ->
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                ScanStorage.decodeSampledBitmap(path, 380)
+            }
+        }
     }
     val shortDate = remember(doc.updatedAt) {
         SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(doc.updatedAt))
@@ -558,9 +563,10 @@ fun LibraryDocGridCard(
                     .lumenSharedElement("doc-cover-${doc.id}", enabled = enableSharedElement)
                     .background(Color.White)
             ) {
-                if (thumb != null) {
+                val thumbBmp = thumb
+                if (thumbBmp != null) {
                     Image(
-                        bitmap = thumb.asImageBitmap(),
+                        bitmap = thumbBmp.asImageBitmap(),
                         contentDescription = doc.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

@@ -2,12 +2,15 @@ package com.lumenscan.app.ui.components
 
 import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -21,6 +24,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,10 +32,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -50,7 +56,6 @@ import androidx.compose.material.icons.filled.CropDin
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
-import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.SkipNext
@@ -67,6 +72,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,6 +85,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -85,6 +93,7 @@ import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -374,9 +383,37 @@ fun CropMeshCanvas(
                 .clip(RoundedCornerShape(18.dp))
                 .background(Color(0xFF05070C))
         ) {
+            // Lightweight Card Slide animation state for multi-page batch crop
+            var liveSwipeOffsetX by remember { mutableFloatStateOf(0f) }
+            var lastRenderedPageIdx by remember { mutableIntStateOf(pageIndex) }
+            val pageSlideAnim = remember { Animatable(0f) }
+            LaunchedEffect(pageIndex) {
+                if (pageIndex != lastRenderedPageIdx) {
+                    val forward = pageIndex > lastRenderedPageIdx
+                    lastRenderedPageIdx = pageIndex
+                    liveSwipeOffsetX = 0f
+                    pageSlideAnim.snapTo(if (forward) 240f else -240f)
+                    pageSlideAnim.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(
+                            dampingRatio = 0.84f,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
+                    )
+                }
+            }
+
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer {
+                        val tx = liveSwipeOffsetX + pageSlideAnim.value
+                        translationX = tx
+                        val frac = (kotlin.math.abs(tx) / 680f).coerceIn(0f, 0.07f)
+                        scaleX = 1f - frac
+                        scaleY = 1f - frac
+                        alpha = (1f - frac * 2.0f).coerceIn(0.84f, 1f)
+                    }
                     .onSizeChanged { canvasSize = it }
                     .pointerInput(imageRect) {
                         detectTapGestures { tapOffset ->
@@ -488,8 +525,8 @@ fun CropMeshCanvas(
                             },
                             onDragEnd = {
                                 if (activeHandle == null && !currentIsBusy && currentTotalPages > 1) {
-                                    if (kotlin.math.abs(swipeAccumX) > 95f &&
-                                        kotlin.math.abs(swipeAccumX) > kotlin.math.abs(swipeAccumY) * 1.35f
+                                    if (kotlin.math.abs(swipeAccumX) > 90f &&
+                                        kotlin.math.abs(swipeAccumX) > kotlin.math.abs(swipeAccumY) * 1.3f
                                     ) {
                                         if (swipeAccumX < 0f && currentPageIndex < currentTotalPages - 1) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -502,6 +539,7 @@ fun CropMeshCanvas(
                                 }
                                 swipeAccumX = 0f
                                 swipeAccumY = 0f
+                                liveSwipeOffsetX = 0f
                                 activeHandle = null
                                 loupeNorm = null
                                 pointerScreenPos = null
@@ -511,6 +549,7 @@ fun CropMeshCanvas(
                             onDragCancel = {
                                 swipeAccumX = 0f
                                 swipeAccumY = 0f
+                                liveSwipeOffsetX = 0f
                                 activeHandle = null
                                 loupeNorm = null
                                 pointerScreenPos = null
@@ -520,10 +559,20 @@ fun CropMeshCanvas(
                             onDrag = { change, dragAmount ->
                                 val handle = activeHandle
                                 if (handle == null) {
-                                    // Non-handle drag in multi-page batch crop -> accumulate smooth page swipe!
+                                    // Non-handle drag in multi-page batch crop -> live finger-following Card Slide!
                                     if (currentTotalPages > 1 && !currentIsBusy) {
                                         swipeAccumX += dragAmount.x
                                         swipeAccumY += dragAmount.y
+                                        if (kotlin.math.abs(swipeAccumX) > kotlin.math.abs(swipeAccumY) * 1.1f) {
+                                            val canGoPrev = currentPageIndex > 0
+                                            val canGoNext = currentPageIndex < currentTotalPages - 1
+                                            val damp = when {
+                                                swipeAccumX > 0f && !canGoPrev -> 0.16f
+                                                swipeAccumX < 0f && !canGoNext -> 0.16f
+                                                else -> 0.55f
+                                            }
+                                            liveSwipeOffsetX = (swipeAccumX * damp).coerceIn(-180f, 180f)
+                                        }
                                     }
                                     return@detectDragGestures
                                 }
@@ -1300,9 +1349,11 @@ fun CropMeshCanvas(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Zero-Clipping Primary Bar: AI Scan | Mode ▴ (Crop Modes) | + Pt | Magnet | Rotate | Del
+                // Zero-Clipping Primary Bar: AI / AI+ | Smart ▴ | + Add Point | U-Magnet | Undo / Redo | ✕ Pt
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1473,7 +1524,7 @@ fun CropMeshCanvas(
                         }
                     }
 
-                    // 3. Add Point (Outside right on the main bar!)
+                    // 3. +Add Point (Clear full label right on the main bar!)
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(16.dp))
@@ -1496,20 +1547,21 @@ fun CropMeshCanvas(
                             Icons.Default.Add,
                             contentDescription = "Add Point",
                             tint = if (addPointMode) LumenEmerald else glossPalette.accent,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = if (addPointMode) "Tap" else "Pt",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            text = if (addPointMode) "Tap Edge" else "Add Point",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = if (addPointMode) LumenEmerald else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1
                         )
                     }
 
-                    // 4. Edge Magnet Toggle
-                    Row(
+                    // 4. Edge Magnet Toggle (Clean Custom U-Shaped Magnet Vector Icon — no "Mag" text!)
+                    Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(
                                 if (magnetEnabled) LumenEmerald.copy(alpha = 0.18f)
                                 else Color.Transparent
@@ -1518,30 +1570,23 @@ fun CropMeshCanvas(
                                 width = 1.dp,
                                 color = if (magnetEnabled) LumenEmerald.copy(alpha = 0.8f)
                                 else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-                                shape = RoundedCornerShape(16.dp)
+                                shape = RoundedCornerShape(12.dp)
                             )
-                            .clickable(enabled = !isBusyScanning) { onMagnetToggle(!magnetEnabled) }
-                            .padding(horizontal = 8.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            .clickable(enabled = !isBusyScanning) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onMagnetToggle(!magnetEnabled)
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            Icons.Default.GpsFixed,
-                            contentDescription = if (magnetEnabled) "Magnet On" else "Magnet Off",
-                            tint = if (magnetEnabled) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = "Mag",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (magnetEnabled) FontWeight.Bold else FontWeight.Medium
-                            ),
-                            color = if (magnetEnabled) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
+                        UMagnetVectorIcon(
+                            active = magnetEnabled,
+                            activeColor = LumenEmerald,
+                            inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(17.dp)
                         )
                     }
 
-                    // 5. Compact Undo / Redo right on Row 1 (leaves generous bottom room for L/R Rotate + Points!)
+                    // 5. Compact Undo / Redo right on Row 1
                     IconButton(
                         enabled = canUndo && !isBusyScanning && !steppingPoint,
                         onClick = {
@@ -1550,7 +1595,7 @@ fun CropMeshCanvas(
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onUndo()
                         },
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier.size(28.dp)
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", modifier = Modifier.size(17.dp))
                     }
@@ -1562,22 +1607,21 @@ fun CropMeshCanvas(
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onRedo()
                         },
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier.size(28.dp)
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", modifier = Modifier.size(17.dp))
                     }
 
-                    // 6. Contextual Delete when a curve point is selected
+                    // 6. Contextual Remove Selected Point chip ("✕ Pt" — clearly distinct from top Page Delete trash!)
                     if (selectedNode != null) {
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .size(32.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(LumenRose.copy(alpha = 0.16f))
                                 .border(1.dp, LumenRose.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
                                 .clickable {
                                     val (side, id) = selectedNode!!
-                                    currentOnRecordCheckpoint("Delete Crop Point")
+                                    currentOnRecordCheckpoint("Remove Crop Point")
                                     currentOnMeshChange(
                                         currentMesh.updateSide(
                                             side,
@@ -1585,15 +1629,18 @@ fun CropMeshCanvas(
                                         )
                                     )
                                     selectedNode = null
-                                },
-                            contentAlignment = Alignment.Center
+                                }
+                                .padding(horizontal = 6.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete point", tint = LumenRose, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.Close, contentDescription = "Remove point", tint = LumenRose, modifier = Modifier.size(13.dp))
+                            Text("Pt", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = LumenRose)
                         }
                     }
                 }
 
-                // Bottom Action Row: [↺ Rotate Left] [- N pts +] [↻ Rotate Right]  +  [Dewarp & Next / Done]
+                // Bottom Action Row: [↺ | ↻] (Grouped Rotate L & R together!)  +  [- N pts +]  +  [Dewarp & Next / Done]
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1601,30 +1648,57 @@ fun CropMeshCanvas(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        // Rotate Left (-90° instant, preserves exact crop mesh!)
-                        Box(
+                        // Unified Rotate Left & Rotate Right Pill (side-by-side in one clean handle!)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(11.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(
                                     if (darkTheme) Color.White.copy(alpha = 0.08f)
                                     else Color.Black.copy(alpha = 0.05f)
                                 )
-                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(11.dp))
-                                .clickable(enabled = !isBusyScanning && !steppingPoint) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onRotateLeft()
-                                },
-                            contentAlignment = Alignment.Center
+                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                         ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.RotateLeft,
-                                contentDescription = "Rotate Left 90°",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(17.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(33.dp)
+                                    .clickable(enabled = !isBusyScanning && !steppingPoint) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onRotateLeft()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.RotateLeft,
+                                    contentDescription = "Rotate Left 90°",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(18.dp)
+                                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                             )
+                            Box(
+                                modifier = Modifier
+                                    .size(33.dp)
+                                    .clickable(enabled = !isBusyScanning && !steppingPoint) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onRotateRight()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.RotateRight,
+                                    contentDescription = "Rotate Right 90°",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
                         }
 
                         val hasCurvedBends = remember(mesh) {
@@ -1743,30 +1817,6 @@ fun CropMeshCanvas(
                                     modifier = Modifier.size(15.dp)
                                 )
                             }
-                        }
-
-                        // Rotate Right (+90° instant, preserves exact crop mesh!)
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(
-                                    if (darkTheme) Color.White.copy(alpha = 0.08f)
-                                    else Color.Black.copy(alpha = 0.05f)
-                                )
-                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(11.dp))
-                                .clickable(enabled = !isBusyScanning && !steppingPoint) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onRotateRight()
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.RotateRight,
-                                contentDescription = "Rotate Right 90°",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(17.dp)
-                            )
                         }
                     }
 
@@ -2088,6 +2138,73 @@ private fun SegActionChip(
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1
         )
+    }
+}
+
+// Custom crisp U-shaped Horseshoe Magnet vector icon (clean magnetic pole tips, zero emoji/text clutter!)
+@Composable
+private fun UMagnetVectorIcon(
+    active: Boolean,
+    activeColor: Color,
+    inactiveColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val bodyColor = if (active) activeColor else inactiveColor
+    val tipColor = if (active) Color.White else inactiveColor.copy(alpha = 0.65f)
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val strokeW = (w * 0.19f).coerceAtLeast(2.2f)
+        val halfS = strokeW * 0.5f
+        val leftX = w * 0.22f
+        val rightX = w * 0.78f
+        val topY = h * 0.16f
+        val arcTopY = h * 0.36f
+        val arcBottomY = h * 0.88f
+
+        // Horseshoe U-arch body
+        val uPath = Path().apply {
+            moveTo(leftX, topY + h * 0.16f)
+            lineTo(leftX, arcTopY + (arcBottomY - arcTopY) * 0.38f)
+            cubicTo(
+                leftX, arcBottomY,
+                rightX, arcBottomY,
+                rightX, arcTopY + (arcBottomY - arcTopY) * 0.38f
+            )
+            lineTo(rightX, topY + h * 0.16f)
+        }
+        drawPath(
+            path = uPath,
+            color = bodyColor,
+            style = Stroke(width = strokeW, cap = StrokeCap.Butt)
+        )
+        // Metallic magnetic pole tips at top left & top right
+        drawLine(
+            color = tipColor,
+            start = Offset(leftX, topY),
+            end = Offset(leftX, topY + h * 0.15f),
+            strokeWidth = strokeW,
+            cap = StrokeCap.Butt
+        )
+        drawLine(
+            color = tipColor,
+            start = Offset(rightX, topY),
+            end = Offset(rightX, topY + h * 0.15f),
+            strokeWidth = strokeW,
+            cap = StrokeCap.Butt
+        )
+        // Subtle magnetic field spark arc above poles when Magnet is ON
+        if (active) {
+            val sparkPath = Path().apply {
+                moveTo(w * 0.38f, h * 0.08f)
+                quadraticTo(w * 0.50f, h * 0.01f, w * 0.62f, h * 0.08f)
+            }
+            drawPath(
+                path = sparkPath,
+                color = activeColor.copy(alpha = 0.85f),
+                style = Stroke(width = (halfS * 0.7f).coerceAtLeast(1.3f), cap = StrokeCap.Round)
+            )
+        }
     }
 }
 

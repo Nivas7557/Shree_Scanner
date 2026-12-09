@@ -42,6 +42,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
@@ -75,6 +76,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -125,6 +127,7 @@ import kotlin.math.roundToInt
 private enum class ExportSheetMode {
     NONE,
     OPTIONS,
+    SAVE_JPG,
     SHARE,
     DRIVE,
     FOLDER
@@ -150,6 +153,8 @@ fun DocumentExportHubScreen(
     defaultWatermark: String,
     pageSetup: PageSetupConfig,
     driveUploading: Boolean,
+    exportingAction: String? = null,
+    customSaveFolderLabel: String = "",
     isDriveConnected: Boolean,
     isMegaConnected: Boolean = false,
     onTitleChange: (String) -> Unit,
@@ -161,8 +166,10 @@ fun DocumentExportHubScreen(
     onDeletePage: (Int) -> Unit = {},
     onAddMorePages: () -> Unit,
     onSaveToGalleryJpg: (ExportOptions) -> Unit,
+    onSaveJpgZip: (ExportOptions) -> Unit = {},
     onSavePdfToDownloads: (ExportOptions) -> Unit,
     onShareJpg: (ExportOptions) -> Unit,
+    onShareJpgZip: (ExportOptions) -> Unit = {},
     onSharePdf: (ExportOptions) -> Unit,
     onSaveViaSystemPicker: (ExportOptions) -> Unit,
     onUploadDirectDrive: (ExportOptions) -> Unit,
@@ -476,8 +483,10 @@ fun DocumentExportHubScreen(
                         animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
                         label = "exportPageLift"
                     )
-                    val thumb: Bitmap? = remember(page.processedPath) {
-                        ScanStorage.decodeSampledBitmap(page.processedPath, 540)
+                    val thumb by produceState<Bitmap?>(initialValue = null, page.processedPath) {
+                        value = withContext(Dispatchers.IO) {
+                            ScanStorage.decodeSampledBitmap(page.processedPath, 540)
+                        }
                     }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -518,9 +527,10 @@ fun DocumentExportHubScreen(
                                     shape = RoundedCornerShape(12.dp)
                                 )
                         ) {
-                            if (thumb != null) {
+                            val thumbBmp = thumb
+                            if (thumbBmp != null) {
                                 Image(
-                                    bitmap = thumb.asImageBitmap(),
+                                    bitmap = thumbBmp.asImageBitmap(),
                                     contentDescription = "Page ${index + 1}",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -622,7 +632,35 @@ fun DocumentExportHubScreen(
                 }
             }
 
+            // Live inline export status strip when Save PDF / Save JPG / Pack ZIP is running
+            if (exportingAction != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(LumenSky.copy(alpha = 0.14f))
+                        .border(1.dp, LumenSky.copy(alpha = 0.42f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = LumenSky
+                    )
+                    Text(
+                        text = exportingAction,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = LumenSky,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
             // 4. Fixed 5-Tile Action Strip (1 Single Balanced Row — Zero Vertical Scrolling!)
+            val isExportBusy = exportingAction != null
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = cardBg,
@@ -640,10 +678,15 @@ fun DocumentExportHubScreen(
                         icon = Icons.Default.PhotoLibrary,
                         label = "Save JPG",
                         accent = LumenEmerald,
-                        active = false,
+                        active = activeSheet == ExportSheetMode.SAVE_JPG,
                         onClick = {
-                            activeSheet = ExportSheetMode.NONE
-                            onSaveToGalleryJpg(currentOptions)
+                            if (isExportBusy) return@CompactExportTile
+                            if (pages.size > 1) {
+                                activeSheet = if (activeSheet == ExportSheetMode.SAVE_JPG) ExportSheetMode.NONE else ExportSheetMode.SAVE_JPG
+                            } else {
+                                activeSheet = ExportSheetMode.NONE
+                                onSaveToGalleryJpg(currentOptions)
+                            }
                         },
                         modifier = Modifier.weight(1f)
                     )
@@ -653,6 +696,7 @@ fun DocumentExportHubScreen(
                         accent = LumenSky,
                         active = false,
                         onClick = {
+                            if (isExportBusy) return@CompactExportTile
                             activeSheet = ExportSheetMode.NONE
                             onSavePdfToDownloads(currentOptions)
                         },
@@ -664,6 +708,7 @@ fun DocumentExportHubScreen(
                         accent = LumenSky,
                         active = activeSheet == ExportSheetMode.SHARE,
                         onClick = {
+                            if (isExportBusy) return@CompactExportTile
                             activeSheet = if (activeSheet == ExportSheetMode.SHARE) ExportSheetMode.NONE else ExportSheetMode.SHARE
                         },
                         modifier = Modifier.weight(1f)
@@ -674,6 +719,7 @@ fun DocumentExportHubScreen(
                         accent = LumenSky,
                         active = activeSheet == ExportSheetMode.DRIVE,
                         onClick = {
+                            if (isExportBusy) return@CompactExportTile
                             activeSheet = if (activeSheet == ExportSheetMode.DRIVE) ExportSheetMode.NONE else ExportSheetMode.DRIVE
                         },
                         modifier = Modifier.weight(1f)
@@ -1161,6 +1207,59 @@ fun DocumentExportHubScreen(
                         }
                     }
 
+                    ExportSheetMode.SAVE_JPG -> {
+                        val est = sizeEstimate
+                        val jpgTargetLoc = customSaveFolderLabel.ifBlank { "Pictures/LumenScan" }
+                        val zipTargetLoc = customSaveFolderLabel.ifBlank { "Downloads/LumenScan" }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Save ${pages.size} JPG Pages", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Close",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp).clickable { activeSheet = ExportSheetMode.NONE }
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SheetActionCard(
+                                    icon = Icons.Default.PhotoLibrary,
+                                    title = "Individual JPGs",
+                                    subtitle = "${pages.size} files · $jpgTargetLoc",
+                                    accent = LumenEmerald,
+                                    onClick = {
+                                        activeSheet = ExportSheetMode.NONE
+                                        onSaveToGalleryJpg(currentOptions)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                SheetActionCard(
+                                    icon = Icons.Default.Archive,
+                                    title = "Batch ZIP",
+                                    subtitle = (est?.let { "~${PdfUtils.formatBytes(it.jpgBytes)} · " } ?: "") + zipTargetLoc,
+                                    accent = LumenSky,
+                                    onClick = {
+                                        activeSheet = ExportSheetMode.NONE
+                                        onSaveJpgZip(currentOptions)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
                     ExportSheetMode.SHARE -> {
                         val est = sizeEstimate
                         Column(
@@ -1199,8 +1298,8 @@ fun DocumentExportHubScreen(
                                 )
                                 SheetActionCard(
                                     icon = Icons.Default.Image,
-                                    title = "Share JPG",
-                                    subtitle = est?.let { PdfUtils.formatBytes(it.jpgBytes) } ?: "${pages.size} img",
+                                    title = if (pages.size > 1) "JPGs (${pages.size})" else "Share JPG",
+                                    subtitle = if (pages.size > 1) "Individual images" else (est?.let { PdfUtils.formatBytes(it.jpgBytes) } ?: "1 img"),
                                     accent = LumenEmerald,
                                     onClick = {
                                         activeSheet = ExportSheetMode.NONE
@@ -1208,16 +1307,44 @@ fun DocumentExportHubScreen(
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
-                                SheetActionCard(
-                                    icon = Icons.Default.Print,
-                                    title = "Print",
-                                    subtitle = pageSetup.pageSize.label,
-                                    accent = LumenSky,
-                                    onClick = {
+                                if (pages.size > 1) {
+                                    SheetActionCard(
+                                        icon = Icons.Default.Archive,
+                                        title = "JPG ZIP",
+                                        subtitle = "1 batch archive",
+                                        accent = LumenSky,
+                                        onClick = {
+                                            activeSheet = ExportSheetMode.NONE
+                                            onShareJpgZip(currentOptions)
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(subtleFill)
+                                    .clickable {
                                         activeSheet = ExportSheetMode.NONE
                                         onPrintPdf(currentOptions)
-                                    },
-                                    modifier = Modifier.weight(1f)
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Print,
+                                    contentDescription = null,
+                                    tint = LumenSky,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Print PDF (${pageSetup.pageSize.label})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }

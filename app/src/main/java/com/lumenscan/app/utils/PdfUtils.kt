@@ -24,6 +24,7 @@ import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
 import com.lumenscan.app.model.ExportOptions
@@ -34,10 +35,13 @@ import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.model.ScanPage
 import com.lumenscan.app.model.TargetPdfSize
 import com.lumenscan.app.nativebridge.NativeScannerEngine
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -331,7 +335,7 @@ object PdfUtils {
         var longEdge = 0
 
         pages.forEachIndexed { idx, page ->
-            val raw = BitmapFactory.decodeFile(page.processedPath) ?: return@forEachIndexed
+            val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 3200) ?: return@forEachIndexed
             val optPdf = optimizeBitmapMaxClarity(raw, options.qualityPercent, pdfBudgetPerPage, options.watermarkText)
             totalPdfJpegBytes += optPdf.bytes.size
             if (idx == 0) {
@@ -452,7 +456,7 @@ object PdfUtils {
     ): File {
         val ocrPerPage = if (searchablePdf) {
             pages.map { page ->
-                val bmp = BitmapFactory.decodeFile(page.processedPath)
+                val bmp = ScanStorage.decodeSampledBitmap(page.processedPath, 2400)
                 if (bmp != null) {
                     val boxes = OcrUtils.extractWordBoxes(bmp)
                     bmp.recycle()
@@ -495,7 +499,7 @@ object PdfUtils {
         val pdf = PdfDocument()
         try {
             pages.forEachIndexed { index, page ->
-                val raw = BitmapFactory.decodeFile(page.processedPath) ?: return@forEachIndexed
+                val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 3200) ?: return@forEachIndexed
                 val rawW = raw.width.toFloat()
                 val rawH = raw.height.toFloat()
                 val optimized = optimizeBitmapMaxClarity(raw, qualityPercent, budgetPerPage, "")
@@ -606,7 +610,7 @@ object PdfUtils {
         val targetBytes = if (options.targetMaxBytes > 0L) (options.targetMaxBytes * 97L) / 100L else 0L
 
         pages.forEachIndexed { idx, page ->
-            val raw = BitmapFactory.decodeFile(page.processedPath) ?: return@forEachIndexed
+            val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 3200) ?: return@forEachIndexed
             val optimized = optimizeBitmapMaxClarity(raw, options.qualityPercent, targetBytes, options.watermarkText)
             raw.recycle()
             val suffix = if (pages.size > 1) "_p${idx + 1}" else ""
@@ -615,6 +619,139 @@ object PdfUtils {
             files.add(target)
         }
         return files
+    }
+
+    // Packs all optimized JPG pages into a single clean Batch ZIP archive for saving or sharing
+    fun exportPagesToJpgZipWithOptions(
+        context: Context,
+        pages: List<ScanPage>,
+        title: String,
+        options: ExportOptions
+    ): File {
+        val outDir = File(context.cacheDir, "exports/zip").apply { mkdirs() }
+        val safeName = sanitizeFilename(title, "LumenScan")
+        val zipFile = File(outDir, "${safeName}_JPGs.zip")
+        val targetBytes = if (options.targetMaxBytes > 0L) (options.targetMaxBytes * 97L) / 100L else 0L
+
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
+            zos.setLevel(java.util.zip.Deflater.DEFAULT_COMPRESSION)
+            pages.forEachIndexed { idx, page ->
+                val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 3200) ?: return@forEachIndexed
+                val optimized = optimizeBitmapMaxClarity(raw, options.qualityPercent, targetBytes, options.watermarkText)
+                raw.recycle()
+                val pageNum = String.format("%02d", idx + 1)
+                val entryName = "${pageNum}_${safeName}.jpg"
+                zos.putNextEntry(ZipEntry(entryName))
+                zos.write(optimized.bytes)
+                zos.closeEntry()
+            }
+        }
+        return zipFile
+    }
+
+    // Resolves a human-readable folder path label from an Android SAF tree URI (e.g. "Documents/Office")
+    fun resolveTreeFolderLabel(context: Context, treeUri: Uri): String {
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull().orEmpty()
+        if (docId.contains(":")) {
+            val sub = docId.substringAfter(":").trim('/')
+            if (sub.isNotEmpty()) return sub
+            val vol = docId.substringBefore(":")
+            if (vol.equals("primary", ignoreCase = true)) return "Internal Storage"
+        }
+        val queryName = runCatching {
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            context.contentResolver.query(
+                docUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+        return queryName?.takeIf { it.isNotBlank() } ?: "Custom Folder"
+    }
+
+    private fun saveBytesToCustomTree(
+        context: Context,
+        treeUriString: String,
+        mimeType: String,
+        displayName: String,
+        bytes: ByteArray
+    ): Boolean {
+        if (treeUriString.isBlank()) return false
+        return runCatching {
+            val treeUri = Uri.parse(treeUriString)
+            val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+            val createdUri = DocumentsContract.createDocument(
+                context.contentResolver,
+                parentDocUri,
+                mimeType,
+                displayName
+            ) ?: return@runCatching false
+            context.contentResolver.openOutputStream(createdUri)?.use { out ->
+                out.write(bytes)
+            } ?: return@runCatching false
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun saveFileToCustomTree(
+        context: Context,
+        treeUriString: String,
+        mimeType: String,
+        displayName: String,
+        sourceFile: File
+    ): Boolean {
+        if (treeUriString.isBlank()) return false
+        return runCatching {
+            val treeUri = Uri.parse(treeUriString)
+            val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+            val createdUri = DocumentsContract.createDocument(
+                context.contentResolver,
+                parentDocUri,
+                mimeType,
+                displayName
+            ) ?: return@runCatching false
+            context.contentResolver.openOutputStream(createdUri)?.use { out ->
+                FileInputStream(sourceFile).use { input -> input.copyTo(out) }
+            } ?: return@runCatching false
+            true
+        }.getOrDefault(false)
+    }
+
+    // Saves individual JPG pages into Custom Folder (if set in Settings) or default Gallery (Pictures/LumenScan)
+    fun savePagesToLocationJpgWithOptions(
+        context: Context,
+        pages: List<ScanPage>,
+        title: String,
+        options: ExportOptions,
+        customTreeUri: String = "",
+        customFolderLabel: String = ""
+    ): Pair<Int, String> {
+        if (customTreeUri.isNotBlank()) {
+            val safeName = sanitizeFilename(title, "LumenScan")
+            var savedCount = 0
+            val targetBytes = if (options.targetMaxBytes > 0L) (options.targetMaxBytes * 97L) / 100L else 0L
+            pages.forEachIndexed { idx, page ->
+                val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 3200) ?: return@forEachIndexed
+                val optimized = optimizeBitmapMaxClarity(raw, options.qualityPercent, targetBytes, options.watermarkText)
+                raw.recycle()
+                val suffix = if (pages.size > 1) "_P${idx + 1}" else ""
+                val displayName = "${safeName}${suffix}.jpg"
+                if (saveBytesToCustomTree(context, customTreeUri, "image/jpeg", displayName, optimized.bytes)) {
+                    savedCount++
+                }
+            }
+            if (savedCount > 0) {
+                return savedCount to customFolderLabel.ifBlank { "Custom Folder" }
+            }
+        }
+        val galleryCount = savePagesToGalleryWithOptions(context, pages, title, options)
+        return galleryCount to "Pictures/LumenScan"
     }
 
     // Saves Max-Clarity JPG pages directly into phone Gallery (Pictures/LumenScan) respecting 50..100% quality & Custom KB!
@@ -629,7 +766,7 @@ object PdfUtils {
         val targetBytes = if (options.targetMaxBytes > 0L) (options.targetMaxBytes * 97L) / 100L else 0L
 
         pages.forEachIndexed { idx, page ->
-            val raw = BitmapFactory.decodeFile(page.processedPath) ?: return@forEachIndexed
+            val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 3200) ?: return@forEachIndexed
             val optimized = optimizeBitmapMaxClarity(raw, options.qualityPercent, targetBytes, options.watermarkText)
             raw.recycle()
 
@@ -696,6 +833,69 @@ object PdfUtils {
         title = title,
         options = ExportOptions(qualityPercent = quality.jpegQuality, watermarkText = watermarkText)
     )
+
+    // Saves a generated PDF file into Custom Folder (if set in Settings) or default Downloads/LumenScan
+    fun savePdfToLocation(
+        context: Context,
+        sourcePdf: File,
+        displayName: String,
+        customTreeUri: String = "",
+        customFolderLabel: String = ""
+    ): Pair<Boolean, String> {
+        val fileName = if (displayName.endsWith(".pdf", ignoreCase = true)) displayName else "$displayName.pdf"
+        if (customTreeUri.isNotBlank()) {
+            if (saveFileToCustomTree(context, customTreeUri, "application/pdf", fileName, sourcePdf)) {
+                return true to customFolderLabel.ifBlank { "Custom Folder" }
+            }
+        }
+        val ok = savePdfToDownloads(context, sourcePdf, displayName)
+        return ok to "Downloads/LumenScan"
+    }
+
+    // Saves a generated Batch JPG ZIP into Custom Folder (if set in Settings) or default Downloads/LumenScan
+    fun saveZipToLocation(
+        context: Context,
+        sourceZip: File,
+        displayName: String,
+        customTreeUri: String = "",
+        customFolderLabel: String = ""
+    ): Pair<Boolean, String> {
+        val fileName = if (displayName.endsWith(".zip", ignoreCase = true)) displayName else "$displayName.zip"
+        if (customTreeUri.isNotBlank()) {
+            if (saveFileToCustomTree(context, customTreeUri, "application/zip", fileName, sourceZip)) {
+                return true to customFolderLabel.ifBlank { "Custom Folder" }
+            }
+        }
+        val ok = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/zip")
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/LumenScan")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return@runCatching false
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(sourceZip).use { input -> input.copyTo(out) }
+                }
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                context.contentResolver.update(uri, values, null, null)
+                true
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "LumenScan"
+                ).apply { mkdirs() }
+                val dest = File(dir, fileName)
+                sourceZip.copyTo(dest, overwrite = true)
+                true
+            }
+        }.getOrDefault(false)
+        return ok to "Downloads/LumenScan"
+    }
 
     // Saves a generated PDF file directly into device Downloads/LumenScan folder via MediaStore
     fun savePdfToDownloads(context: Context, sourcePdf: File, displayName: String): Boolean {

@@ -1,5 +1,6 @@
 package com.lumenscan.app.ui.components
 
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
@@ -2454,8 +2455,13 @@ private fun LibraryDocCard(
     enableSharedElement: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val cover = remember(doc.pages.firstOrNull()?.processedPath) {
-        doc.pages.firstOrNull()?.processedPath?.let { ScanStorage.decodeSampledBitmap(it, 320) }
+    val coverPath = doc.pages.firstOrNull()?.processedPath
+    val cover by androidx.compose.runtime.produceState<Bitmap?>(initialValue = null, coverPath) {
+        value = if (coverPath != null) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                ScanStorage.decodeSampledBitmap(coverPath, 320)
+            }
+        } else null
     }
     val sizeBytes = remember(doc.id, doc.updatedAt, doc.pages.size) {
         PdfUtils.scannedSizeBytes(doc.pages)
@@ -2527,9 +2533,10 @@ private fun LibraryDocCard(
                     .background(if (darkTheme) Color(0xFF0A0F1A) else Color(0xFFE2E8F0))
                     .border(0.75.dp, cardBorder, RoundedCornerShape(8.dp))
             ) {
-                if (cover != null) {
+                val coverBmp = cover
+                if (coverBmp != null) {
                     Image(
-                        bitmap = cover.asImageBitmap(),
+                        bitmap = coverBmp.asImageBitmap(),
                         contentDescription = doc.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

@@ -105,7 +105,9 @@ object AppPreferences {
             libraryGridView = prefs.getBoolean("libraryGridView", false),
             importantLockEnabled = prefs.getBoolean("importantLockEnabled", false),
             captureResolutionId = prefs.getString("captureResolutionId", "") ?: "",
-            savedGoogleDriveEmail = prefs.getString("savedGoogleDriveEmail", "") ?: ""
+            savedGoogleDriveEmail = prefs.getString("savedGoogleDriveEmail", "") ?: "",
+            customSaveTreeUri = prefs.getString("customSaveTreeUri", "") ?: "",
+            customSaveFolderLabel = prefs.getString("customSaveFolderLabel", "") ?: ""
         )
     }
 
@@ -154,6 +156,8 @@ object AppPreferences {
             .putBoolean("importantLockEnabled", settings.importantLockEnabled)
             .putString("captureResolutionId", settings.captureResolutionId)
             .putString("savedGoogleDriveEmail", settings.savedGoogleDriveEmail)
+            .putString("customSaveTreeUri", settings.customSaveTreeUri)
+            .putString("customSaveFolderLabel", settings.customSaveFolderLabel)
             .apply()
     }
 

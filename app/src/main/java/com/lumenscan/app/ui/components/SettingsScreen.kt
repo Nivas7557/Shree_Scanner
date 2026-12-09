@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.MenuBook
@@ -79,7 +80,9 @@ fun SettingsScreen(
     backupBusy: Boolean = false,
     onExportBackupZip: () -> Unit = {},
     onRestoreBackupZip: () -> Unit = {},
-    onOpenQuickStartGuide: () -> Unit = {}
+    onOpenQuickStartGuide: () -> Unit = {},
+    onPickCustomSaveFolder: () -> Unit = {},
+    onResetSaveFolder: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val glossPalette = LocalGlossPalette.current
@@ -177,6 +180,61 @@ fun SettingsScreen(
                                 onClick = { onSettingsChange(settings.copy(defaultQuality = q)) },
                                 label = { Text(q.label, maxLines = 1) }
                             )
+                        }
+                    }
+
+                    // Default Save Location (Custom SAF Folder or Built-in Downloads/Gallery)
+                    val hasCustomSave = settings.customSaveTreeUri.isNotBlank()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (settings.darkTheme) Color.White.copy(alpha = 0.05f)
+                                else Color.Black.copy(alpha = 0.03f)
+                            )
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = dynamicAccent, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "Default Save Location",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                        }
+                        Text(
+                            text = if (hasCustomSave) {
+                                "Custom folder: ${settings.customSaveFolderLabel.ifBlank { "Selected Folder" }}"
+                            } else {
+                                "Default: PDF/ZIP → Downloads/LumenScan · JPG → Pictures/LumenScan"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = onPickCustomSaveFolder,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = dynamicAccentDeep)
+                            ) {
+                                Text(
+                                    text = if (hasCustomSave) "Change Folder" else "Choose Save Folder",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                            if (hasCustomSave) {
+                                OutlinedButton(
+                                    onClick = onResetSaveFolder,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text("Reset Default", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
                         }
                     }
                 }
