@@ -25,9 +25,13 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,6 +55,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.RotateLeft
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -66,7 +72,6 @@ import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewColumn
@@ -158,6 +163,7 @@ fun FilterStudioScreen(
     onSelectPage: (Int) -> Unit,
     onMovePage: (Int, Int) -> Unit,
     onEditCrop: (Int) -> Unit,
+    onRotatePageLeft: (Int) -> Unit = {},
     onRotatePage: (Int) -> Unit,
     onDeletePage: (Int) -> Unit,
     onAddPage: () -> Unit,
@@ -186,16 +192,31 @@ fun FilterStudioScreen(
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
     var confirmDeletePageIndex by remember { mutableStateOf<Int?>(null) }
 
-    val previewBitmap = remember(activePage.processedPath) {
-        BitmapFactory.decodeFile(activePage.processedPath)
-    }
-    val originalBitmap = remember(activePage.sourcePath, activePage.rotation) {
-        ScanStorage.decodeSampledBitmap(activePage.sourcePath, 1400)?.let { raw ->
-            val rot = NativeScannerEngine.rotateBitmap(raw, activePage.rotation)
-            if (rot !== raw) raw.recycle()
-            rot
+    // Async background bitmap decoding eliminates UI frame drops when swiping between pages!
+    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(activePage.processedPath) {
+        val decoded = withContext(Dispatchers.IO) {
+            ScanStorage.decodeSampledBitmap(activePage.processedPath, 2200)
+                ?: BitmapFactory.decodeFile(activePage.processedPath)
         }
+        previewBitmap = decoded
     }
+    var originalBitmap by remember(activePage.id) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(activePage.sourcePath, activePage.rotation) {
+        val decoded = withContext(Dispatchers.IO) {
+            ScanStorage.decodeSampledBitmap(activePage.sourcePath, 1400)?.let { raw ->
+                val rot = NativeScannerEngine.rotateBitmap(raw, activePage.rotation)
+                if (rot !== raw) raw.recycle()
+                rot
+            }
+        }
+        originalBitmap = decoded
+    }
+    val currentActiveIndex by androidx.compose.runtime.rememberUpdatedState(activeIndex)
+    val currentPageCount by androidx.compose.runtime.rememberUpdatedState(pages.size)
+    val currentOnSelectPage by androidx.compose.runtime.rememberUpdatedState(onSelectPage)
+    val currentSplitCompare by androidx.compose.runtime.rememberUpdatedState(splitCompareMode)
+    val currentProcessing by androidx.compose.runtime.rememberUpdatedState(processingFilter)
     // Pixel-aligned warped Original bitmap generated on-demand for Split-Curtain Compare
     var alignedOriginalBitmap by remember(activePage.id) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(splitCompareMode, activePage.id, activePage.mesh, activePage.rotation, activePage.flatbedDewarp, activePage.fineStraightenDeg) {
@@ -262,10 +283,52 @@ fun FilterStudioScreen(
                 .fillMaxWidth()
                 .background(if (darkTheme) Color(0xFF05070C) else Color(0xFFE2E8F0))
                 .pointerInput(Unit) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        val nextZoom = (zoomScale * zoom).coerceIn(1f, 4f)
-                        zoomScale = nextZoom
-                        panOffset = if (nextZoom <= 1.02f) Offset.Zero else panOffset + pan
+                    // Unified gesture handler:
+                    // - 2-finger pinch zoom & zoomed pan
+                    // - Smooth 1-finger Left/Right swipe to flip pages when at 1x zoom (and not in Split Compare!)
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var swipeDx = 0f
+                        var swipeDy = 0f
+                        var wasMultiTouch = false
+                        do {
+                            val event = awaitPointerEvent()
+                            val activePointers = event.changes.count { it.pressed }
+                            if (activePointers >= 2) {
+                                wasMultiTouch = true
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                if (zoomChange != 1f || panChange != Offset.Zero) {
+                                    val nextZoom = (zoomScale * zoomChange).coerceIn(1f, 4f)
+                                    zoomScale = nextZoom
+                                    panOffset = if (nextZoom <= 1.02f) Offset.Zero else panOffset + panChange
+                                    event.changes.forEach { it.consume() }
+                                }
+                            } else if (activePointers == 1 && !wasMultiTouch) {
+                                val panChange = event.calculatePan()
+                                if (zoomScale > 1.03f) {
+                                    panOffset += panChange
+                                    event.changes.forEach { it.consume() }
+                                } else if (!currentSplitCompare && currentPageCount > 1 && !currentProcessing) {
+                                    swipeDx += panChange.x
+                                    swipeDy += panChange.y
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+
+                        if (!wasMultiTouch && zoomScale <= 1.03f && !currentSplitCompare && !currentProcessing && currentPageCount > 1) {
+                            if (kotlin.math.abs(swipeDx) > 85f &&
+                                kotlin.math.abs(swipeDx) > kotlin.math.abs(swipeDy) * 1.3f
+                            ) {
+                                if (swipeDx < 0f && currentActiveIndex < currentPageCount - 1) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    currentOnSelectPage(currentActiveIndex + 1)
+                                } else if (swipeDx > 0f && currentActiveIndex > 0) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    currentOnSelectPage(currentActiveIndex - 1)
+                                }
+                            }
+                        }
                     }
                 }
                 .pointerInput(Unit) {
@@ -795,7 +858,8 @@ fun FilterStudioScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     OverlayToolTile(Icons.Default.Crop, "Crop") { onEditCrop(activeIndex) }
-                                    OverlayToolTile(Icons.AutoMirrored.Filled.RotateRight, "Rotate") { onRotatePage(activeIndex) }
+                                    OverlayToolTile(Icons.AutoMirrored.Filled.RotateLeft, "Rotate L") { onRotatePageLeft(activeIndex) }
+                                    OverlayToolTile(Icons.AutoMirrored.Filled.RotateRight, "Rotate R") { onRotatePage(activeIndex) }
                                     OverlayToolTile(Icons.Default.Description, "Word View") { onOpenWordView() }
                                     OverlayToolTile(Icons.Default.TextFields, "OCR Text") { onExtractOcrText() }
                                     OverlayToolTile(Icons.Default.Draw, "Sign") { onOpenSignatureTool() }

@@ -75,6 +75,12 @@ object NativeScannerEngine {
         maskH: Int
     ): FloatArray
 
+    // Keeps user's 4 corners 100% locked and traces ONLY intermediate side curve points between them
+    external fun nativeTraceEdgeCurvesFromCorners(
+        bitmap: Bitmap,
+        corners: FloatArray
+    ): FloatArray
+
     // Evaluates nearby paper border gradient for orientation-aware magnetic snapping & manual green-alignment feedback
     // handleType: 0=TL, 1=TR, 2=BR, 3=BL, 4=Top, 5=Right, 6=Bottom, 7=Left
     // edgeDirX/edgeDirY: normalized tangent vector of the tilted edge (0,0 = auto axis-aligned fallback)
@@ -293,6 +299,66 @@ object NativeScannerEngine {
     suspend fun detectEdgesWithAi(bitmap: Bitmap): EdgeMesh {
         val neuralMask = NeuralDocumentSegmenter.segmentDocumentMask(bitmap)
         return detectEdges(bitmap, neuralMask)
+    }
+
+    // Step 1 of 2-Step AI: Detects clean 4 primary paper corners FIRST (no intermediate clutter)
+    suspend fun detect4CornersWithAi(bitmap: Bitmap): EdgeMesh {
+        val full = detectEdgesWithAi(bitmap)
+        return EdgeMesh(corners = full.corners)
+    }
+
+    // Step 2 of 2-Step AI: Keeps the user's 4 corners 100% LOCKED and runs C++ Viterbi edge tracing
+    // ONLY along the 4 sides between those exact fixed corners to place remaining curve/edge points!
+    fun traceEdgeCurvesKeepingCorners(bitmap: Bitmap, lockedMesh: EdgeMesh): EdgeMesh {
+        if (lockedMesh.corners.size != 4) return lockedMesh
+        val rgba = ensureArgb8888(bitmap)
+        val cArr = FloatArray(8)
+        for (i in 0 until 4) {
+            cArr[i * 2] = lockedMesh.corners[i].x
+            cArr[i * 2 + 1] = lockedMesh.corners[i].y
+        }
+        val raw = nativeTraceEdgeCurvesFromCorners(rgba, cArr)
+        if (rgba !== bitmap) rgba.recycle()
+        if (raw.size < 12) return lockedMesh
+
+        // Always keep original locked corner NormPoint instances (preserving IDs & exact floats)
+        val corners = lockedMesh.corners
+        var cursor = 8
+        fun readSide(): List<NormPoint> {
+            if (cursor >= raw.size) return emptyList()
+            val count = raw[cursor++].roundToInt().coerceIn(0, 16)
+            val pts = ArrayList<NormPoint>(count)
+            for (i in 0 until count) {
+                if (cursor + 1 >= raw.size) break
+                pts.add(NormPoint(x = raw[cursor], y = raw[cursor + 1]))
+                cursor += 2
+            }
+            return pts
+        }
+
+        val rawTop = readSide()
+        val rawRight = readSide()
+        val rawBottom = readSide()
+        val rawLeft = readSide()
+
+        // Preserve curve knots on genuinely bent sides; keep 1 exact midpoint handle on flat sides
+        // so user immediately sees intermediate edge points placed cleanly between their 4 corners!
+        fun ensureSidePoints(a: NormPoint, b: NormPoint, traced: List<NormPoint>): List<NormPoint> {
+            val refined = refineEdgeStraightOrCurve(a, b, traced)
+            return if (refined.isNotEmpty()) {
+                refined
+            } else {
+                listOf(NormPoint(x = (a.x + b.x) * 0.5f, y = (a.y + b.y) * 0.5f))
+            }
+        }
+
+        return EdgeMesh(
+            corners = corners,
+            topPoints = ensureSidePoints(corners[0], corners[1], rawTop),
+            rightPoints = ensureSidePoints(corners[1], corners[2], rawRight),
+            bottomPoints = ensureSidePoints(corners[2], corners[3], rawBottom),
+            leftPoints = ensureSidePoints(corners[3], corners[0], rawLeft)
+        )
     }
 
     // Runs C++ hybrid AI paper detection + per-side straight-vs-curve classifier -> Smart Adaptive EdgeMesh

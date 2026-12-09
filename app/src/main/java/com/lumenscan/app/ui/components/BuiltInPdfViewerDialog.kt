@@ -109,10 +109,9 @@ fun BuiltInPdfViewerDialog(
                     quality = quality,
                     pageSetup = pageSetup
                 )
-                val pages = PdfUtils.renderPdfFileToBitmaps(file, maxPages = 24)
+                val pages = PdfUtils.renderPdfFileToBitmaps(file, maxPages = 60)
                 file to pages
             }
-            renderedPages.forEach { it.recycle() }
             pdfFile = generatedFile
             fileSizeBytes = generatedFile.length()
             renderedPages = bitmaps
@@ -125,7 +124,7 @@ fun BuiltInPdfViewerDialog(
 
     DisposableEffect(Unit) {
         onDispose {
-            renderedPages.forEach { it.recycle() }
+            renderedPages = emptyList()
         }
     }
 

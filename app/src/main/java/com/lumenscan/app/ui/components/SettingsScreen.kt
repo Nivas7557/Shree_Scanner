@@ -253,9 +253,9 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("Auto Detect Page Edges", style = MaterialTheme.typography.titleSmall)
+                            Text("Auto AI Edge Detection", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                text = "Automatically finds document corners on capture & import.",
+                                text = "Run AI automatically on capture. When OFF, opens with clean 4 corners — tap AI anytime.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

@@ -444,10 +444,10 @@ inline float tinyNeuralEdgeScore(
     return 1.0f / (1.0f + std::exp(-logit));
 }
 
-// Dual-Scale Retinex Paper Illumination Estimator (Printer Pro v3):
-// Combines a tight 1/4-res morphological illumination map with a broader macro envelope so
-// wide hand shadows & fold creases vanish into snow-white flatbed paper while dark tables
-// or bold headlines never pull paper midtones gray.
+// Wide-Envelope Paper Illumination Estimator (Natural Flatbed v4):
+// Uses a broad morphological paper-envelope (~7% of page width) + global paper-floor clamp so
+// uneven lighting and broad shadows smooth out to clean white paper while large photos, logos,
+// shaded table headers, and colored boxes NEVER get pulled into the background or washed out!
 void estimateLocalPaperBg(
     const std::vector<float>& gray,
     int dw,
@@ -456,12 +456,14 @@ void estimateLocalPaperBg(
     int& lw,
     int& lh
 ) {
-    const int ds = 4;
+    const int ds = 6;
     lw = std::max(16, dw / ds);
     lh = std::max(16, dh / ds);
 
-    // Downsample taking max of each 4x4 block (immediately suppresses thin black ink strokes)
+    // Downsample taking 90th-percentile-like max of each 6x6 block (suppresses ink strokes cleanly)
     std::vector<float> sub(lw * lh, 255.0f);
+    std::vector<float> histSamples;
+    histSamples.reserve(lw * lh);
     for (int y = 0; y < lh; ++y) {
         int sy0 = y * ds;
         int sy1 = std::min(dh, sy0 + ds);
@@ -476,11 +478,21 @@ void estimateLocalPaperBg(
                 }
             }
             sub[y * lw + x] = m;
+            histSamples.push_back(m);
         }
     }
 
-    // Tight morphological dilation (tracks local crease & shadow transitions tightly)
-    int maxR = std::max(3, std::min(lw, lh) / 48);
+    // Compute a safe global paper brightness floor (75th percentile of bright blocks) so
+    // large dark photos/banners cannot drag local paper illumination down and invert colors
+    float globalPaperFloor = 135.0f;
+    if (!histSamples.empty()) {
+        size_t pIdx = (histSamples.size() * 75) / 100;
+        std::nth_element(histSamples.begin(), histSamples.begin() + pIdx, histSamples.end());
+        globalPaperFloor = clampf(histSamples[pIdx] * 0.72f, 92.0f, 215.0f);
+    }
+
+    // Broad morphological dilation (~6.5% of shorter page edge) bridges over logos, stamps, and photo boxes
+    int maxR = std::max(5, std::min(lw, lh) / 15);
     std::vector<float> dilH(lw * lh, 255.0f);
     for (int y = 0; y < lh; ++y) {
         for (int x = 0; x < lw; ++x) {
@@ -504,23 +516,22 @@ void estimateLocalPaperBg(
                 float v = dilH[k * lw + x];
                 if (v > m) m = v;
             }
-            dilV[y * lw + x] = m;
+            dilV[y * lw + x] = std::max(m, globalPaperFloor);
         }
     }
 
-    // Smooth dual-scale illumination field via integral box filters (eliminates halos & creases)
+    // Wide smooth illumination field via dual integral box filters (zero dark halos around objects!)
     std::vector<double> integ;
     buildIntegral(dilV, lw, lh, integ);
-    int smoothFineR = std::max(3, std::min(lw, lh) / 40);
-    int smoothCoarseR = std::max(smoothFineR + 2, std::min(lw, lh) / 14);
+    int smoothFineR = std::max(5, std::min(lw, lh) / 16);
+    int smoothCoarseR = std::max(smoothFineR + 3, std::min(lw, lh) / 7);
     bgLow.assign(lw * lh, 255.0f);
     for (int y = 0; y < lh; ++y) {
         for (int x = 0; x < lw; ++x) {
             float fineV = static_cast<float>(queryIntegralMean(integ, lw, lh, x, y, smoothFineR));
             float coarseV = static_cast<float>(queryIntegralMean(integ, lw, lh, x, y, smoothCoarseR));
-            // Blend upward toward local paper sheen without letting dark filled blocks drag bg down
-            float blended = std::max(fineV, fineV * 0.65f + coarseV * 0.35f);
-            bgLow[y * lw + x] = std::max(68.0f, blended);
+            float blended = std::max(globalPaperFloor, fineV * 0.55f + coarseV * 0.45f);
+            bgLow[y * lw + x] = std::max(85.0f, blended);
         }
     }
 }
@@ -1221,20 +1232,15 @@ void levelSlantedTextBands(
     warpedRGB = std::move(flatRGB);
 }
 
-// Smart Flatbed Rim Cleaner:
-// Flood-removes dark desk/shadow AND warm cream/beige rim strips touching the outer 4.8% border
-// while stopping immediately at crisp printed ink strokes, vivid colored stamps, or pure white paper!
+// Safe Outer Rim Fringe Cleaner (2px crop anti-alias cleanup only):
+// Removes only the razor-thin 2px warp boundary fringe without eating page numbers, borders, or stamps!
 void cleanOuterBorderShadows(
     std::vector<float>& filteredRGB,
-    const std::vector<float>& origGray,
+    const std::vector<float>& /* origGray */,
     int dw,
     int dh
 ) {
-    int marginX = std::max(10, static_cast<int>(dw * 0.048f));
-    int marginY = std::max(10, static_cast<int>(dh * 0.048f));
-
-    // Step 1: Remove thin outer 3px black crop fringe unconditionally
-    int hardRim = std::max(3, std::min(dw, dh) / 360);
+    int hardRim = 2;
     for (int y = 0; y < dh; ++y) {
         for (int x = 0; x < dw; ++x) {
             if (x < hardRim || x >= dw - hardRim || y < hardRim || y >= dh - hardRim) {
@@ -1242,77 +1248,6 @@ void cleanOuterBorderShadows(
                 filteredRGB[idx] = 255.0f;
                 filteredRGB[idx + 1] = 255.0f;
                 filteredRGB[idx + 2] = 255.0f;
-            }
-        }
-    }
-
-    // Step 2: Flood-fill connected non-white border smudges inward up to 4.8% margin
-    // Cleans warm tan/yellowish aged rim edges while protecting vivid stamps and sharp ink
-    std::vector<uint8_t> visited(dw * dh, 0);
-    std::queue<int> q;
-
-    auto isBorderSmudge = [&](int x, int y) -> bool {
-        if (x >= marginX && x < dw - marginX && y >= marginY && y < dh - marginY) return false;
-        int idx = (y * dw + x) * 3;
-        float r = filteredRGB[idx], g = filteredRGB[idx + 1], b = filteredRGB[idx + 2];
-        float lum = 0.299f * r + 0.587f * g + 0.114f * b;
-        // Already clean white paper -> stop flood here
-        if (lum >= 244.0f) return false;
-        // Protect dark printed text & vivid saturated pen/stamp ink
-        float chroma = std::max(r, std::max(g, b)) - std::min(r, std::min(g, b));
-        if (chroma >= 62.0f || (chroma >= 26.0f && lum < 155.0f)) return false;
-        if (lum <= 115.0f) return false;
-        if (x > 1 && x < dw - 2 && y > 1 && y < dh - 2) {
-            float gx = std::fabs(origGray[y * dw + (x + 1)] - origGray[y * dw + (x - 1)]);
-            float gy = std::fabs(origGray[(y + 1) * dw + x] - origGray[(y - 1) * dw + x]);
-            if (gx + gy > 44.0f && lum < 165.0f) return false;
-        }
-        return true;
-    };
-
-    // Seed flood-fill from just inside hardRim on all 4 sides
-    auto trySeed = [&](int x, int y) {
-        if (x < 0 || x >= dw || y < 0 || y >= dh) return;
-        int p = y * dw + x;
-        if (!visited[p] && isBorderSmudge(x, y)) {
-            visited[p] = 1;
-            q.push(p);
-        }
-    };
-
-    // Seed flood-fill across the outer 1.5% strip on all 4 sides to erase yellow/gray paper rim lines cleanly
-    int seedRim = std::max(hardRim + 6, std::min(dw, dh) / 72);
-    for (int r = hardRim; r <= seedRim; ++r) {
-        for (int x = hardRim; x < dw - hardRim; ++x) {
-            trySeed(x, r);
-            trySeed(x, dh - 1 - r);
-        }
-        for (int y = hardRim; y < dh - hardRim; ++y) {
-            trySeed(r, y);
-            trySeed(dw - 1 - r, y);
-        }
-    }
-
-    const int dx4[4] = {1, -1, 0, 0};
-    const int dy4[4] = {0, 0, 1, -1};
-    while (!q.empty()) {
-        int cur = q.front();
-        q.pop();
-        int cx = cur % dw;
-        int cy = cur / dw;
-        int cIdx = cur * 3;
-        filteredRGB[cIdx] = 255.0f;
-        filteredRGB[cIdx + 1] = 255.0f;
-        filteredRGB[cIdx + 2] = 255.0f;
-
-        for (int k = 0; k < 4; ++k) {
-            int nx = cx + dx4[k];
-            int ny = cy + dy4[k];
-            if (nx < 0 || nx >= dw || ny < 0 || ny >= dh) continue;
-            int np = ny * dw + nx;
-            if (!visited[np] && isBorderSmudge(nx, ny)) {
-                visited[np] = 1;
-                q.push(np);
             }
         }
     }
@@ -3014,11 +2949,8 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
         }
     }
 
-    // Stage 2: Per-Band Linear Line-Leveling (flattens folded/slanted middle lines to 0.00 deg horizontal!)
-    // Skipped if user explicitly set a manual Fine Straighten angle so manual control stays exact.
-    if (flatbedDewarp == JNI_TRUE && filterMode != 0 && std::fabs(manualSkewDeg) < 0.05f) {
-        levelSlantedTextBands(warpedRGB, gray, dw, dh);
-    }
+    // Stage 2: Preserve exact projective geometry from Stage 1 (global deskew already applied cleanly;
+    // skipping non-linear 3-band parabolic shear prevents wavy text, bent tables, and double-resampling blur!)
 
     // Stage 3: Precompute Per-Channel RGB Local Paper Background (eliminates blue/yellow/grey paper tint!)
     // + Sauvola Variance Integral for spotless speckle-free B&W Crisp
@@ -3074,66 +3006,62 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
             float outR = r, outG = g, outB = b;
 
             if (filterMode == 5) {
-                // PRINTER PRO v5 (Per-Channel RGB Retinex + Official Seal & Blue-Pen Shield):
-                // Independently neutralizes blue/yellow/grey tinted paper to 100% pure snow-white (chroma -> 0)
-                // while keeping genuine blue/green pen handwriting & purple/red stamps crisp and vivid!
-                float bgR = std::max(54.0f, sampleLowResBg(localBgR, bgW, bgH, x, y, dw, dh));
-                float bgG = std::max(54.0f, sampleLowResBg(localBgG, bgW, bgH, x, y, dw, dh));
-                float bgB = std::max(54.0f, sampleLowResBg(localBgB, bgW, bgH, x, y, dw, dh));
+                // PRINTER PRO v6 (Natural Flatbed Preservation + Gentle Illumination Cleanup):
+                // Uses wide illumination envelope + luminance-anchored white balance so:
+                // 1) Yellow/grey paper shadows brighten smoothly into clean white flatbed paper
+                // 2) Thin fonts, Telugu glyphs, pencil notes, shaded tables, logos & photos stay 100% natural!
+                float bgL = std::max(85.0f, sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh));
+                float bgR = std::max(85.0f, sampleLowResBg(localBgR, bgW, bgH, x, y, dw, dh));
+                float bgG = std::max(85.0f, sampleLowResBg(localBgG, bgW, bgH, x, y, dw, dh));
+                float bgB = std::max(85.0f, sampleLowResBg(localBgB, bgW, bgH, x, y, dw, dh));
 
-                float rRat = r / bgR;
-                float gRat = g / bgG;
-                float bRat = b / bgB;
+                // 55% per-channel paper cast neutralization + 45% luminance anchor prevents color inversion on photos/boxes
+                float effBgR = bgR * 0.55f + bgL * 0.45f;
+                float effBgG = bgG * 0.55f + bgL * 0.45f;
+                float effBgB = bgB * 0.55f + bgL * 0.45f;
+
+                float rRat = r / effBgR;
+                float gRat = g / effBgG;
+                float bRat = b / effBgB;
 
                 float nr = clampf(rRat * 255.0f, 0.0f, 255.0f);
                 float ng = clampf(gRat * 255.0f, 0.0f, 255.0f);
                 float nb = clampf(bRat * 255.0f, 0.0f, 255.0f);
 
+                float normLuma = 0.299f * nr + 0.587f * ng + 0.114f * nb;
                 float maxC = std::max(nr, std::max(ng, nb));
                 float minC = std::min(nr, std::min(ng, nb));
                 float normChroma = maxC - minC;
 
-                // Blend luminance ratio with minimum-channel ratio so light blue/purple ink strokes stay crisp
-                float lumaRatio = (0.299f * rRat + 0.587f * gRat + 0.114f * bRat);
-                float minRatio = std::min(rRat, std::min(gRat, bRat));
-                float ratio = (normChroma > 16.0f)
-                    ? (lumaRatio * 0.62f + minRatio * 0.38f)
-                    : lumaRatio;
+                // Gentle white-floor lift ONLY on bright neutral paper (preserves subtle light grays & shading!)
+                float paperLift = clampf((normLuma - 222.0f) / 24.0f, 0.0f, 1.0f);
+                float neutralFactor = clampf((22.0f - normChroma) / 14.0f, 0.0f, 1.0f);
+                float whiteBlend = paperLift * paperLift * (3.0f - 2.0f * paperLift) * neutralFactor;
 
-                if (ratio >= 0.875f && normChroma < 16.0f) {
-                    // Pure snow-white flatbed paper (zero blue/yellow tint, zero crease shadow)
-                    outR = 255.0f;
-                    outG = 255.0f;
-                    outB = 255.0f;
-                } else {
-                    // Laser jet-black printed typography curve (anti-aliased, preserves fine serifs)
-                    float tBlack = clampf((ratio - 0.48f) / 0.395f, 0.0f, 1.0f);
-                    float smoothBlack = tBlack * tBlack * (3.0f - 2.0f * tBlack);
-                    float inkGray = 6.0f + smoothBlack * 249.0f;
+                // Gentle single contrast curve: deepens dark ink naturally while keeping midtones & thin strokes intact
+                auto toneCurve = [](float v) -> float {
+                    float t = clampf(v / 255.0f, 0.0f, 1.0f);
+                    // Mild S-curve blended only 35% with linear so gradients, photos & thin strokes never crush!
+                    float s = t * t * (3.0f - 2.0f * t);
+                    float y = t * 0.65f + s * 0.35f;
+                    // Gentle crisp ink pull at bottom + clean brightness at top
+                    return clampf((y - 0.03f) / 0.94f * 255.0f, 0.0f, 255.0f);
+                };
 
-                    // Smooth chromatic ink & stamp preservation (activates ONLY on true relative chroma vs paper!)
-                    float cw = clampf((normChroma - 15.0f) / 16.0f, 0.0f, 1.0f);
-                    cw = cw * cw * (3.0f - 2.0f * cw);
-                    if (ratio >= 0.915f) {
-                        float fade = clampf((0.955f - ratio) / 0.040f, 0.0f, 1.0f);
-                        cw *= fade;
-                    }
+                float tr = toneCurve(nr);
+                float tg = toneCurve(ng);
+                float tb = toneCurve(nb);
 
-                    if (cw > 0.005f) {
-                        float meanC = (nr + ng + nb) / 3.0f;
-                        // Rich, legible pen & rubber-stamp color without glowing cyan smudges
-                        float colR = clampf(meanC + (nr - meanC) * 1.38f - 8.0f, 0.0f, 255.0f);
-                        float colG = clampf(meanC + (ng - meanC) * 1.38f - 8.0f, 0.0f, 255.0f);
-                        float colB = clampf(meanC + (nb - meanC) * 1.38f - 8.0f, 0.0f, 255.0f);
-                        outR = inkGray + (colR - inkGray) * cw;
-                        outG = inkGray + (colG - inkGray) * cw;
-                        outB = inkGray + (colB - inkGray) * cw;
-                    } else {
-                        outR = inkGray;
-                        outG = inkGray;
-                        outB = inkGray;
-                    }
-                }
+                // Subtle saturation fidelity for colored pens, stamps, logos & photos (zero artificial neon!)
+                float meanC = (tr + tg + tb) / 3.0f;
+                float satBoost = (normChroma > 14.0f) ? 1.12f : 0.92f;
+                float cr = clampf(meanC + (tr - meanC) * satBoost, 0.0f, 255.0f);
+                float cg = clampf(meanC + (tg - meanC) * satBoost, 0.0f, 255.0f);
+                float cb = clampf(meanC + (tb - meanC) * satBoost, 0.0f, 255.0f);
+
+                outR = cr + (255.0f - cr) * whiteBlend;
+                outG = cg + (255.0f - cg) * whiteBlend;
+                outB = cb + (255.0f - cb) * whiteBlend;
             } else if (filterMode == 6) {
                 // AI INK-PRESERVING OCR RENDER v3 (Per-Channel RGB Normalized):
                 // Eliminates colored paper casts while making blue/green/purple cursive handwriting just as
@@ -3255,19 +3183,17 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
         }
     }
 
-    // Stage 5: Eliminate dark desk/shadow smudges along the outer page rim & isolated margin dust specks
+    // Stage 5: Safe 2px crop fringe cleanup (no 4.8% edge-eating flood-fill, no double S-curve crushing,
+    // and no dot-eating despeckle on Printer Pro so punctuation & Telugu glyphs stay 100% intact!)
     if (filterMode == 5 || filterMode == 2 || filterMode == 4) {
         cleanOuterBorderShadows(filteredRGB, gray, dw, dh);
+    }
+    if (filterMode == 2) {
         despeckleIsolatedDust(filteredRGB, dw, dh);
     }
 
-    // Stage 5b: Edge-directed Laser Stroke Polish for regenerated 600 DPI typography clarity in Printer Pro
-    if (filterMode == 5) {
-        polishLaserInkStrokes(filteredRGB, dw, dh);
-    }
-
-    // Stage 6: Halo-Free Edge-Aware Unsharp Mask + RGBA output write
-    float sharpAmt = clampf(sharpness / 100.0f, 0.0f, 1.0f) * 0.72f;
+    // Stage 6: Natural Halo-Free Edge-Aware Unsharp Mask + RGBA output write
+    float sharpAmt = clampf(sharpness / 100.0f, 0.0f, 1.0f) * 0.56f;
     if (filterMode == 6) sharpAmt = 0.16f; // Gentle clarity only for OCR
 
     for (int y = 0; y < dh; ++y) {
@@ -3290,9 +3216,9 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                     float blur = (filteredRGB[iU + c] + filteredRGB[iD + c] +
                                   filteredRGB[iL + c] + filteredRGB[iR + c] + 4.0f * center) * 0.125f;
                     float detail = center - blur;
-                    // Clamp detail to prevent bright white ringing halos around black text
-                    detail = clampf(detail, -38.0f, 32.0f);
-                    outP[c] = clampByte(center + detail * sharpAmt * 1.85f);
+                    // Tight clamp prevents bright white ringing halos around printed letters
+                    detail = clampf(detail, -24.0f, 22.0f);
+                    outP[c] = clampByte(center + detail * sharpAmt * 1.15f);
                 }
             } else {
                 outP[0] = clampByte(filteredRGB[idx]);
@@ -4149,6 +4075,286 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeFindBestNextEdgePo
     env->SetFloatArrayRegion(arr, 0, 4, out);
     return arr;
 }
+
+// 4-Corner-Locked AI Edge Curve Tracer:
+// Keeps the user's 4 primary corners [TL, TR, BR, BL] 100% FIXED and traces ONLY the curved/bent
+// intermediate border points along each of the 4 sides using Viterbi smooth-path dynamic programming
+// over signed paper-vs-background contrast!
+// Returns packed variable-length mesh array: [8 locked corner floats, topCount, topXY..., rightCount, ..., bottomCount, ..., leftCount, ...]
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeTraceEdgeCurvesFromCorners(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jobject bitmap,
+    jfloatArray cornersArr
+) {
+    auto makeLockedFallback = [&](const Pt c[4]) -> jfloatArray {
+        std::vector<jfloat> packed;
+        packed.reserve(24);
+        for (int i = 0; i < 4; ++i) {
+            packed.push_back(c[i].x);
+            packed.push_back(c[i].y);
+        }
+        for (int s = 0; s < 4; ++s) {
+            packed.push_back(1.0f);
+            packed.push_back(0.5f * (c[s].x + c[(s + 1) % 4].x));
+            packed.push_back(0.5f * (c[s].y + c[(s + 1) % 4].y));
+        }
+        jfloatArray arr = env->NewFloatArray(static_cast<jsize>(packed.size()));
+        env->SetFloatArrayRegion(arr, 0, static_cast<jsize>(packed.size()), packed.data());
+        return arr;
+    };
+
+    Pt lockedNorm[4] = {
+        {0.08f, 0.08f}, {0.92f, 0.08f}, {0.92f, 0.92f}, {0.08f, 0.92f}
+    };
+    if (cornersArr != nullptr && env->GetArrayLength(cornersArr) >= 8) {
+        jfloat* cRaw = env->GetFloatArrayElements(cornersArr, nullptr);
+        if (cRaw != nullptr) {
+            for (int i = 0; i < 4; ++i) {
+                lockedNorm[i] = {cRaw[i * 2], cRaw[i * 2 + 1]};
+            }
+            env->ReleaseFloatArrayElements(cornersArr, cRaw, JNI_ABORT);
+        }
+    }
+
+    AndroidBitmapInfo info;
+    void* pixels = nullptr;
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
+        info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
+        AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        return makeLockedFallback(lockedNorm);
+    }
+
+    const int sw = static_cast<int>(info.width);
+    const int sh = static_cast<int>(info.height);
+    const int stride = static_cast<int>(info.stride);
+    const uint8_t* srcBytes = static_cast<const uint8_t*>(pixels);
+
+    const float scale = std::min(1.0f, 440.0f / std::max(sw, sh));
+    const int w = std::max(80, static_cast<int>(sw * scale));
+    const int h = std::max(80, static_cast<int>(sh * scale));
+
+    std::vector<float> rR(w * h), rG(w * h), rB(w * h), luma(w * h);
+    for (int y = 0; y < h; ++y) {
+        int sy = std::min(sh - 1, static_cast<int>((y + 0.5f) * sh / h));
+        const uint8_t* row = srcBytes + sy * stride;
+        for (int x = 0; x < w; ++x) {
+            int sx = std::min(sw - 1, static_cast<int>((x + 0.5f) * sw / w));
+            const uint8_t* p = row + sx * 4;
+            int idx = y * w + x;
+            rR[idx] = p[0];
+            rG[idx] = p[1];
+            rB[idx] = p[2];
+            luma[idx] = 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2];
+        }
+    }
+    AndroidBitmap_unlockPixels(env, bitmap);
+
+    // Light 3x3 smoothing on luminance for stable perpendicular gradient tracing
+    std::vector<float> smL(w * h);
+    for (int y = 0; y < h; ++y) {
+        int ym = std::max(0, y - 1), yp = std::min(h - 1, y + 1);
+        for (int x = 0; x < w; ++x) {
+            int xm = std::max(0, x - 1), xp = std::min(w - 1, x + 1);
+            smL[y * w + x] = (
+                luma[ym * w + xm] + 2.0f * luma[ym * w + x] + luma[ym * w + xp] +
+                2.0f * luma[y * w + xm] + 4.0f * luma[y * w + x] + 2.0f * luma[y * w + xp] +
+                luma[yp * w + xm] + 2.0f * luma[yp * w + x] + luma[yp * w + xp]
+            ) * (1.0f / 16.0f);
+        }
+    }
+
+    auto sampleIdx = [&](float fx, float fy) -> int {
+        int ix = std::max(0, std::min(w - 1, static_cast<int>(fx + 0.5f)));
+        int iy = std::max(0, std::min(h - 1, static_cast<int>(fy + 0.5f)));
+        return iy * w + ix;
+    };
+
+    Pt quadPx[4];
+    float polyCx = 0.0f, polyCy = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        quadPx[i] = {lockedNorm[i].x * w, lockedNorm[i].y * h};
+        polyCx += quadPx[i].x * 0.25f;
+        polyCy += quadPx[i].y * 0.25f;
+    }
+
+    const int numSteps = 24;
+    const int searchR = std::max(14, std::min(w, h) / 11);
+    const int numStates = searchR * 2 + 1;
+
+    std::vector<Pt> sideFinalInterior[4];
+
+    for (int s = 0; s < 4; ++s) {
+        Pt a = quadPx[s];
+        Pt b = quadPx[(s + 1) % 4];
+        float dx = b.x - a.x;
+        float dy = b.y - a.y;
+        float segLen = std::hypot(dx, dy);
+        if (segLen < 18.0f) {
+            sideFinalInterior[s].push_back({
+                0.5f * (lockedNorm[s].x + lockedNorm[(s + 1) % 4].x),
+                0.5f * (lockedNorm[s].y + lockedNorm[(s + 1) % 4].y)
+            });
+            continue;
+        }
+
+        // Inward unit normal pointing toward the page interior
+        float nx = -dy / segLen;
+        float ny = dx / segLen;
+        float mx = 0.5f * (a.x + b.x);
+        float my = 0.5f * (a.y + b.y);
+        if ((polyCx - mx) * nx + (polyCy - my) * ny < 0.0f) {
+            nx = -nx;
+            ny = -ny;
+        }
+
+        // Viterbi dynamic programming anchored at d=0 at t=0 and t=1 (user's exact corners!)
+        std::vector<float> dpPrev(numStates, -1e9f);
+        std::vector<float> dpCurr(numStates, -1e9f);
+        std::vector<int> backPtr((numSteps + 1) * numStates, searchR);
+        dpPrev[searchR] = 0.0f;
+
+        for (int step = 1; step <= numSteps; ++step) {
+            float t = static_cast<float>(step) / static_cast<float>(numSteps);
+            float bx = a.x + dx * t;
+            float by = a.y + dy * t;
+            std::fill(dpCurr.begin(), dpCurr.end(), -1e9f);
+
+            int dMin = (step == numSteps) ? 0 : -searchR;
+            int dMax = (step == numSteps) ? 0 : searchR;
+
+            for (int d = dMin; d <= dMax; ++d) {
+                int st = d + searchR;
+                float qx = bx + nx * static_cast<float>(d);
+                float qy = by + ny * static_cast<float>(d);
+
+                float edgeScore = 0.0f;
+                if (step < numSteps && qx >= 3.0f && qx <= w - 4.0f && qy >= 3.0f && qy <= h - 4.0f) {
+                    int in1 = sampleIdx(qx + nx * 2.2f, qy + ny * 2.2f);
+                    int out1 = sampleIdx(qx - nx * 2.2f, qy - ny * 2.2f);
+                    int in2 = sampleIdx(qx + nx * 4.2f, qy + ny * 4.2f);
+                    int out2 = sampleIdx(qx - nx * 4.2f, qy - ny * 4.2f);
+
+                    float inL = 0.55f * smL[in1] + 0.45f * smL[in2];
+                    float outL = 0.55f * smL[out1] + 0.45f * smL[out2];
+                    float colDiff = std::max(
+                        std::fabs(rR[in1] - rR[out1]),
+                        std::max(std::fabs(rG[in1] - rG[out1]), std::fabs(rB[in1] - rB[out1]))
+                    );
+                    float signedJump = (inL - outL) * 0.70f + colDiff * 0.55f;
+                    // Mild pull toward straight chord when contrast is weak so straight edges never wiggle!
+                    edgeScore = std::min(signedJump, 58.0f) - 0.55f * std::fabs(static_cast<float>(d));
+                }
+
+                float bestVal = -1e9f;
+                int bestPrev = searchR;
+                int pStart = std::max(0, st - 4);
+                int pEnd = std::min(numStates - 1, st + 4);
+                for (int ps = pStart; ps <= pEnd; ++ps) {
+                    float dd = static_cast<float>(st - ps);
+                    float val = dpPrev[ps] + edgeScore - 2.6f * dd * dd;
+                    if (val > bestVal) {
+                        bestVal = val;
+                        bestPrev = ps;
+                    }
+                }
+                dpCurr[st] = bestVal;
+                backPtr[step * numStates + st] = bestPrev;
+            }
+            dpPrev.swap(dpCurr);
+        }
+
+        // Backtrack optimal normal offsets d[0..numSteps]
+        std::vector<float> dTrace(numSteps + 1, 0.0f);
+        int curSt = searchR;
+        for (int step = numSteps; step >= 0; --step) {
+            dTrace[step] = static_cast<float>(curSt - searchR);
+            if (step > 0) curSt = backPtr[step * numStates + curSt];
+        }
+        // Gentle 3-tap smooth on interior offsets
+        std::vector<float> dSmooth = dTrace;
+        for (int step = 1; step < numSteps; ++step) {
+            dSmooth[step] = 0.25f * dTrace[step - 1] + 0.50f * dTrace[step] + 0.25f * dTrace[step + 1];
+        }
+
+        // Build traced polyline points
+        std::vector<Pt> tracePts(numSteps + 1);
+        float maxDev = 0.0f;
+        for (int step = 0; step <= numSteps; ++step) {
+            float t = static_cast<float>(step) / static_cast<float>(numSteps);
+            tracePts[step] = {
+                a.x + dx * t + nx * dSmooth[step],
+                a.y + dy * t + ny * dSmooth[step]
+            };
+            maxDev = std::max(maxDev, std::fabs(dSmooth[step]));
+        }
+
+        // Recursive RDP knot selection (up to 3 interior knots per side for curved edges; 1 clean midpoint for flat edges)
+        std::vector<int> knotIdx = {0, numSteps};
+        const float minCurveTol = std::max(2.6f, segLen * 0.011f);
+        if (maxDev >= minCurveTol) {
+            for (int iter = 0; iter < 3; ++iter) {
+                std::sort(knotIdx.begin(), knotIdx.end());
+                int bestK = -1;
+                float bestErr = minCurveTol;
+                for (size_t k = 0; k + 1 < knotIdx.size(); ++k) {
+                    int i0 = knotIdx[k], i1 = knotIdx[k + 1];
+                    if (i1 - i0 < 4) continue;
+                    Pt p0 = tracePts[i0], p1 = tracePts[i1];
+                    float sdx = p1.x - p0.x, sdy = p1.y - p0.y;
+                    float sl = std::max(1e-3f, std::hypot(sdx, sdy));
+                    for (int i = i0 + 2; i <= i1 - 2; ++i) {
+                        float err = std::fabs((tracePts[i].x - p0.x) * (-sdy) + (tracePts[i].y - p0.y) * sdx) / sl;
+                        if (err > bestErr) {
+                            bestErr = err;
+                            bestK = i;
+                        }
+                    }
+                }
+                if (bestK < 0) break;
+                knotIdx.push_back(bestK);
+            }
+            std::sort(knotIdx.begin(), knotIdx.end());
+        }
+
+        if (knotIdx.size() > 2) {
+            for (size_t idx = 1; idx + 1 < knotIdx.size(); ++idx) {
+                const Pt& pt = tracePts[knotIdx[idx]];
+                sideFinalInterior[s].push_back({
+                    clampf(pt.x / static_cast<float>(w), -0.10f, 1.10f),
+                    clampf(pt.y / static_cast<float>(h), -0.10f, 1.10f)
+                });
+            }
+        } else {
+            // Flat straight side: place 1 clean exact midpoint between the locked corners
+            sideFinalInterior[s].push_back({
+                0.5f * (lockedNorm[s].x + lockedNorm[(s + 1) % 4].x),
+                0.5f * (lockedNorm[s].y + lockedNorm[(s + 1) % 4].y)
+            });
+        }
+    }
+
+    // Pack exact untouched locked corners + newly traced interior edge points
+    std::vector<jfloat> packed;
+    packed.reserve(12 + 32);
+    for (int i = 0; i < 4; ++i) {
+        packed.push_back(lockedNorm[i].x);
+        packed.push_back(lockedNorm[i].y);
+    }
+    for (int s = 0; s < 4; ++s) {
+        packed.push_back(static_cast<jfloat>(sideFinalInterior[s].size()));
+        for (const auto& pt : sideFinalInterior[s]) {
+            packed.push_back(pt.x);
+            packed.push_back(pt.y);
+        }
+    }
+
+    jfloatArray res = env->NewFloatArray(static_cast<jsize>(packed.size()));
+    env->SetFloatArrayRegion(res, 0, static_cast<jsize>(packed.size()), packed.data());
+    return res;
+}
+
 
 
 

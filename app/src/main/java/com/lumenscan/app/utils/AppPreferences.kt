@@ -88,7 +88,7 @@ object AppPreferences {
             defaultFilter = filter,
             defaultQuality = quality,
             flatbedDewarp = prefs.getBoolean("flatbedDewarp", true),
-            autoDetectEdges = prefs.getBoolean("autoDetectEdges", true),
+            autoDetectEdges = prefs.getBoolean("autoDetectEdges", false),
             magnetSnapEnabled = prefs.getBoolean("magnetSnapEnabled", true),
             defaultDocPrefix = prefs.getString("defaultDocPrefix", "Scanned Document") ?: "Scanned Document",
             defaultWatermark = prefs.getString("defaultWatermark", "") ?: "",

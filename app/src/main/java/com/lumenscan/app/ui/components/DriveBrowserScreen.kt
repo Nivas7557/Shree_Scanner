@@ -725,7 +725,9 @@ fun DriveBrowserScreen(
                                             val isPdf = file.mimeType == "application/pdf"
                                             val bmps = withContext(Dispatchers.IO) {
                                                 if (isPdf) PdfUtils.renderPdfFileToBitmaps(tmp, 8)
-                                                else listOfNotNull(BitmapFactory.decodeFile(tmp.absolutePath))
+                                                else listOfNotNull(
+                                                    com.lumenscan.app.utils.ScanStorage.decodeSampledBitmapWithExif(tmp.absolutePath, 2200)
+                                                )
                                             }
                                             tmp.delete()
                                             previewBitmaps = bmps
@@ -750,7 +752,9 @@ fun DriveBrowserScreen(
                                             val isPdf = file.mimeType == "application/pdf"
                                             val bmps = withContext(Dispatchers.IO) {
                                                 if (isPdf) PdfUtils.renderPdfFileToBitmaps(tmp, 10)
-                                                else listOfNotNull(BitmapFactory.decodeFile(tmp.absolutePath))
+                                                else listOfNotNull(
+                                                    com.lumenscan.app.utils.ScanStorage.decodeSampledBitmapWithExif(tmp.absolutePath, 2600)
+                                                )
                                             }
                                             tmp.delete()
                                             if (bmps.isNotEmpty()) {
@@ -950,7 +954,7 @@ fun DriveBrowserScreen(
                                             val isPdf = file.mimeType == "application/pdf"
                                             val bmps = withContext(Dispatchers.IO) {
                                                 if (isPdf) PdfUtils.renderPdfFileToBitmaps(tmp, 8)
-                                                else listOfNotNull(BitmapFactory.decodeFile(tmp.absolutePath))
+                                                else listOfNotNull(com.lumenscan.app.utils.ScanStorage.decodeSampledBitmapWithExif(tmp.absolutePath, 2200))
                                             }
                                             tmp.delete()
                                             previewBitmaps = bmps
@@ -975,7 +979,7 @@ fun DriveBrowserScreen(
                                             val isPdf = file.mimeType == "application/pdf"
                                             val bmps = withContext(Dispatchers.IO) {
                                                 if (isPdf) PdfUtils.renderPdfFileToBitmaps(tmp, 10)
-                                                else listOfNotNull(BitmapFactory.decodeFile(tmp.absolutePath))
+                                                else listOfNotNull(com.lumenscan.app.utils.ScanStorage.decodeSampledBitmapWithExif(tmp.absolutePath, 2600))
                                             }
                                             tmp.delete()
                                             if (bmps.isNotEmpty()) {

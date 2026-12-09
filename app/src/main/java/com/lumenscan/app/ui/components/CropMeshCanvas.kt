@@ -18,6 +18,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -34,7 +35,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.RotateLeft
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
@@ -49,7 +53,9 @@ import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -57,6 +63,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -131,19 +138,30 @@ fun CropMeshCanvas(
     scanningEdges: Boolean = false,
     canUndo: Boolean = false,
     canRedo: Boolean = false,
+    pageIndex: Int = 0,
+    totalPages: Int = 1,
+    isIdCardPair: Boolean = false,
+    cornersReadyForCurveAi: Boolean = false,
+    onCornerManuallyAdjusted: () -> Unit = {},
+    onSelectPage: (Int) -> Unit = {},
+    onSkipAll: () -> Unit = {},
+    onDeleteCurrentPage: () -> Unit = {},
     onMagnetToggle: (Boolean) -> Unit,
     onMeshChange: (EdgeMesh) -> Unit,
     onRecordCheckpoint: (String) -> Unit = {},
     onUndo: () -> Unit = {},
     onRedo: () -> Unit = {},
     onAutoDetect: () -> Unit,
-    onRotate: () -> Unit,
+    onAutoDetectCurvesOnly: () -> Unit = onAutoDetect,
+    onAiRedetectCorners: () -> Unit = onAutoDetect,
+    onRotateLeft: () -> Unit = {},
+    onRotateRight: () -> Unit,
     onApply: () -> Unit
 ) {
     var addPointMode by remember { mutableStateOf(false) }
-    var isFullFrame by remember { mutableStateOf(false) }
-    var selectedNode by remember { mutableStateOf<Pair<EdgeSide, String>?>(null) }
-    var selectedSegment by remember { mutableStateOf<Pair<EdgeSide, Int>?>(null) }
+    var isFullFrame by remember(pageIndex) { mutableStateOf(false) }
+    var selectedNode by remember(pageIndex) { mutableStateOf<Pair<EdgeSide, String>?>(null) }
+    var selectedSegment by remember(pageIndex) { mutableStateOf<Pair<EdgeSide, Int>?>(null) }
     var activeHandle by remember { mutableStateOf<ActiveHandle?>(null) }
     var loupeNorm by remember { mutableStateOf<Offset?>(null) }
     var pointerScreenPos by remember { mutableStateOf<Offset?>(null) }
@@ -154,6 +172,7 @@ fun CropMeshCanvas(
     var justCompletedAiScan by remember { mutableStateOf(false) }
     var wasScanning by remember { mutableStateOf(false) }
     var steppingPoint by remember { mutableStateOf(false) }
+    var confirmDeleteBatchPage by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     // Tracks which corners (0..3) are verified aligned on a true paper edge so they stay glowing green
@@ -165,6 +184,11 @@ fun CropMeshCanvas(
     val currentOnRecordCheckpoint by rememberUpdatedState(onRecordCheckpoint)
     val currentAddMode by rememberUpdatedState(addPointMode)
     val currentMagnetEnabled by rememberUpdatedState(magnetEnabled)
+    val currentOnCornerAdjusted by rememberUpdatedState(onCornerManuallyAdjusted)
+    val currentPageIndex by rememberUpdatedState(pageIndex)
+    val currentTotalPages by rememberUpdatedState(totalPages)
+    val currentOnSelectPage by rememberUpdatedState(onSelectPage)
+    val currentIsBusy by rememberUpdatedState(scanningEdges || applying)
 
     val imageBitmap = remember(sourceBitmap) { sourceBitmap.asImageBitmap() }
     val density = LocalDensity.current
@@ -415,8 +439,12 @@ fun CropMeshCanvas(
                         }
                     }
                     .pointerInput(imageRect, sourceBitmap) {
+                        var swipeAccumX = 0f
+                        var swipeAccumY = 0f
                         detectDragGestures(
                             onDragStart = { start ->
+                                swipeAccumX = 0f
+                                swipeAccumY = 0f
                                 val m = currentMesh
                                 var bestHandle: ActiveHandle? = null
                                 var bestDist = 80f
@@ -447,6 +475,7 @@ fun CropMeshCanvas(
                                     selectedNode = node.side to node.id
                                 } else if (bestHandle is ActiveHandle.Corner) {
                                     selectedNode = null
+                                    currentOnCornerAdjusted()
                                 }
                                 if (bestHandle != null) {
                                     currentOnRecordCheckpoint("Adjust Crop")
@@ -458,6 +487,21 @@ fun CropMeshCanvas(
                                 }
                             },
                             onDragEnd = {
+                                if (activeHandle == null && !currentIsBusy && currentTotalPages > 1) {
+                                    if (kotlin.math.abs(swipeAccumX) > 95f &&
+                                        kotlin.math.abs(swipeAccumX) > kotlin.math.abs(swipeAccumY) * 1.35f
+                                    ) {
+                                        if (swipeAccumX < 0f && currentPageIndex < currentTotalPages - 1) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            currentOnSelectPage(currentPageIndex + 1)
+                                        } else if (swipeAccumX > 0f && currentPageIndex > 0) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            currentOnSelectPage(currentPageIndex - 1)
+                                        }
+                                    }
+                                }
+                                swipeAccumX = 0f
+                                swipeAccumY = 0f
                                 activeHandle = null
                                 loupeNorm = null
                                 pointerScreenPos = null
@@ -465,14 +509,24 @@ fun CropMeshCanvas(
                                 lastLockedMagnetPos = null
                             },
                             onDragCancel = {
+                                swipeAccumX = 0f
+                                swipeAccumY = 0f
                                 activeHandle = null
                                 loupeNorm = null
                                 pointerScreenPos = null
                                 edgeAlignedNow = false
                                 lastLockedMagnetPos = null
                             },
-                            onDrag = { change, _ ->
-                                val handle = activeHandle ?: return@detectDragGestures
+                            onDrag = { change, dragAmount ->
+                                val handle = activeHandle
+                                if (handle == null) {
+                                    // Non-handle drag in multi-page batch crop -> accumulate smooth page swipe!
+                                    if (currentTotalPages > 1 && !currentIsBusy) {
+                                        swipeAccumX += dragAmount.x
+                                        swipeAccumY += dragAmount.y
+                                    }
+                                    return@detectDragGestures
+                                }
                                 change.consume()
                                 val pos = change.position
                                 val rawNorm = toNorm(pos)
@@ -824,6 +878,138 @@ fun CropMeshCanvas(
                 }
             }
 
+            // Multi-Page Batch Crop Strip: < Page 1 / N > + Delete Blurry Shot + Skip All (swipeable!)
+            if (totalPages > 1) {
+                var barDragX = 0f
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .pointerInput(pageIndex, totalPages, isBusyScanning) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { barDragX = 0f },
+                                onDragEnd = {
+                                    if (!isBusyScanning && kotlin.math.abs(barDragX) > 60f) {
+                                        if (barDragX < 0f && pageIndex < totalPages - 1) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSelectPage(pageIndex + 1)
+                                        } else if (barDragX > 0f && pageIndex > 0) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSelectPage(pageIndex - 1)
+                                        }
+                                    }
+                                    barDragX = 0f
+                                },
+                                onHorizontalDrag = { _, dragAmount -> barDragX += dragAmount }
+                            )
+                        },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Left/Center Page Switcher Pill (< Page 1 / N >)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xD80A111F))
+                            .border(1.dp, glossPalette.accent.copy(alpha = 0.55f), RoundedCornerShape(50))
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        IconButton(
+                            enabled = pageIndex > 0 && !isBusyScanning,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectPage(pageIndex - 1)
+                            },
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = "Previous page",
+                                tint = if (pageIndex > 0) Color.White else Color.White.copy(alpha = 0.3f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Text(
+                            text = if (isIdCardPair && totalPages == 2) {
+                                if (pageIndex == 0) "ID Front · 1/2" else "ID Back · 2/2"
+                            } else {
+                                "Page ${pageIndex + 1} / $totalPages"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                        IconButton(
+                            enabled = pageIndex < totalPages - 1 && !isBusyScanning,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectPage(pageIndex + 1)
+                            },
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "Next page",
+                                tint = if (pageIndex < totalPages - 1) Color.White else Color.White.copy(alpha = 0.3f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    // Right Actions: Delete blurry shot + Skip All fast-track
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (!isIdCardPair) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xD80A111F))
+                                    .border(1.dp, LumenRose.copy(alpha = 0.6f), CircleShape)
+                                    .clickable(enabled = !isBusyScanning) {
+                                        confirmDeleteBatchPage = true
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = "Delete page",
+                                    tint = LumenRose,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xD80A111F))
+                                .border(1.dp, Color.White.copy(alpha = 0.32f), RoundedCornerShape(50))
+                                .clickable(enabled = !isBusyScanning) { onSkipAll() }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.SkipNext,
+                                contentDescription = "Skip All",
+                                tint = glossPalette.accent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Skip All",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+
             // Live Top Status Pill: AI Scanning Sweep / AI Dewarping / Out-of-Frame Smart Fill / Emerald Edge Lock
             val hasExtendedCorner = remember(mesh) {
                 mesh.corners.any { it.x < -0.002f || it.x > 1.002f || it.y < -0.002f || it.y > 1.002f }
@@ -837,7 +1023,7 @@ fun CropMeshCanvas(
             }
             val statusText = when {
                 applying -> "AI Dewarping & Enhancing…"
-                scanningEdges -> "AI Scanning Paper Contours…"
+                scanningEdges -> if (cornersReadyForCurveAi) "AI Fitting Edge Curves…" else "AI Detecting 4 Corners…"
                 justCompletedAiScan -> "AI Locked · ${mesh.totalPointCount} pts"
                 edgeAlignedNow && magnetEnabled -> "Edge Snapped"
                 edgeAlignedNow -> "Edge Aligned"
@@ -850,7 +1036,7 @@ fun CropMeshCanvas(
                 exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.9f),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 10.dp)
+                    .padding(top = if (totalPages > 1) 46.dp else 10.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -1131,7 +1317,14 @@ fun CropMeshCanvas(
                                 alignedCorners = emptySet()
                                 isFullFrame = false
                                 addPointMode = false
-                                onAutoDetect()
+                                // Smart 2-Step AI:
+                                // - If 4 corners are already fixed/adjusted -> LOCK those 4 corners & trace ONLY edge curves!
+                                // - Otherwise -> detect the 4 primary paper corners first!
+                                if (cornersReadyForCurveAi) {
+                                    onAutoDetectCurvesOnly()
+                                } else {
+                                    onAutoDetect()
+                                }
                             }
                             .padding(horizontal = 9.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1139,19 +1332,19 @@ fun CropMeshCanvas(
                     ) {
                         Icon(
                             Icons.Default.DocumentScanner,
-                            contentDescription = "AI Scan",
-                            tint = glossPalette.accent,
+                            contentDescription = if (cornersReadyForCurveAi) "AI Fit Curves" else "AI Find 4 Corners",
+                            tint = if (cornersReadyForCurveAi) LumenEmerald else glossPalette.accent,
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = "AI",
+                            text = if (cornersReadyForCurveAi) "AI+" else "AI",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = if (cornersReadyForCurveAi) LumenEmerald else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1
                         )
                     }
 
-                    // 2. Crop Mode List-Up Popup (ONLY Crop Geometry Modes: AI Auto Curve / 4-Point Flat / Full Frame)
+                    // 2. Crop Mode List-Up Popup (Curve-Only AI / Re-detect 4 Corners / 4-Point Flat / Full Frame)
                     Box(modifier = Modifier.weight(1f)) {
                         Row(
                             modifier = Modifier
@@ -1207,13 +1400,28 @@ fun CropMeshCanvas(
                             shape = RoundedCornerShape(16.dp),
                             containerColor = glossPalette.panelBottom.copy(alpha = 0.98f),
                             border = BorderStroke(1.dp, glossPalette.rimTop),
-                            modifier = Modifier.width(236.dp)
+                            modifier = Modifier.width(246.dp)
                         ) {
                             CropModePopupItem(
-                                icon = Icons.Default.AutoFixHigh,
-                                title = "AI Smart Fit",
-                                subtitle = "Straight on flat edges · curves only where bent",
+                                icon = Icons.Default.Timeline,
+                                title = "AI Fit Curves (Lock Corners)",
+                                subtitle = "Keeps your 4 corners fixed · fits side bends",
                                 selected = !isFullFrame && !isPure4Flat,
+                                accent = LumenEmerald,
+                                onClick = {
+                                    showModePopup = false
+                                    selectedNode = null
+                                    alignedCorners = emptySet()
+                                    isFullFrame = false
+                                    addPointMode = false
+                                    onAutoDetectCurvesOnly()
+                                }
+                            )
+                            CropModePopupItem(
+                                icon = Icons.Default.AutoFixHigh,
+                                title = "AI Re-detect 4 Corners",
+                                subtitle = "Find fresh 4 paper corners from scratch",
+                                selected = false,
                                 accent = glossPalette.accent,
                                 onClick = {
                                     showModePopup = false
@@ -1221,7 +1429,7 @@ fun CropMeshCanvas(
                                     alignedCorners = emptySet()
                                     isFullFrame = false
                                     addPointMode = false
-                                    onAutoDetect()
+                                    onAiRedetectCorners()
                                 }
                             )
                             CropModePopupItem(
@@ -1298,7 +1506,7 @@ fun CropMeshCanvas(
                         )
                     }
 
-                    // 4. Edge Magnet Toggle (Outside right on the main bar!)
+                    // 4. Edge Magnet Toggle
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(16.dp))
@@ -1333,31 +1541,40 @@ fun CropMeshCanvas(
                         )
                     }
 
-                    // 5. Rotate (Always visible, zero clipping!)
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                            .clickable(enabled = !isBusyScanning) { onRotate() },
-                        contentAlignment = Alignment.Center
+                    // 5. Compact Undo / Redo right on Row 1 (leaves generous bottom room for L/R Rotate + Points!)
+                    IconButton(
+                        enabled = canUndo && !isBusyScanning && !steppingPoint,
+                        onClick = {
+                            selectedNode = null
+                            alignedCorners = emptySet()
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onUndo()
+                        },
+                        modifier = Modifier.size(30.dp)
                     ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.RotateRight,
-                            contentDescription = "Rotate 90°",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(17.dp)
-                        )
+                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", modifier = Modifier.size(17.dp))
+                    }
+                    IconButton(
+                        enabled = canRedo && !isBusyScanning && !steppingPoint,
+                        onClick = {
+                            selectedNode = null
+                            alignedCorners = emptySet()
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onRedo()
+                        },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", modifier = Modifier.size(17.dp))
                     }
 
                     // 6. Contextual Delete when a curve point is selected
                     if (selectedNode != null) {
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(LumenRose.copy(alpha = 0.16f))
-                                .border(1.dp, LumenRose.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                                .border(1.dp, LumenRose.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
                                 .clickable {
                                     val (side, id) = selectedNode!!
                                     currentOnRecordCheckpoint("Delete Crop Point")
@@ -1371,12 +1588,12 @@ fun CropMeshCanvas(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete point", tint = LumenRose, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.Delete, contentDescription = "Delete point", tint = LumenRose, modifier = Modifier.size(15.dp))
                         }
                     }
                 }
 
-                // Bottom Action Row: Undo / Redo / [- N pts +] AI Stepper + Dewarp & Next
+                // Bottom Action Row: [↺ Rotate Left] [- N pts +] [↻ Rotate Right]  +  [Dewarp & Next / Done]
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1384,32 +1601,32 @@ fun CropMeshCanvas(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        IconButton(
-                            enabled = canUndo && !isBusyScanning && !steppingPoint,
-                            onClick = {
-                                selectedNode = null
-                                alignedCorners = emptySet()
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onUndo()
-                            },
-                            modifier = Modifier.size(32.dp)
+                        // Rotate Left (-90° instant, preserves exact crop mesh!)
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(
+                                    if (darkTheme) Color.White.copy(alpha = 0.08f)
+                                    else Color.Black.copy(alpha = 0.05f)
+                                )
+                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(11.dp))
+                                .clickable(enabled = !isBusyScanning && !steppingPoint) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onRotateLeft()
+                                },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", modifier = Modifier.size(18.dp))
+                            Icon(
+                                Icons.AutoMirrored.Filled.RotateLeft,
+                                contentDescription = "Rotate Left 90°",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(17.dp)
+                            )
                         }
-                        IconButton(
-                            enabled = canRedo && !isBusyScanning && !steppingPoint,
-                            onClick = {
-                                selectedNode = null
-                                alignedCorners = emptySet()
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onRedo()
-                            },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", modifier = Modifier.size(18.dp))
-                        }
+
                         val hasCurvedBends = remember(mesh) {
                             val c = mesh.corners
                             if (c.size != 4) false else {
@@ -1443,7 +1660,6 @@ fun CropMeshCanvas(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .padding(start = 2.dp)
                                 .clip(RoundedCornerShape(50))
                                 .background(
                                     if (darkTheme) Color.White.copy(alpha = 0.08f)
@@ -1469,19 +1685,19 @@ fun CropMeshCanvas(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     }
                                 },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(26.dp)
                             ) {
                                 Icon(
                                     Icons.Default.Remove,
                                     contentDescription = "Decrease AI edge point",
                                     tint = if (canRemovePt) MaterialTheme.colorScheme.onSurface
                                     else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(horizontal = 4.dp)
+                                modifier = Modifier.padding(horizontal = 3.dp)
                             ) {
                                 Text(
                                     text = "${mesh.totalPointCount} pts",
@@ -1517,31 +1733,86 @@ fun CropMeshCanvas(
                                         }
                                     }
                                 },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(26.dp)
                             ) {
                                 Icon(
                                     Icons.Default.Add,
                                     contentDescription = "Add smart AI edge point",
                                     tint = if (canAddPt) glossPalette.accent
                                     else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }
+
+                        // Rotate Right (+90° instant, preserves exact crop mesh!)
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(
+                                    if (darkTheme) Color.White.copy(alpha = 0.08f)
+                                    else Color.Black.copy(alpha = 0.05f)
+                                )
+                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(11.dp))
+                                .clickable(enabled = !isBusyScanning && !steppingPoint) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onRotateRight()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.RotateRight,
+                                contentDescription = "Rotate Right 90°",
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
 
+                    val primaryLabel = when {
+                        applying -> " Processing…"
+                        totalPages > 1 && pageIndex < totalPages - 1 -> " Next (${pageIndex + 1}/$totalPages)"
+                        totalPages > 1 && isIdCardPair -> " Merge ID"
+                        totalPages > 1 -> " Done & Enhance"
+                        else -> " Dewarp & Next"
+                    }
                     Button(
                         onClick = onApply,
                         enabled = !isBusyScanning && !steppingPoint,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep)
                     ) {
-                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text(if (applying) " Processing…" else " Dewarp & Next", color = Color.White, maxLines = 1)
+                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Text(primaryLabel, color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
                 }
             }
         }
+    }
+
+    if (confirmDeleteBatchPage && totalPages > 1) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteBatchPage = false },
+            title = { Text("Delete Page ${pageIndex + 1}?") },
+            text = { Text("Remove this photo from the batch (${totalPages} pages)?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDeleteBatchPage = false
+                        onDeleteCurrentPage()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = LumenRose)
+                ) {
+                    Text("Delete", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteBatchPage = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

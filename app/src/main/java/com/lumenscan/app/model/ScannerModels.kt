@@ -77,6 +77,72 @@ data class EdgeMesh(
         }
     }
 
+    // Pure-math +90° clockwise coordinate rotation (0 ms, preserves exact corners, curves & segment modes!)
+    fun rotatedClockwise90(): EdgeMesh {
+        if (corners.size != 4) return this
+        fun rot(p: NormPoint) = p.copy(x = 1f - p.y, y = p.x)
+        val newCorners = listOf(
+            rot(corners[3]), // old BL -> new TL
+            rot(corners[0]), // old TL -> new TR
+            rot(corners[1]), // old TR -> new BR
+            rot(corners[2])  // old BR -> new BL
+        )
+        val remappedModes = segmentModes.entries.associate { (key, mode) ->
+            val parts = key.split(":")
+            if (parts.size == 2) {
+                val mappedSide = when (parts[0]) {
+                    EdgeSide.LEFT.name -> EdgeSide.TOP.name
+                    EdgeSide.TOP.name -> EdgeSide.RIGHT.name
+                    EdgeSide.RIGHT.name -> EdgeSide.BOTTOM.name
+                    EdgeSide.BOTTOM.name -> EdgeSide.LEFT.name
+                    else -> parts[0]
+                }
+                "$mappedSide:${parts[1]}" to mode
+            } else key to mode
+        }
+        return EdgeMesh(
+            corners = newCorners,
+            topPoints = leftPoints.map(::rot),
+            rightPoints = topPoints.map(::rot),
+            bottomPoints = rightPoints.map(::rot),
+            leftPoints = bottomPoints.map(::rot),
+            segmentModes = remappedModes
+        )
+    }
+
+    // Pure-math -90° counter-clockwise coordinate rotation (0 ms, preserves exact corners, curves & segment modes!)
+    fun rotatedCounterClockwise90(): EdgeMesh {
+        if (corners.size != 4) return this
+        fun rot(p: NormPoint) = p.copy(x = p.y, y = 1f - p.x)
+        val newCorners = listOf(
+            rot(corners[1]), // old TR -> new TL
+            rot(corners[2]), // old BR -> new TR
+            rot(corners[3]), // old BL -> new BR
+            rot(corners[0])  // old TL -> new BL
+        )
+        val remappedModes = segmentModes.entries.associate { (key, mode) ->
+            val parts = key.split(":")
+            if (parts.size == 2) {
+                val mappedSide = when (parts[0]) {
+                    EdgeSide.RIGHT.name -> EdgeSide.TOP.name
+                    EdgeSide.BOTTOM.name -> EdgeSide.RIGHT.name
+                    EdgeSide.LEFT.name -> EdgeSide.BOTTOM.name
+                    EdgeSide.TOP.name -> EdgeSide.LEFT.name
+                    else -> parts[0]
+                }
+                "$mappedSide:${parts[1]}" to mode
+            } else key to mode
+        }
+        return EdgeMesh(
+            corners = newCorners,
+            topPoints = rightPoints.map(::rot),
+            rightPoints = bottomPoints.map(::rot),
+            bottomPoints = leftPoints.map(::rot),
+            leftPoints = topPoints.map(::rot),
+            segmentModes = remappedModes
+        )
+    }
+
     companion object {
         fun segmentKey(side: EdgeSide, segIndex: Int): String = "${side.name}:$segIndex"
         // Default 8-point mesh inset cleanly from image border
@@ -268,7 +334,7 @@ data class AppSettings(
     val defaultFilter: FilterMode = FilterMode.PRINTER,
     val defaultQuality: PdfQuality = PdfQuality.HIGH,
     val flatbedDewarp: Boolean = true,
-    val autoDetectEdges: Boolean = true,
+    val autoDetectEdges: Boolean = false,
     val magnetSnapEnabled: Boolean = true,
     val defaultDocPrefix: String = "Scanned Document",
     val defaultWatermark: String = "",
@@ -293,7 +359,7 @@ data class ScanPage(
     val sourcePath: String,
     val processedPath: String,
     val rotation: Int = 0,
-    val mesh: EdgeMesh = EdgeMesh.default8Point(),
+    val mesh: EdgeMesh = EdgeMesh.default4Point(),
     val filter: FilterMode = FilterMode.PRINTER,
     val brightness: Float = 0f,
     val contrast: Float = 0f,

@@ -3,7 +3,9 @@ package com.lumenscan.app.utils
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.os.Build
+import androidx.exifinterface.media.ExifInterface
 import com.lumenscan.app.model.AppSettings
 import com.lumenscan.app.model.BackupCompressionMode
 import com.lumenscan.app.model.BackupDatePreset
@@ -80,6 +82,54 @@ object ScanStorage {
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         return BitmapFactory.decodeFile(path, decodeOpts)
+    }
+
+    // EXIF-aware sampled file decoder so imported cloud/gallery photos never OOM or appear sideways
+    fun decodeSampledBitmapWithExif(path: String, maxDim: Int = 2400): Bitmap? {
+        val decoded = decodeSampledBitmap(path, maxDim) ?: return null
+        val orientation = runCatching {
+            ExifInterface(path).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            else -> return decoded
+        }
+        val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+        if (rotated !== decoded) decoded.recycle()
+        return rotated
+    }
+
+    // Safely purges unreferenced temp image JPEGs (older than 10 min) not used by Library or active draft
+    fun cleanupOrphanedImages(context: Context): Int {
+        val imgDir = File(scansRoot(context), "images")
+        if (!imgDir.exists() || !imgDir.isDirectory) return 0
+        val referenced = HashSet<String>()
+        loadLibrary(context).forEach { doc ->
+            doc.pages.forEach { p ->
+                referenced.add(File(p.sourcePath).name)
+                referenced.add(File(p.processedPath).name)
+            }
+        }
+        loadDraft(context)?.pages?.forEach { p ->
+            referenced.add(File(p.sourcePath).name)
+            referenced.add(File(p.processedPath).name)
+        }
+        val safeCutoffMs = System.currentTimeMillis() - 10L * 60L * 1000L
+        var deleted = 0
+        imgDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.lastModified() < safeCutoffMs && file.name !in referenced) {
+                if (file.delete()) deleted++
+            }
+        }
+        return deleted
     }
 
     fun loadLibrary(context: Context): List<SavedDocument> {

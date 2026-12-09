@@ -116,7 +116,12 @@ import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
 import com.lumenscan.app.utils.CameraResolutionCatalog
+import com.lumenscan.app.utils.ScanStorage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -136,13 +141,18 @@ private enum class FlashState {
     TORCH
 }
 
+private data class BatchQueuedShot(
+    val filePath: String,
+    val thumb: Bitmap
+)
+
 @Composable
 fun CameraCaptureScreen(
     darkTheme: Boolean,
     selectedResolutionId: String = "",
     onSelectResolution: (String) -> Unit = {},
     onCapturedBitmap: (Bitmap) -> Unit,
-    onBatchFinished: (List<Bitmap>) -> Unit,
+    onBatchFinishedPaths: (List<String>) -> Unit,
     onIdCardCaptured: (Bitmap, Bitmap) -> Unit,
     onBookSpreadCaptured: (List<Bitmap>) -> Unit,
     onPickFilesClick: () -> Unit,
@@ -185,7 +195,8 @@ fun CameraCaptureScreen(
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var flashState by remember { mutableStateOf(FlashState.OFF) }
     var showGrid by remember { mutableStateOf(true) }
-    var autoCaptureEnabled by remember { mutableStateOf(true) }
+    // Default Auto-Capture OFF so user stays in full control during Single & Batch framing
+    var autoCaptureEnabled by remember { mutableStateOf(false) }
     var captureMode by remember { mutableStateOf(CaptureMode.SINGLE) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
 
@@ -193,12 +204,21 @@ fun CameraCaptureScreen(
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     val previewView = remember { PreviewView(context) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val ioScope = androidx.compose.runtime.rememberCoroutineScope()
 
-    val batchQueue = remember { mutableStateListOf<Bitmap>() }
+    val batchQueue = remember { mutableStateListOf<BatchQueuedShot>() }
     val batchFilmstripScroll = rememberScrollState()
     var idFrontBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var shutterFlashNonce by remember { mutableIntStateOf(0) }
     var showShutterFlash by remember { mutableStateOf(false) }
+
+    // Clean up any abandoned batch temp files if user leaves Camera without hitting Done
+    DisposableEffect(Unit) {
+        onDispose {
+            batchQueue.forEach { shot -> runCatching { File(shot.filePath).delete() } }
+            batchQueue.clear()
+        }
+    }
 
     // Inline Camera Toast for instant ON/OFF & mode shift confirmation
     var cameraToastText by remember { mutableStateOf<String?>(null) }
@@ -306,7 +326,23 @@ fun CameraCaptureScreen(
 
                     when (captureMode) {
                         CaptureMode.SINGLE -> onCapturedBitmap(finalBmp)
-                        CaptureMode.BATCH -> batchQueue.add(finalBmp)
+                        CaptureMode.BATCH -> {
+                            ioScope.launch {
+                                val queued = withContext(Dispatchers.IO) {
+                                    val savedPath = ScanStorage.saveBitmapFile(context, "src", finalBmp, 96)
+                                    val thumbScale = 180f / max(1, max(finalBmp.width, finalBmp.height))
+                                    val thumb = Bitmap.createScaledBitmap(
+                                        finalBmp,
+                                        max(48, (finalBmp.width * thumbScale).roundToInt()),
+                                        max(48, (finalBmp.height * thumbScale).roundToInt()),
+                                        true
+                                    )
+                                    finalBmp.recycle()
+                                    BatchQueuedShot(filePath = savedPath, thumb = thumb)
+                                }
+                                batchQueue.add(queued)
+                            }
+                        }
                         CaptureMode.ID_CARD -> {
                             val front = idFrontBitmap
                             if (front == null) {
@@ -832,7 +868,7 @@ fun CameraCaptureScreen(
                             .horizontalScroll(batchFilmstripScroll),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        batchQueue.forEachIndexed { index, bmp ->
+                        batchQueue.forEachIndexed { index, shot ->
                             Box(
                                 modifier = Modifier
                                     .size(width = 46.dp, height = 60.dp)
@@ -844,7 +880,7 @@ fun CameraCaptureScreen(
                                     )
                             ) {
                                 Image(
-                                    bitmap = bmp.asImageBitmap(),
+                                    bitmap = shot.thumb.asImageBitmap(),
                                     contentDescription = "Queued page ${index + 1}",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -859,8 +895,12 @@ fun CameraCaptureScreen(
                                 }
                                 IconButton(
                                     onClick = {
-                                        val removed = batchQueue.removeAt(index)
-                                        removed.recycle()
+                                        if (index in batchQueue.indices) {
+                                            val removed = batchQueue.removeAt(index)
+                                            ioScope.launch(Dispatchers.IO) {
+                                                runCatching { File(removed.filePath).delete() }
+                                            }
+                                        }
                                     },
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
@@ -877,7 +917,9 @@ fun CameraCaptureScreen(
                         onClick = {
                             if (batchQueue.isNotEmpty()) {
                                 val last = batchQueue.removeAt(batchQueue.lastIndex)
-                                last.recycle()
+                                ioScope.launch(Dispatchers.IO) {
+                                    runCatching { File(last.filePath).delete() }
+                                }
                             }
                         },
                         modifier = Modifier
@@ -895,9 +937,9 @@ fun CameraCaptureScreen(
 
                     Button(
                         onClick = {
-                            val pagesToProcess = batchQueue.toList()
+                            val pathsToProcess = batchQueue.map { it.filePath }
                             batchQueue.clear()
-                            onBatchFinished(pagesToProcess)
+                            onBatchFinishedPaths(pathsToProcess)
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep)
                     ) {
