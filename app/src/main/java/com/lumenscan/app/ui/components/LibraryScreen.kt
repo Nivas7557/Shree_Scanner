@@ -218,6 +218,7 @@ fun LibraryScreen(
     val haptic = LocalHapticFeedback.current
 
     var deletingDoc by remember { mutableStateOf<SavedDocument?>(null) }
+    var pendingShredTask by remember { mutableStateOf<Pair<Bitmap, () -> Unit>?>(null) }
     var unstarringDoc by remember { mutableStateOf<SavedDocument?>(null) }
     var expiryEditingDoc by remember { mutableStateOf<SavedDocument?>(null) }
     var customExpiryPickerDoc by remember { mutableStateOf<SavedDocument?>(null) }
@@ -736,7 +737,7 @@ fun LibraryScreen(
                                                         if (selectionMode) {
                                                             if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
                                                         } else {
-                                                            previewingDoc = doc
+                                                            onOpenExportHub(doc)
                                                         }
                                                     },
                                                     onCardLongClick = {
@@ -782,7 +783,7 @@ fun LibraryScreen(
                                                 if (selectionMode) {
                                                     if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
                                                 } else {
-                                                    previewingDoc = doc
+                                                    onOpenExportHub(doc)
                                                 }
                                             },
                                             onCardLongClick = {
@@ -838,7 +839,7 @@ fun LibraryScreen(
                                                 if (selectionMode) {
                                                     if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
                                                 } else {
-                                                    previewingDoc = doc
+                                                    onOpenExportHub(doc)
                                                 }
                                             },
                                             onCardLongClick = {
@@ -884,7 +885,7 @@ fun LibraryScreen(
                                         if (selectionMode) {
                                             if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
                                         } else {
-                                            previewingDoc = doc
+                                            onOpenExportHub(doc)
                                         }
                                     },
                                     onCardLongClick = {
@@ -2314,90 +2315,100 @@ fun LibraryScreen(
         )
     }
 
-    // Dialog 7: Bulk Delete Confirmation (Auto-Protects ⭐ Important files from bulk deletion!)
+    // Dialog 7: Bulk Delete Confirmation (Auto-Protects ⭐ Important files & shreds confirmed docs!)
     if (showBulkDeleteConfirm) {
         val chosen = selectedIds.mapNotNull { id -> documents.firstOrNull { it.id == id } }
         val protectedImportant = chosen.filter { it.isImportant }
         val deletableNormal = chosen.filterNot { it.isImportant }
-        AlertDialog(
-            onDismissRequest = { showBulkDeleteConfirm = false },
-            title = {
-                Text(
-                    if (deletableNormal.isEmpty()) "⭐ Important Scans Protected"
-                    else "Move ${deletableNormal.size} scan(s) to Expiry Bin?"
-                )
-            },
-            text = {
-                Text(
-                    when {
-                        deletableNormal.isEmpty() ->
-                            "All ${protectedImportant.size} selected scan(s) are marked ⭐ Important. Important files must be deleted individually with Android Screen Lock verification."
-                        protectedImportant.isNotEmpty() ->
-                            "Move ${deletableNormal.size} scan(s) to Expiry Bin?\n\n${protectedImportant.size} ⭐ Important scan(s) will be skipped and kept safe (delete them individually with screen lock)."
-                        else ->
-                            "Move ${deletableNormal.size} selected scan(s) to the Expiry Bin? You can restore them anytime before expiry."
-                    }
-                )
-            },
-            confirmButton = {
-                if (deletableNormal.isNotEmpty()) {
-                    Button(
-                        colors = ButtonDefaults.buttonColors(containerColor = LumenRose),
-                        onClick = {
-                            onDeleteDocuments(deletableNormal.map { it.id })
-                            showBulkDeleteConfirm = false
-                            selectionMode = false
-                            selectedIds.clear()
-                        }
-                    ) {
-                        Text("Move to Bin", color = Color.White)
-                    }
-                } else {
+        if (deletableNormal.isEmpty()) {
+            AlertDialog(
+                onDismissRequest = { showBulkDeleteConfirm = false },
+                title = { Text("⭐ Important Scans Protected") },
+                text = {
+                    Text("All ${protectedImportant.size} selected scan(s) are marked ⭐ Important. Important files must be deleted individually with Android Screen Lock verification.")
+                },
+                confirmButton = {
                     TextButton(onClick = { showBulkDeleteConfirm = false }) { Text("Got It") }
                 }
-            },
-            dismissButton = {
-                if (deletableNormal.isNotEmpty()) {
-                    TextButton(onClick = { showBulkDeleteConfirm = false }) { Text("Cancel") }
-                }
-            }
-        )
+            )
+        } else {
+            ShredDeleteConfirmDialog(
+                title = "Shred & Move ${deletableNormal.size} scan(s) to Bin?",
+                message = if (protectedImportant.isNotEmpty()) {
+                    "Shred & move ${deletableNormal.size} scan(s) to Expiry Bin?\n\n${protectedImportant.size} ⭐ Important scan(s) will be skipped and kept safe."
+                } else {
+                    "Shred & move ${deletableNormal.size} selected scan(s) to the Expiry Bin? You can restore them anytime before expiry."
+                },
+                darkTheme = darkTheme,
+                confirmLabel = "Shred & Delete",
+                onConfirmShred = {
+                    val idsToDelete = deletableNormal.map { it.id }
+                    val firstCoverPath = deletableNormal.firstOrNull()?.pages?.firstOrNull()?.processedPath
+                    showBulkDeleteConfirm = false
+                    selectionMode = false
+                    selectedIds.clear()
+                    scope.launch {
+                        val bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            if (idsToDelete.size == 1 && !firstCoverPath.isNullOrBlank()) {
+                                ScanStorage.decodeSampledBitmap(firstCoverPath, 1000)
+                            } else {
+                                null
+                            }
+                        } ?: createSyntheticPaperBitmap(
+                            title = "${idsToDelete.size} Scanned Documents",
+                            subtitle = deletableNormal.take(2).joinToString(" · ") { it.title },
+                            badge = "MOVE TO BIN"
+                        )
+                        pendingShredTask = bmp to { onDeleteDocuments(idsToDelete) }
+                    }
+                },
+                onDismiss = { showBulkDeleteConfirm = false }
+            )
+        }
     }
 
     // Dialog 8: Single Document Delete (⭐ Important requires Reconfirmation + Android Screen Lock!)
     val target = deletingDoc
     if (target != null) {
-        AlertDialog(
-            onDismissRequest = { deletingDoc = null },
-            title = {
-                Text(if (target.isImportant) "Delete ⭐ Important Scan?" else "Move scan to Expiry Bin?")
+        ShredDeleteConfirmDialog(
+            title = if (target.isImportant) "Delete ⭐ Important Scan?" else "Move scan to Expiry Bin?",
+            message = if (target.isImportant) {
+                "\"${target.title}\" is protected in ⭐ Important. Shredding it requires your Android Screen Lock (Fingerprint / PIN / Pattern) verification."
+            } else {
+                "Shred & move \"${target.title}\" to the Expiry Bin? You can restore it anytime before bin expiry."
             },
-            text = {
-                Text(
-                    if (target.isImportant) {
-                        "\"${target.title}\" is protected in ⭐ Important. Deleting it requires your Android Screen Lock (Fingerprint / PIN / Pattern) verification."
-                    } else {
-                        "Move \"${target.title}\" to the Expiry Bin? You can restore it anytime before bin expiry."
+            darkTheme = darkTheme,
+            confirmLabel = if (target.isImportant) "Verify & Shred" else "Shred & Delete",
+            onConfirmShred = {
+                deletingDoc = null
+                if (target.isImportant) {
+                    onRequestImportantDelete(target)
+                } else {
+                    val coverPath = target.pages.firstOrNull()?.processedPath
+                    scope.launch {
+                        val bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            coverPath?.let { ScanStorage.decodeSampledBitmap(it, 1000) }
+                        } ?: createSyntheticPaperBitmap(
+                            title = target.title,
+                            subtitle = "${target.pages.size} page(s) · Expiry Bin",
+                            badge = "LUMENSCAN"
+                        )
+                        pendingShredTask = bmp to { onDeleteDocument(target.id) }
                     }
-                )
-            },
-            confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = LumenRose),
-                    onClick = {
-                        deletingDoc = null
-                        if (target.isImportant) {
-                            onRequestImportantDelete(target)
-                        } else {
-                            onDeleteDocument(target.id)
-                        }
-                    }
-                ) {
-                    Text(if (target.isImportant) "Verify & Delete" else "Move to Bin", color = Color.White)
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { deletingDoc = null }) { Text("Cancel") }
+            onDismiss = { deletingDoc = null }
+        )
+    }
+
+    val activeShred = pendingShredTask
+    if (activeShred != null) {
+        FullscreenShredderModal(
+            bitmap = activeShred.first,
+            onFinished = {
+                val action = activeShred.second
+                pendingShredTask = null
+                action()
             }
         )
     }

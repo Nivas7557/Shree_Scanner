@@ -115,6 +115,8 @@ fun BuiltInPdfViewerDialog(
             pdfFile = generatedFile
             fileSizeBytes = generatedFile.length()
             renderedPages = bitmaps
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (e: Exception) {
             errorText = e.message ?: "Unable to render PDF preview."
         } finally {

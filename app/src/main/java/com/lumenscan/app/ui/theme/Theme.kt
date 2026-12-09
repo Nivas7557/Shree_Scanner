@@ -6,13 +6,19 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -30,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -412,9 +419,9 @@ fun GlossPanel(
 }
 
 /**
- * Fully transparent crystal-glass pill with a luminous glossy rim border,
- * used to float screen action titles ("Adjust Crop", "Filter Studio", "Export Document")
- * cleanly above the bottom dock without obscuring the scanned document underneath.
+ * High-contrast smoked crystal-glass pill with a luminous glossy rim border,
+ * designed to float screen action titles ("Adjust Crop", "Filter Studio", "Export Document")
+ * cleanly above the bottom dock and stay 100% legible even over bright white scanned pages.
  */
 @Composable
 fun GlossyStagePill(
@@ -427,47 +434,87 @@ fun GlossyStagePill(
     val accent = accentOverride ?: palette.accent
     val shape = RoundedCornerShape(50)
     val rimBrush = Brush.linearGradient(
-        colors = if (darkTheme) {
-            listOf(
-                Color.White.copy(alpha = 0.62f),
-                accent.copy(alpha = 0.58f),
-                Color.White.copy(alpha = 0.22f)
-            )
-        } else {
-            listOf(
-                Color.White.copy(alpha = 0.90f),
-                accent.copy(alpha = 0.55f),
-                Color(0xFF0F172A).copy(alpha = 0.18f)
-            )
-        }
+        colors = listOf(
+            Color.White.copy(alpha = 0.78f),
+            accent.copy(alpha = 0.72f),
+            Color.White.copy(alpha = 0.30f)
+        )
     )
-    val glassSheen = Brush.verticalGradient(
+    // Smoked obsidian liquid glass ensures crisp contrast over both pure white paper & dark canvases
+    val smokedGlassBg = Brush.verticalGradient(
         colors = if (darkTheme) {
-            listOf(Color.White.copy(alpha = 0.11f), Color.Transparent)
+            listOf(Color(0xD90A1424), Color(0xC6060C17))
         } else {
-            listOf(Color.White.copy(alpha = 0.34f), Color.White.copy(alpha = 0.08f))
+            listOf(Color(0xE00F1B2E), Color(0xCC091220))
         }
     )
 
     Box(
         modifier = modifier
+            .shadow(elevation = 8.dp, shape = shape, clip = false)
             .clip(shape)
-            .background(glassSheen)
+            .background(smokedGlassBg)
             .border(
-                width = 1.15.dp,
+                width = 1.2.dp,
                 brush = rimBrush,
                 shape = shape
             )
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = 14.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            color = if (darkTheme) Color.White.copy(alpha = 0.95f) else Color(0xFF0F172A),
+            color = Color.White,
             maxLines = 1
         )
     }
 }
+
+/**
+ * Ergonomic thumb-zone smoked crystal-glass Back button sitting on the left of the stage title pill line
+ * across Adjust Crop, Filter Studio, and Export Document.
+ */
+@Composable
+fun GlossyThumbBackButton(
+    onClick: () -> Unit,
+    darkTheme: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalGlossPalette.current
+    val rimBrush = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.78f),
+            palette.accent.copy(alpha = 0.72f),
+            Color.White.copy(alpha = 0.28f)
+        )
+    )
+    val smokedBg = Brush.verticalGradient(
+        colors = if (darkTheme) {
+            listOf(Color(0xD90A1424), Color(0xC6060C17))
+        } else {
+            listOf(Color(0xE00F1B2E), Color(0xCC091220))
+        }
+    )
+
+    Box(
+        modifier = modifier
+            .size(34.dp)
+            .shadow(elevation = 8.dp, shape = CircleShape, clip = false)
+            .clip(CircleShape)
+            .background(smokedBg)
+            .border(width = 1.15.dp, brush = rimBrush, shape = CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = "Back",
+            tint = Color.White,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
 

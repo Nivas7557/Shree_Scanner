@@ -3,6 +3,7 @@ package com.lumenscan.app.ui.components
 import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -117,6 +119,7 @@ import com.lumenscan.app.model.SegmentCurveMode
 import com.lumenscan.app.nativebridge.NativeScannerEngine
 import com.lumenscan.app.ui.theme.GlossPanel
 import com.lumenscan.app.ui.theme.GlossyStagePill
+import com.lumenscan.app.ui.theme.GlossyThumbBackButton
 import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenCyan
 import com.lumenscan.app.ui.theme.LumenEmerald
@@ -156,6 +159,8 @@ fun CropMeshCanvas(
     onSelectPage: (Int) -> Unit = {},
     onSkipAll: () -> Unit = {},
     onDeleteCurrentPage: () -> Unit = {},
+    onRetakeCurrentPage: () -> Unit = {},
+    onBack: () -> Unit = {},
     onMagnetToggle: (Boolean) -> Unit,
     onMeshChange: (EdgeMesh) -> Unit,
     onRecordCheckpoint: (String) -> Unit = {},
@@ -183,6 +188,7 @@ fun CropMeshCanvas(
     var wasScanning by remember { mutableStateOf(false) }
     var steppingPoint by remember { mutableStateOf(false) }
     var confirmDeleteBatchPage by remember { mutableStateOf(false) }
+    var shreddingActive by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     // Tracks which corners (0..3) are verified aligned on a true paper edge so they stay glowing green
@@ -384,22 +390,26 @@ fun CropMeshCanvas(
                 .clip(RoundedCornerShape(18.dp))
                 .background(Color(0xFF05070C))
         ) {
-            // Lightweight Card Slide animation state for multi-page batch crop
+            // Smooth silky page-glide animation synced to sourceBitmap arrival (zero shutter jump-back!)
             var liveSwipeOffsetX by remember { mutableFloatStateOf(0f) }
             var lastRenderedPageIdx by remember { mutableIntStateOf(pageIndex) }
+            var pendingSlideDir by remember { mutableIntStateOf(0) }
             val pageSlideAnim = remember { Animatable(0f) }
             LaunchedEffect(pageIndex) {
                 if (pageIndex != lastRenderedPageIdx) {
-                    val forward = pageIndex > lastRenderedPageIdx
+                    pendingSlideDir = if (pageIndex > lastRenderedPageIdx) 1 else -1
                     lastRenderedPageIdx = pageIndex
+                }
+            }
+            LaunchedEffect(sourceBitmap) {
+                if (pendingSlideDir != 0) {
+                    val dir = pendingSlideDir
+                    pendingSlideDir = 0
                     liveSwipeOffsetX = 0f
-                    pageSlideAnim.snapTo(if (forward) 240f else -240f)
+                    pageSlideAnim.snapTo(dir * 165f)
                     pageSlideAnim.animateTo(
                         targetValue = 0f,
-                        animationSpec = spring(
-                            dampingRatio = 0.84f,
-                            stiffness = Spring.StiffnessMediumLow
-                        )
+                        animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing)
                     )
                 }
             }
@@ -410,10 +420,10 @@ fun CropMeshCanvas(
                     .graphicsLayer {
                         val tx = liveSwipeOffsetX + pageSlideAnim.value
                         translationX = tx
-                        val frac = (kotlin.math.abs(tx) / 680f).coerceIn(0f, 0.07f)
+                        val frac = (kotlin.math.abs(tx) / 820f).coerceIn(0f, 0.05f)
                         scaleX = 1f - frac
                         scaleY = 1f - frac
-                        alpha = (1f - frac * 2.0f).coerceIn(0.84f, 1f)
+                        alpha = if (shreddingActive) 0f else (1f - frac * 2.6f).coerceIn(0.82f, 1f)
                     }
                     .onSizeChanged { canvasSize = it }
                     .pointerInput(imageRect) {
@@ -525,22 +535,35 @@ fun CropMeshCanvas(
                                 }
                             },
                             onDragEnd = {
+                                var flipped = false
                                 if (activeHandle == null && !currentIsBusy && currentTotalPages > 1) {
                                     if (kotlin.math.abs(swipeAccumX) > 90f &&
                                         kotlin.math.abs(swipeAccumX) > kotlin.math.abs(swipeAccumY) * 1.3f
                                     ) {
                                         if (swipeAccumX < 0f && currentPageIndex < currentTotalPages - 1) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            flipped = true
                                             currentOnSelectPage(currentPageIndex + 1)
                                         } else if (swipeAccumX > 0f && currentPageIndex > 0) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            flipped = true
                                             currentOnSelectPage(currentPageIndex - 1)
                                         }
                                     }
                                 }
+                                val leftoverDrag = liveSwipeOffsetX
                                 swipeAccumX = 0f
                                 swipeAccumY = 0f
                                 liveSwipeOffsetX = 0f
+                                if (!flipped && kotlin.math.abs(leftoverDrag) > 2f) {
+                                    scope.launch {
+                                        pageSlideAnim.snapTo(leftoverDrag)
+                                        pageSlideAnim.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = tween(220, easing = FastOutSlowInEasing)
+                                        )
+                                    }
+                                }
                                 activeHandle = null
                                 loupeNorm = null
                                 pointerScreenPos = null
@@ -548,9 +571,19 @@ fun CropMeshCanvas(
                                 lastLockedMagnetPos = null
                             },
                             onDragCancel = {
+                                val leftoverDrag = liveSwipeOffsetX
                                 swipeAccumX = 0f
                                 swipeAccumY = 0f
                                 liveSwipeOffsetX = 0f
+                                if (kotlin.math.abs(leftoverDrag) > 2f) {
+                                    scope.launch {
+                                        pageSlideAnim.snapTo(leftoverDrag)
+                                        pageSlideAnim.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = tween(220, easing = FastOutSlowInEasing)
+                                        )
+                                    }
+                                }
                                 activeHandle = null
                                 loupeNorm = null
                                 pointerScreenPos = null
@@ -928,6 +961,55 @@ fun CropMeshCanvas(
                 }
             }
 
+            // Paper Shredder & Dissolve Into Thin Air Animation Overlay (runs when user confirms Delete!)
+            if (shreddingActive) {
+                PaperShredderOverlay(
+                    bitmap = sourceBitmap,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp, vertical = 48.dp),
+                    onFinished = {
+                        shreddingActive = false
+                        onDeleteCurrentPage()
+                    }
+                )
+            }
+
+            // Top-Right Bigger Glossy Red Delete Page Button (consistent with Filter Studio — always asks confirmation & shreds!)
+            if (!isIdCardPair && !isBusyScanning && !shreddingActive) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 10.dp, top = 6.dp)
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(LumenRose.copy(alpha = 0.24f), Color(0x450A0E16))
+                            )
+                        )
+                        .border(
+                            width = 1.25.dp,
+                            brush = Brush.linearGradient(
+                                listOf(Color.White.copy(alpha = 0.60f), LumenRose.copy(alpha = 0.88f))
+                            ),
+                            shape = CircleShape
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            confirmDeleteBatchPage = true
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = "Delete page",
+                        tint = LumenRose,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
+
             // Multi-Page Batch Crop Strip: Center-aligned < Page 1 / N > pill (swipeable!)
             if (totalPages > 1) {
                 var barDragX = 0f
@@ -941,8 +1023,7 @@ fun CropMeshCanvas(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .padding(top = 9.dp)
                         .pointerInput(pageIndex, totalPages, isBusyScanning) {
                             detectHorizontalDragGestures(
                                 onDragStart = { barDragX = 0f },
@@ -1281,53 +1362,76 @@ fun CropMeshCanvas(
                 }
             }
 
-            // Floating Fully-Transparent Glossy Stage Title Pill ("Adjust Crop") above bottom dock
+            // Thumb-Zone Bottom Stage Strip: ← Back + 📷 Retake (left) + Centered "Adjust Crop" pill
             androidx.compose.animation.AnimatedVisibility(
-                visible = activeSeg == null,
+                visible = activeSeg == null && !shreddingActive,
                 enter = fadeIn(tween(150)),
                 exit = fadeOut(tween(120)),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 10.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
             ) {
-                GlossyStagePill(
-                    title = "Adjust Crop",
-                    darkTheme = true
-                )
-            }
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.align(Alignment.CenterStart),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        GlossyThumbBackButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onBack()
+                            },
+                            darkTheme = true
+                        )
+                        if (!isBusyScanning) {
+                            Row(
+                                modifier = Modifier
+                                    .shadow(elevation = 8.dp, shape = RoundedCornerShape(50), clip = false)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(Color(0xD90A1424), Color(0xC6060C17))
+                                        )
+                                    )
+                                    .border(
+                                        width = 1.15.dp,
+                                        brush = Brush.linearGradient(
+                                            listOf(Color.White.copy(alpha = 0.75f), glossPalette.accent.copy(alpha = 0.72f))
+                                        ),
+                                        shape = RoundedCornerShape(50)
+                                    )
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onRetakeCurrentPage()
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.CameraAlt,
+                                    contentDescription = "Retake photo",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Retake",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
 
-            // Floating Bottom-Right Glossy Red Delete Page Button (consistent with Filter Studio!)
-            if (totalPages > 1 && !isIdCardPair && activeSeg == null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 12.dp, bottom = 10.dp)
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(LumenRose.copy(alpha = 0.18f), Color.Transparent)
-                            )
+                    Box(modifier = Modifier.align(Alignment.Center)) {
+                        GlossyStagePill(
+                            title = "Adjust Crop",
+                            darkTheme = true
                         )
-                        .border(
-                            width = 1.15.dp,
-                            brush = Brush.linearGradient(
-                                listOf(Color.White.copy(alpha = 0.55f), LumenRose.copy(alpha = 0.82f))
-                            ),
-                            shape = CircleShape
-                        )
-                        .clickable(enabled = !isBusyScanning) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            confirmDeleteBatchPage = true
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.Delete,
-                        contentDescription = "Delete page",
-                        tint = LumenRose,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    }
                 }
             }
         }
@@ -1838,7 +1942,17 @@ fun CropMeshCanvas(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        // Compact Glossy "Skip All" button nestled right next to Next in Row 2
+                        Button(
+                            onClick = onApply,
+                            enabled = !isBusyScanning && !steppingPoint,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep)
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Text(primaryLabel, color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        }
+
+                        // Compact Glossy "Skip" button placed naturally AFTER Next on the right edge!
                         if (totalPages > 1 && pageIndex < totalPages - 1) {
                             val skipRim = Brush.linearGradient(
                                 listOf(
@@ -1876,43 +1990,26 @@ fun CropMeshCanvas(
                                 )
                             }
                         }
-
-                        Button(
-                            onClick = onApply,
-                            enabled = !isBusyScanning && !steppingPoint,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep)
-                        ) {
-                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Text(primaryLabel, color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                        }
                     }
                 }
             }
         }
     }
 
-    if (confirmDeleteBatchPage && totalPages > 1) {
-        AlertDialog(
-            onDismissRequest = { confirmDeleteBatchPage = false },
-            title = { Text("Delete Page ${pageIndex + 1}?") },
-            text = { Text("Remove this photo from the batch (${totalPages} pages)?") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        confirmDeleteBatchPage = false
-                        onDeleteCurrentPage()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = LumenRose)
-                ) {
-                    Text("Delete", color = Color.White)
-                }
+    if (confirmDeleteBatchPage) {
+        ShredDeleteConfirmDialog(
+            title = if (totalPages > 1) "Delete Page ${pageIndex + 1}?" else "Discard Photo?",
+            message = if (totalPages > 1) {
+                "Shred & remove photo ${pageIndex + 1} of $totalPages from this batch?"
+            } else {
+                "Shred & discard this captured photo and return to camera?"
             },
-            dismissButton = {
-                TextButton(onClick = { confirmDeleteBatchPage = false }) {
-                    Text("Cancel")
-                }
-            }
+            darkTheme = darkTheme,
+            onConfirmShred = {
+                confirmDeleteBatchPage = false
+                shreddingActive = true
+            },
+            onDismiss = { confirmDeleteBatchPage = false }
         )
     }
 }

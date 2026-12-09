@@ -79,6 +79,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -124,6 +125,7 @@ import com.lumenscan.app.utils.PdfUtils
 import com.lumenscan.app.utils.ScanStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -243,6 +245,8 @@ fun DocumentExportHubScreen(
     var draggingPageId by remember { mutableStateOf<String?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var deletingPageIndex by remember { mutableStateOf<Int?>(null) }
+    var shreddingPage by remember { mutableStateOf<Pair<Int, Bitmap>?>(null) }
+    val scope = rememberCoroutineScope()
 
     val cardBg = glossPalette.panelTop
     val sheetBg = glossPalette.panelBottom.copy(alpha = 0.96f)
@@ -1544,36 +1548,43 @@ fun DocumentExportHubScreen(
         }
     }
 
-    // Confirmation Dialog before deleting a page from All Pages grid
+    // Liquid-Glass Confirmation Dialog + Paper Shredder before deleting a page from Export Hub grid
     deletingPageIndex?.let { delIdx ->
         val isLastPage = pages.size <= 1
-        AlertDialog(
-            onDismissRequest = { deletingPageIndex = null },
-            title = { Text("Delete Page ${delIdx + 1}?") },
-            text = {
-                Text(
-                    if (isLastPage) {
-                        "This is the only page in \"$documentTitle\". Deleting it will move this scan to Expiry Bin."
-                    } else {
-                        "Remove page ${delIdx + 1} of ${pages.size} from \"$documentTitle\"?"
-                    }
-                )
+        ShredDeleteConfirmDialog(
+            title = "Delete Page ${delIdx + 1}?",
+            message = if (isLastPage) {
+                "This is the only page in \"$documentTitle\". Shredding it will move this scan to Expiry Bin."
+            } else {
+                "Shred & remove page ${delIdx + 1} of ${pages.size} from \"$documentTitle\"?"
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        deletingPageIndex = null
-                        onDeletePage(delIdx)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = LumenRose)
-                ) {
-                    Text("Delete", color = Color.White)
+            darkTheme = darkTheme,
+            onConfirmShred = {
+                deletingPageIndex = null
+                val targetPath = pages.getOrNull(delIdx)?.processedPath
+                scope.launch {
+                    val bmp = withContext(Dispatchers.IO) {
+                        targetPath?.let { ScanStorage.decodeSampledBitmap(it, 1100) }
+                    } ?: createSyntheticPaperBitmap(
+                        title = documentTitle,
+                        subtitle = "Page ${delIdx + 1} of ${pages.size}",
+                        badge = "EXPORT HUB"
+                    )
+                    shreddingPage = delIdx to bmp
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { deletingPageIndex = null }) {
-                    Text("Cancel")
-                }
+            onDismiss = { deletingPageIndex = null }
+        )
+    }
+
+    val activeShred = shreddingPage
+    if (activeShred != null) {
+        FullscreenShredderModal(
+            bitmap = activeShred.second,
+            onFinished = {
+                val idx = activeShred.first
+                shreddingPage = null
+                onDeletePage(idx)
             }
         )
     }

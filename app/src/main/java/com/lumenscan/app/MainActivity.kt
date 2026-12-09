@@ -130,7 +130,9 @@ import com.lumenscan.app.ui.components.DriveConnectPanel
 import com.lumenscan.app.ui.components.ExpiryBinSheet
 import com.lumenscan.app.ui.components.FilterStudioScreen
 import com.lumenscan.app.ui.components.FolderImportHubDialog
+import com.lumenscan.app.ui.components.FullscreenShredderModal
 import com.lumenscan.app.ui.components.GlowingExpiryBinAction
+import com.lumenscan.app.ui.components.createSyntheticPaperBitmap
 import com.lumenscan.app.ui.components.GlowingHintBulbButton
 import com.lumenscan.app.ui.components.HintContext
 import com.lumenscan.app.ui.components.IdCardMergeDialog
@@ -282,10 +284,13 @@ class MainActivity : ComponentActivity() {
             val activePageIndex = editState.activePageIndex
             var cornerAdjustedPageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
             var idCardPendingMerge by remember { mutableStateOf(false) }
+            var retakingPageIndex by remember { mutableStateOf<Int?>(null) }
+            var retakeReturnStage by remember { mutableStateOf(ScannerStage.CROP) }
             var libraryDocs by remember { mutableStateOf(ScanStorage.loadLibrary(this)) }
 
-            // Expiry Bin (Trash) + Built-in Android Screen Lock verification state for ⭐ Important docs
+            // Expiry Bin (Trash) + Built-in Android Screen Lock verification + Global Shredder state
             var showExpiryBinSheet by remember { mutableStateOf(false) }
+            var globalShredTask by remember { mutableStateOf<Pair<Bitmap, () -> Unit>?>(null) }
             var pendingCredentialAction by remember { mutableStateOf<(() -> Unit)?>(null) }
             var fallbackDeletePrompt by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
             var fallbackDeleteInput by remember { mutableStateOf("") }
@@ -427,10 +432,10 @@ class MainActivity : ComponentActivity() {
                 onDispose { appLifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
-            // Auto-fade each interactive Pro Tip cleanly after 7.5 seconds (matching its countdown bar)
+            // Auto-fade each ultra-slim non-interactive breeze tip cleanly after 4.2 seconds
             LaunchedEffect(activeDidYouKnowHint?.id) {
                 val currentId = activeDidYouKnowHint?.id ?: return@LaunchedEffect
-                delay(7500L)
+                delay(4200L)
                 if (activeDidYouKnowHint?.id == currentId) {
                     activeDidYouKnowHint = null
                 }
@@ -985,6 +990,55 @@ class MainActivity : ComponentActivity() {
                 )
                 scannerStage = ScannerStage.ENHANCE
                 rendered.firstOrNull()?.processedPath?.let { maybeSuggestSmartTitle(it) }
+            }
+
+            // Replaces ONLY the single page being retaken without touching any other pages in the batch
+            suspend fun replaceRetakenPage(pageIndex: Int, bmp: Bitmap) {
+                val curSettings = appSettings
+                processing = true
+                try {
+                    val srcPath = withContext(Dispatchers.IO) {
+                        ScanStorage.saveBitmapFile(this@MainActivity, "src", bmp, 96)
+                    }
+                    val curPages = editState.pages
+                    val existing = curPages.getOrNull(pageIndex)
+                    val newPage = ScanPage(
+                        sourcePath = srcPath,
+                        processedPath = srcPath,
+                        mesh = EdgeMesh.default4Point(),
+                        filter = existing?.filter ?: curSettings.defaultFilter,
+                        brightness = existing?.brightness ?: 0f,
+                        contrast = existing?.contrast ?: 0f,
+                        sharpness = existing?.sharpness ?: 26f,
+                        flatbedDewarp = existing?.flatbedDewarp ?: curSettings.flatbedDewarp,
+                        rotation = 0
+                    )
+                    if (pageIndex in curPages.indices) {
+                        val updated = curPages.mapIndexed { idx, p ->
+                            if (idx == pageIndex) newPage else p
+                        }
+                        editState.commitTransformation(
+                            actionLabel = "Retake Page ${pageIndex + 1}",
+                            nextPages = updated,
+                            nextActiveIndex = pageIndex
+                        )
+                    } else {
+                        val updated = curPages + newPage
+                        editState.commitTransformation(
+                            actionLabel = "Retake Page",
+                            nextPages = updated,
+                            nextActiveIndex = updated.lastIndex
+                        )
+                    }
+                    if (curSettings.autoDetectEdges) {
+                        pendingAiScanPageId = newPage.id
+                    }
+                    retakingPageIndex = null
+                    scannerStage = ScannerStage.CROP
+                    showToast("Retook Page ${pageIndex + 1} · Adjust crop if needed")
+                } finally {
+                    processing = false
+                }
             }
 
             // Ingests newly captured or imported bitmaps; when openCrop is true, enters single/batch Crop with clean 4 corners
@@ -1769,6 +1823,34 @@ class MainActivity : ComponentActivity() {
                     scannerStage == ScannerStage.ENHANCE ||
                     scannerStage == ScannerStage.EXPORT_HUB)
 
+            // Shared completion flow: saves active scan cleanly to Library, clears pending scanner state, returns Home
+            fun finishExportAndGoHome() {
+                if (pages.isNotEmpty()) {
+                    val existing = libraryDocs.firstOrNull { it.id == activeDocId }
+                    val saved = SavedDocument(
+                        id = activeDocId,
+                        title = documentTitle.trim().ifEmpty { "Scanned Document" },
+                        pages = pages,
+                        folder = documentFolder,
+                        isImportant = documentImportant,
+                        expiresAt = documentExpiresAt,
+                        driveFileId = existing?.driveFileId,
+                        ocrSearchText = existing?.ocrSearchText.orEmpty()
+                    )
+                    libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
+                }
+                ScanStorage.saveDraft(this@MainActivity, null)
+                editState.resetSession(emptyList())
+                cornerAdjustedPageIds = emptySet()
+                idCardPendingMerge = false
+                retakingPageIndex = null
+                openedFromLibrary = false
+                scannerStage = ScannerStage.HUB
+                lastWorkStage = ScannerStage.HUB
+                activeTab = AppTab.LIBRARY
+                showToast("Saved & returned to Home", durationMs = 2600L)
+            }
+
             fun handleStepBack() {
                 when (activeTab) {
                     AppTab.SCANNER -> when (scannerStage) {
@@ -1791,7 +1873,14 @@ class MainActivity : ComponentActivity() {
                                 scannerStage = ScannerStage.CAPTURE
                             }
                         }
-                        ScannerStage.CAPTURE -> scannerStage = ScannerStage.HUB
+                        ScannerStage.CAPTURE -> {
+                            if (retakingPageIndex != null) {
+                                retakingPageIndex = null
+                                scannerStage = retakeReturnStage
+                            } else {
+                                scannerStage = ScannerStage.HUB
+                            }
+                        }
                         ScannerStage.HUB -> activeTab = AppTab.LIBRARY
                     }
                     AppTab.DRIVE, AppTab.SETTINGS -> activeTab = AppTab.LIBRARY
@@ -1799,9 +1888,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Hardware / gesture Back button follows the natural studio flow instead of exiting the app
+            // Hardware / gesture Back button: on Export Hub (where Done is) behaves identically to clicking Done!
             BackHandler(enabled = activeTab != AppTab.LIBRARY) {
-                handleStepBack()
+                if (activeTab == AppTab.SCANNER && scannerStage == ScannerStage.EXPORT_HUB) {
+                    finishExportAndGoHome()
+                } else {
+                    handleStepBack()
+                }
             }
 
             // Dynamic percentage-based chrome heights adapted to each phone's screen height
@@ -1852,26 +1945,14 @@ class MainActivity : ComponentActivity() {
                                         .height(dynamicTopBarHeight)
                                         .padding(horizontal = 6.dp)
                                 ) {
-                                    // Left Slot: Back Arrow on full-screen work stages, or non-intrusive Glowing Hint Bulb on all 4 main tabs
-                                    if (isFullScreenWork) {
-                                        IconButton(
-                                            onClick = { handleStepBack() },
-                                            modifier = Modifier.align(Alignment.CenterStart)
-                                        ) {
-                                            Icon(
-                                                Icons.AutoMirrored.Filled.ArrowBack,
-                                                contentDescription = "Back"
-                                            )
-                                        }
-                                    } else {
-                                        GlowingHintBulbButton(
-                                            darkTheme = appSettings.darkTheme,
-                                            onClick = { showNextDidYouKnowTip(resolveCurrentHintContext()) },
-                                            modifier = Modifier
-                                                .align(Alignment.CenterStart)
-                                                .padding(start = 4.dp)
-                                        )
-                                    }
+                                    // Left Slot: Clean Glowing Hint Bulb across all tabs & work stages (Back button now lives in thumb zone!)
+                                    GlowingHintBulbButton(
+                                        darkTheme = appSettings.darkTheme,
+                                        onClick = { showNextDidYouKnowTip(resolveCurrentHintContext()) },
+                                        modifier = Modifier
+                                            .align(Alignment.CenterStart)
+                                            .padding(start = 4.dp)
+                                    )
 
                                     // Center Brand Logo — ALWAYS stays centered across all tabs & work screens!
                                     Box(modifier = Modifier.align(Alignment.Center)) {
@@ -1881,7 +1962,7 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
 
-                                    // Right Actions (Expiry Bin on Library + Glowing Hint Bulb on work stages + Theme Toggle)
+                                    // Right Actions (Expiry Bin on Library + Theme Toggle)
                                     Row(
                                         modifier = Modifier.align(Alignment.CenterEnd),
                                         verticalAlignment = Alignment.CenterVertically
@@ -1891,11 +1972,6 @@ class MainActivity : ComponentActivity() {
                                                 trashedCount = trashedLibraryDocs.size,
                                                 hasExpiringToday = hasBinExpiringToday,
                                                 onClick = { showExpiryBinSheet = true }
-                                            )
-                                        } else if (isFullScreenWork) {
-                                            GlowingHintBulbButton(
-                                                darkTheme = appSettings.darkTheme,
-                                                onClick = { showNextDidYouKnowTip(resolveCurrentHintContext()) }
                                             )
                                         }
                                         IconButton(onClick = {
@@ -2148,15 +2224,36 @@ class MainActivity : ComponentActivity() {
                                             updateSettings(appSettings.copy(captureResolutionId = resId))
                                         },
                                         onCapturedBitmap = { bmp ->
-                                            scope.launch { ingestBitmaps(listOf(bmp), null, openCrop = true) }
+                                            val retakeIdx = retakingPageIndex
+                                            if (retakeIdx != null) {
+                                                scope.launch { replaceRetakenPage(retakeIdx, bmp) }
+                                            } else {
+                                                scope.launch { ingestBitmaps(listOf(bmp), null, openCrop = true) }
+                                            }
                                         },
                                         onBatchFinishedPaths = { queuedPaths ->
-                                            scope.launch {
-                                                ingestSourcePaths(
-                                                    paths = queuedPaths,
-                                                    titleHint = if (queuedPaths.size == 1) null else "Batch Scan (${queuedPaths.size} pages)",
-                                                    openCrop = true
-                                                )
+                                            val retakeIdx = retakingPageIndex
+                                            if (retakeIdx != null && queuedPaths.isNotEmpty()) {
+                                                scope.launch {
+                                                    val bmp = withContext(Dispatchers.IO) {
+                                                        ScanStorage.decodeSampledBitmap(queuedPaths.first(), activeMaxDim)
+                                                    }
+                                                    if (bmp != null) {
+                                                        replaceRetakenPage(retakeIdx, bmp)
+                                                        bmp.recycle()
+                                                    } else {
+                                                        retakingPageIndex = null
+                                                        scannerStage = retakeReturnStage
+                                                    }
+                                                }
+                                            } else {
+                                                scope.launch {
+                                                    ingestSourcePaths(
+                                                        paths = queuedPaths,
+                                                        titleHint = if (queuedPaths.size == 1) null else "Batch Scan (${queuedPaths.size} pages)",
+                                                        openCrop = true
+                                                    )
+                                                }
                                             }
                                         },
                                         onIdCardCaptured = { frontBmp, backBmp ->
@@ -2285,6 +2382,13 @@ class MainActivity : ComponentActivity() {
                                                         showToast("Deleted blurry shot (${next.size} left)")
                                                     }
                                                 },
+                                                onRetakeCurrentPage = {
+                                                    retakingPageIndex = editState.activePageIndex
+                                                    retakeReturnStage = ScannerStage.CROP
+                                                    scannerStage = ScannerStage.CAPTURE
+                                                    showToast("Retake Page ${editState.activePageIndex + 1} · Capture a fresh shot")
+                                                },
+                                                onBack = { handleStepBack() },
                                                 onRecordCheckpoint = { actionLabel ->
                                                     editState.recordCheckpoint(actionLabel)
                                                 },
@@ -2535,7 +2639,17 @@ class MainActivity : ComponentActivity() {
                                                 showToast("Deleted page ${idx + 1}")
                                             }
                                         },
-                                        onAddPage = { scannerStage = ScannerStage.CAPTURE },
+                                        onAddPage = {
+                                            retakingPageIndex = null
+                                            scannerStage = ScannerStage.CAPTURE
+                                        },
+                                        onRetakeCurrentPage = { idx ->
+                                            retakingPageIndex = idx
+                                            retakeReturnStage = ScannerStage.ENHANCE
+                                            scannerStage = ScannerStage.CAPTURE
+                                            showToast("Retake Page ${idx + 1} · Capture a fresh shot")
+                                        },
+                                        onBack = { handleStepBack() },
                                         onMergeIdCards = {
                                             val curPages = editState.pages
                                             if (curPages.size == 2) {
@@ -3128,31 +3242,8 @@ class MainActivity : ComponentActivity() {
                                                     PdfUtils.printPdfFile(this@MainActivity, pdfFile, documentTitle)
                                                 }
                                             },
-                                            onDoneToHome = {
-                                                if (pages.isNotEmpty()) {
-                                                    val existing = libraryDocs.firstOrNull { it.id == activeDocId }
-                                                    val saved = SavedDocument(
-                                                        id = activeDocId,
-                                                        title = documentTitle.trim().ifEmpty { "Scanned Document" },
-                                                        pages = pages,
-                                                        folder = documentFolder,
-                                                        isImportant = documentImportant,
-                                                        expiresAt = documentExpiresAt,
-                                                        driveFileId = existing?.driveFileId,
-                                                        ocrSearchText = existing?.ocrSearchText.orEmpty()
-                                                    )
-                                                    libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
-                                                }
-                                                ScanStorage.saveDraft(this@MainActivity, null)
-                                                editState.resetSession(emptyList())
-                                                cornerAdjustedPageIds = emptySet()
-                                                idCardPendingMerge = false
-                                                openedFromLibrary = false
-                                                scannerStage = ScannerStage.HUB
-                                                lastWorkStage = ScannerStage.HUB
-                                                activeTab = AppTab.LIBRARY
-                                                showToast("Saved & returned to Home", durationMs = 2600L)
-                                            }
+                                            onBack = { handleStepBack() },
+                                            onDoneToHome = { finishExportAndGoHome() }
                                         )
                                     }
                                 }
@@ -3425,10 +3516,22 @@ class MainActivity : ComponentActivity() {
                                 onRequestImportantDelete = { doc ->
                                     requestDeviceCredential(
                                         title = "Delete ⭐ Important Scan",
-                                        desc = "Verify screen lock to move \"${doc.title}\" to Expiry Bin"
+                                        desc = "Verify screen lock to shred & move \"${doc.title}\" to Expiry Bin"
                                     ) {
-                                        libraryDocs = ScanStorage.moveDocumentsToTrash(this@MainActivity, listOf(doc.id))
-                                        showToast("Verified · Moved \"${doc.title}\" to Expiry Bin")
+                                        val coverPath = doc.pages.firstOrNull()?.processedPath
+                                        scope.launch {
+                                            val bmp = withContext(Dispatchers.IO) {
+                                                coverPath?.let { ScanStorage.decodeSampledBitmap(it, 1000) }
+                                            } ?: createSyntheticPaperBitmap(
+                                                title = doc.title,
+                                                subtitle = "${doc.pages.size} page(s) · ⭐ Important",
+                                                badge = "IMPORTANT"
+                                            )
+                                            globalShredTask = bmp to {
+                                                libraryDocs = ScanStorage.moveDocumentsToTrash(this@MainActivity, listOf(doc.id))
+                                                showToast("Verified · Shredded & moved \"${doc.title}\" to Expiry Bin")
+                                            }
+                                        }
                                     }
                                 },
                                 onCompressLargeDoc = { doc ->
@@ -3624,17 +3727,11 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        // Interactive liquid-glass Pro Tip card at workspace top
+                        // 100% non-interactive, touch-through crystal-sheer hint breeze pill
                         DidYouKnowBreezeToast(
                             activeHint = activeDidYouKnowHint,
                             darkTheme = appSettings.darkTheme,
-                            modifier = Modifier.align(Alignment.TopCenter),
-                            onNextTip = { showNextDidYouKnowTip(resolveCurrentHintContext()) },
-                            onOpenAllTips = {
-                                activeDidYouKnowHint = null
-                                showContextualHintsSheet = true
-                            },
-                            onDismiss = { activeDidYouKnowHint = null }
+                            modifier = Modifier.align(Alignment.TopCenter)
                         )
                     }
                     }
@@ -3815,40 +3912,45 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onPermanentlyDeleteDoc = { doc ->
-                            if (doc.isImportant) {
-                                requestDeviceCredential(
-                                    title = "Permanently Delete ⭐ Important",
-                                    desc = "Verify screen lock to permanently erase \"${doc.title}\""
-                                ) {
-                                    libraryDocs = ScanStorage.permanentlyDeleteDocuments(this@MainActivity, listOf(doc.id))
-                                    showToast("Permanently deleted \"${doc.title}\"")
-                                }
-                            } else {
-                                libraryDocs = ScanStorage.permanentlyDeleteDocuments(this@MainActivity, listOf(doc.id))
-                                showToast("Permanently deleted \"${doc.title}\"")
-                            }
+                            // Individual Bin delete uses normal confirmation + shredder (no lock screen needed)
+                            libraryDocs = ScanStorage.permanentlyDeleteDocuments(this@MainActivity, listOf(doc.id))
+                            showToast("Shredded & permanently deleted \"${doc.title}\"")
                         },
                         onEmptyBin = {
+                            // Empty Bin ALWAYS requires Android Screen Lock authentication, then shreds all trashed scans!
                             val allTrashIds = trashedLibraryDocs.map { it.id }
-                            val hasImp = trashedLibraryDocs.any { it.isImportant }
                             if (allTrashIds.isNotEmpty()) {
-                                if (hasImp) {
-                                    requestDeviceCredential(
-                                        title = "Empty Bin (Contains ⭐ Important)",
-                                        desc = "Verify screen lock to permanently delete all ${allTrashIds.size} trashed scans"
-                                    ) {
-                                        libraryDocs = ScanStorage.permanentlyDeleteDocuments(this@MainActivity, allTrashIds)
-                                        showExpiryBinSheet = false
-                                        showToast("Emptied Expiry Bin")
-                                    }
-                                } else {
-                                    libraryDocs = ScanStorage.permanentlyDeleteDocuments(this@MainActivity, allTrashIds)
+                                requestDeviceCredential(
+                                    title = "Authenticate to Empty Bin",
+                                    desc = "Verify screen lock to permanently shred all ${allTrashIds.size} trashed scan(s)"
+                                ) {
                                     showExpiryBinSheet = false
-                                    showToast("Emptied Expiry Bin")
+                                    val paperStackBmp = createSyntheticPaperBitmap(
+                                        title = "Expiry Bin (${allTrashIds.size} Scans)",
+                                        subtitle = "Permanent Shred · All Trashed Files",
+                                        badge = "EMPTY BIN"
+                                    )
+                                    globalShredTask = paperStackBmp to {
+                                        libraryDocs = ScanStorage.permanentlyDeleteDocuments(this@MainActivity, allTrashIds)
+                                        showToast("Shredded & emptied Expiry Bin")
+                                    }
                                 }
                             }
                         },
                         onDismiss = { showExpiryBinSheet = false }
+                    )
+                }
+
+                // Global Full-Screen Paper Shredder & Dissolve Modal (for authenticated Empty Bin & ⭐ Important deletes)
+                val activeGlobalShred = globalShredTask
+                if (activeGlobalShred != null) {
+                    FullscreenShredderModal(
+                        bitmap = activeGlobalShred.first,
+                        onFinished = {
+                            val action = activeGlobalShred.second
+                            globalShredTask = null
+                            action()
+                        }
                     )
                 }
 

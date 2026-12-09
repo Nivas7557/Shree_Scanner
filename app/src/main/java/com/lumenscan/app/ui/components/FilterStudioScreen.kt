@@ -49,6 +49,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,6 +66,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.ContentCut
@@ -96,12 +99,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -127,12 +134,14 @@ import com.lumenscan.app.model.FilterMode
 import com.lumenscan.app.model.ScanPage
 import com.lumenscan.app.nativebridge.NativeScannerEngine
 import com.lumenscan.app.ui.theme.GlossyStagePill
+import com.lumenscan.app.ui.theme.GlossyThumbBackButton
 import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
 import com.lumenscan.app.utils.ScanStorage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -179,6 +188,8 @@ fun FilterStudioScreen(
     onApplyFilter: (FilterMode, Float, Float, Float, Boolean, Float) -> Unit,
     onApplyFilterToAll: (FilterMode, Float, Float, Float, Boolean, Float) -> Unit,
     onAutoSmartFilter: () -> Unit = {},
+    onRetakeCurrentPage: (Int) -> Unit = {},
+    onBack: () -> Unit = {},
     onFinishToExportHub: () -> Unit
 ) {
     val activePage = pages.getOrNull(activeIndex) ?: return
@@ -193,6 +204,8 @@ fun FilterStudioScreen(
     var splitRatio by remember(activePage.id) { mutableFloatStateOf(0.5f) }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
     var confirmDeletePageIndex by remember { mutableStateOf<Int?>(null) }
+    var shreddingPage by remember { mutableStateOf<Pair<Int, Bitmap>?>(null) }
+    val scope = rememberCoroutineScope()
 
     // Async background bitmap decoding eliminates UI frame drops when swiping between pages!
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -279,29 +292,42 @@ fun FilterStudioScreen(
     val overlayBorder = if (darkTheme) Color(0x2EFFFFFF) else Color(0x330F172A)
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Fixed Full-Screen Preview Stage — NEVER shifts or shrinks when overlay tabs change!
-        var liveSwipeDragX by remember { mutableFloatStateOf(0f) }
+        // Native 60/120fps HorizontalPager for silky, zero-shutter card sliding between pages!
+        val pagerState = rememberPagerState(
+            initialPage = activeIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0)),
+            pageCount = { pages.size }
+        )
+        LaunchedEffect(activeIndex, pages.size) {
+            val clamped = activeIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+            if (pagerState.currentPage != clamped && !pagerState.isScrollInProgress) {
+                pagerState.animateScrollToPage(clamped)
+            }
+        }
+        LaunchedEffect(pagerState) {
+            snapshotFlow { pagerState.settledPage }.collect { settled ->
+                if (settled != currentActiveIndex && settled in 0 until currentPageCount) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    currentOnSelectPage(settled)
+                }
+            }
+        }
 
+        // Fixed Full-Screen Preview Stage — NEVER shifts or shrinks when overlay tabs change!
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .background(if (darkTheme) Color(0xFF05070C) else Color(0xFFE2E8F0))
                 .pointerInput(Unit) {
-                    // Unified gesture handler:
-                    // - 2-finger pinch zoom & zoomed pan
-                    // - Smooth finger-following 1-finger Left/Right Card Slide to flip pages at 1x zoom
+                    // 2-finger pinch zoom & zoomed pan (1-finger horizontal swipe handled natively by HorizontalPager!)
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
-                        var swipeDx = 0f
-                        var swipeDy = 0f
                         var wasMultiTouch = false
                         do {
                             val event = awaitPointerEvent()
                             val activePointers = event.changes.count { it.pressed }
                             if (activePointers >= 2) {
                                 wasMultiTouch = true
-                                liveSwipeDragX = 0f
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
                                 if (zoomChange != 1f || panChange != Offset.Zero) {
@@ -310,42 +336,12 @@ fun FilterStudioScreen(
                                     panOffset = if (nextZoom <= 1.02f) Offset.Zero else panOffset + panChange
                                     event.changes.forEach { it.consume() }
                                 }
-                            } else if (activePointers == 1 && !wasMultiTouch) {
+                            } else if (activePointers == 1 && !wasMultiTouch && zoomScale > 1.03f) {
                                 val panChange = event.calculatePan()
-                                if (zoomScale > 1.03f) {
-                                    panOffset += panChange
-                                    event.changes.forEach { it.consume() }
-                                } else if (!currentSplitCompare && currentPageCount > 1 && !currentProcessing) {
-                                    swipeDx += panChange.x
-                                    swipeDy += panChange.y
-                                    if (kotlin.math.abs(swipeDx) > kotlin.math.abs(swipeDy) * 1.1f) {
-                                        val canPrev = currentActiveIndex > 0
-                                        val canNext = currentActiveIndex < currentPageCount - 1
-                                        val damp = when {
-                                            swipeDx > 0f && !canPrev -> 0.15f
-                                            swipeDx < 0f && !canNext -> 0.15f
-                                            else -> 0.50f
-                                        }
-                                        liveSwipeDragX = (swipeDx * damp).coerceIn(-170f, 170f)
-                                    }
-                                }
+                                panOffset += panChange
+                                event.changes.forEach { it.consume() }
                             }
                         } while (event.changes.any { it.pressed })
-
-                        liveSwipeDragX = 0f
-                        if (!wasMultiTouch && zoomScale <= 1.03f && !currentSplitCompare && !currentProcessing && currentPageCount > 1) {
-                            if (kotlin.math.abs(swipeDx) > 80f &&
-                                kotlin.math.abs(swipeDx) > kotlin.math.abs(swipeDy) * 1.25f
-                            ) {
-                                if (swipeDx < 0f && currentActiveIndex < currentPageCount - 1) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    currentOnSelectPage(currentActiveIndex + 1)
-                                } else if (swipeDx > 0f && currentActiveIndex > 0) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    currentOnSelectPage(currentActiveIndex - 1)
-                                }
-                            }
-                        }
                     }
                 }
                 .pointerInput(Unit) {
@@ -388,9 +384,20 @@ fun FilterStudioScreen(
                     ),
                 contentAlignment = Alignment.Center
             ) {
+                val activeShred = shreddingPage
                 val beforeBmp = alignedOriginalBitmap ?: originalBitmap
                 val afterBmp = previewBitmap
-                if (splitCompareMode && afterBmp != null && beforeBmp != null) {
+                if (activeShred != null) {
+                    PaperShredderOverlay(
+                        bitmap = activeShred.second,
+                        modifier = Modifier.fillMaxSize(),
+                        onFinished = {
+                            val delIdx = activeShred.first
+                            shreddingPage = null
+                            onDeletePage(delIdx)
+                        }
+                    )
+                } else if (splitCompareMode && afterBmp != null && beforeBmp != null) {
                     // Pixel-aligned Before / After Split-Curtain Compare with draggable vertical slider
                     Box(
                         modifier = Modifier
@@ -500,40 +507,51 @@ fun FilterStudioScreen(
                         }
                     }
                 } else {
-                    val liveDragFraction = (kotlin.math.abs(liveSwipeDragX) / 680f).coerceIn(0f, 0.06f)
-                    AnimatedContent(
-                        targetState = Triple(activeIndex, previewKey, displayedBmp),
-                        transitionSpec = {
-                            if (targetState.first != initialState.first) {
-                                val dir = if (targetState.first > initialState.first) 1 else -1
-                                (slideInHorizontally(tween(210)) { (it * 0.34f * dir).roundToInt() } +
-                                    fadeIn(tween(170)) +
-                                    scaleIn(initialScale = 0.95f, animationSpec = tween(210))) togetherWith
-                                    (slideOutHorizontally(tween(180)) { -(it * 0.34f * dir).roundToInt() } +
-                                        fadeOut(tween(140)) +
-                                        scaleOut(targetScale = 0.95f, animationSpec = tween(180)))
-                            } else {
-                                (fadeIn(tween(160)) + scaleIn(initialScale = 0.985f, animationSpec = tween(160))) togetherWith
-                                    (fadeOut(tween(120)) + scaleOut(targetScale = 1.01f, animationSpec = tween(120)))
+                    HorizontalPager(
+                        state = pagerState,
+                        beyondViewportPageCount = 1,
+                        pageSpacing = 12.dp,
+                        userScrollEnabled = zoomScale <= 1.03f && !splitCompareMode && !processingFilter && pages.size > 1,
+                        modifier = Modifier.fillMaxSize()
+                    ) { pageIdx ->
+                        val slotPage = pages.getOrNull(pageIdx)
+                        val slotBmp by produceState<Bitmap?>(
+                            initialValue = if (pageIdx == activeIndex) previewBitmap else null,
+                            slotPage?.processedPath
+                        ) {
+                            val path = slotPage?.processedPath ?: return@produceState
+                            value = withContext(Dispatchers.IO) {
+                                ScanStorage.decodeSampledBitmap(path, 2200)
+                                    ?: BitmapFactory.decodeFile(path)
                             }
-                        },
-                        contentKey = { "${it.first}_${it.second}" },
-                        label = "studioPreviewSwap"
-                    ) { (_, _, bmp) ->
-                        if (bmp != null) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = documentTitle,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer(
-                                        scaleX = zoomScale * (1f - liveDragFraction),
-                                        scaleY = zoomScale * (1f - liveDragFraction),
-                                        translationX = panOffset.x + liveSwipeDragX,
-                                        translationY = panOffset.y
-                                    )
-                            )
+                        }
+                        val bmpToDraw = slotBmp ?: if (pageIdx == activeIndex) previewBitmap else null
+                        val pageOffset = kotlin.math.abs(
+                            (pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction
+                        ).coerceIn(0f, 1f)
+                        val cardScale = 1f - (pageOffset * 0.06f)
+                        val cardAlpha = 1f - (pageOffset * 0.22f)
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = (if (pageIdx == activeIndex) zoomScale else 1f) * cardScale
+                                    scaleY = (if (pageIdx == activeIndex) zoomScale else 1f) * cardScale
+                                    translationX = if (pageIdx == activeIndex) panOffset.x else 0f
+                                    translationY = if (pageIdx == activeIndex) panOffset.y else 0f
+                                    alpha = cardAlpha
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (bmpToDraw != null) {
+                                Image(
+                                    bitmap = bmpToDraw.asImageBitmap(),
+                                    contentDescription = documentTitle,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
                     }
                 }
@@ -605,43 +623,28 @@ fun FilterStudioScreen(
                 }
             }
 
-            // Floating Fully-Transparent Glossy Stage Title Pill ("Filter Studio") above bottom controls
+            // Top-Right Floating Bigger Glossy Red Delete Page Button (clean single delete button!)
             androidx.compose.animation.AnimatedVisibility(
-                visible = activeOverlay == StudioOverlayPanel.NONE && !processingFilter && !splitCompareMode,
-                enter = fadeIn(tween(150)),
-                exit = fadeOut(tween(120)),
+                visible = !processingFilter && !splitCompareMode && shreddingPage == null,
+                enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.88f),
+                exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.88f),
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 12.dp)
-            ) {
-                GlossyStagePill(
-                    title = "Filter Studio",
-                    darkTheme = darkTheme
-                )
-            }
-
-            // Floating Bottom-Right Delete Page Icon (transparent glossy red rim matching Adjust Crop)
-            androidx.compose.animation.AnimatedVisibility(
-                visible = activeOverlay == StudioOverlayPanel.NONE && !processingFilter,
-                enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.85f),
-                exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.85f),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 12.dp, bottom = 10.dp)
+                    .align(Alignment.TopEnd)
+                    .padding(end = 12.dp, top = 10.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(44.dp)
                         .clip(CircleShape)
                         .background(
                             Brush.verticalGradient(
-                                listOf(LumenRose.copy(alpha = 0.18f), Color.Transparent)
+                                listOf(LumenRose.copy(alpha = 0.24f), Color(0x400A0E16))
                             )
                         )
                         .border(
-                            width = 1.15.dp,
+                            width = 1.25.dp,
                             brush = Brush.linearGradient(
-                                listOf(Color.White.copy(alpha = 0.55f), LumenRose.copy(alpha = 0.82f))
+                                listOf(Color.White.copy(alpha = 0.60f), LumenRose.copy(alpha = 0.88f))
                             ),
                             shape = CircleShape
                         )
@@ -655,8 +658,79 @@ fun FilterStudioScreen(
                         imageVector = Icons.Default.Delete,
                         contentDescription = "Delete page",
                         tint = LumenRose,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(21.dp)
                     )
+                }
+            }
+
+            // Thumb-Zone Bottom Stage Strip: ← Back + 📷 Retake (left) + Centered "Filter Studio" pill
+            androidx.compose.animation.AnimatedVisibility(
+                visible = activeOverlay == StudioOverlayPanel.NONE && !processingFilter && !splitCompareMode && shreddingPage == null,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(120)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+            ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.align(Alignment.CenterStart),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        GlossyThumbBackButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onBack()
+                            },
+                            darkTheme = darkTheme
+                        )
+                        Row(
+                            modifier = Modifier
+                                .shadow(elevation = 8.dp, shape = RoundedCornerShape(50), clip = false)
+                                .clip(RoundedCornerShape(50))
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color(0xD90A1424), Color(0xC6060C17))
+                                    )
+                                )
+                                .border(
+                                    width = 1.15.dp,
+                                    brush = Brush.linearGradient(
+                                        listOf(Color.White.copy(alpha = 0.75f), glossPalette.accent.copy(alpha = 0.72f))
+                                    ),
+                                    shape = RoundedCornerShape(50)
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onRetakeCurrentPage(activeIndex)
+                                }
+                                .padding(horizontal = 9.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CameraAlt,
+                                contentDescription = "Retake photo",
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Retake",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    Box(modifier = Modifier.align(Alignment.Center)) {
+                        GlossyStagePill(
+                            title = "Filter Studio",
+                            darkTheme = darkTheme
+                        )
+                    }
                 }
             }
 
@@ -904,6 +978,7 @@ fun FilterStudioScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     OverlayToolTile(Icons.Default.Crop, "Crop") { onEditCrop(activeIndex) }
+                                    OverlayToolTile(Icons.Default.CameraAlt, "Retake") { onRetakeCurrentPage(activeIndex) }
                                     OverlayToolTile(Icons.AutoMirrored.Filled.RotateLeft, "Rotate L") { onRotatePageLeft(activeIndex) }
                                     OverlayToolTile(Icons.AutoMirrored.Filled.RotateRight, "Rotate R") { onRotatePage(activeIndex) }
                                     OverlayToolTile(Icons.Default.Description, "Word View") { onOpenWordView() }
@@ -1095,16 +1170,6 @@ fun FilterStudioScreen(
                 ) {
                     Icon(Icons.Default.Crop, contentDescription = "Re-edit crop", tint = LumenSky, modifier = Modifier.size(18.dp))
                 }
-
-                IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        confirmDeletePageIndex = activeIndex
-                    },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete page", tint = LumenRose, modifier = Modifier.size(17.dp))
-                }
             }
         }
 
@@ -1180,37 +1245,38 @@ fun FilterStudioScreen(
         }
     }
 
-    // Confirmation Dialog before deleting an unwanted page
+    // Liquid-Glass Confirmation Dialog before shredding & deleting an unwanted page
     confirmDeletePageIndex?.let { delIdx ->
         val isLastPage = pages.size <= 1
-        AlertDialog(
-            onDismissRequest = { confirmDeletePageIndex = null },
-            title = { Text("Delete Page ${delIdx + 1}?") },
-            text = {
-                Text(
-                    if (isLastPage) {
-                        "This is the only page in \"$documentTitle\". Deleting it will discard this scan."
-                    } else {
-                        "Remove page ${delIdx + 1} of ${pages.size} from \"$documentTitle\"?"
+        ShredDeleteConfirmDialog(
+            title = "Delete Page ${delIdx + 1}?",
+            message = if (isLastPage) {
+                "This is the only page in \"$documentTitle\". Shredding it will discard this scan."
+            } else {
+                "Shred & remove page ${delIdx + 1} of ${pages.size} from \"$documentTitle\"?"
+            },
+            darkTheme = darkTheme,
+            onConfirmShred = {
+                confirmDeletePageIndex = null
+                activeOverlay = StudioOverlayPanel.NONE
+                val curPreview = previewBitmap
+                if (delIdx == activeIndex && curPreview != null) {
+                    shreddingPage = delIdx to curPreview
+                } else {
+                    val targetPath = pages.getOrNull(delIdx)?.processedPath
+                    scope.launch {
+                        val bmp = withContext(Dispatchers.IO) {
+                            targetPath?.let { ScanStorage.decodeSampledBitmap(it, 1200) }
+                        } ?: createSyntheticPaperBitmap(
+                            title = documentTitle,
+                            subtitle = "Page ${delIdx + 1} of ${pages.size}",
+                            badge = "FILTER STUDIO"
+                        )
+                        shreddingPage = delIdx to bmp
                     }
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        confirmDeletePageIndex = null
-                        onDeletePage(delIdx)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = LumenRose)
-                ) {
-                    Text("Delete", color = Color.White)
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { confirmDeletePageIndex = null }) {
-                    Text("Cancel")
-                }
-            }
+            onDismiss = { confirmDeletePageIndex = null }
         )
     }
 }

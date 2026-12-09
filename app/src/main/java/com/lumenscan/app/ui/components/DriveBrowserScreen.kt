@@ -553,6 +553,7 @@ fun DriveBrowserScreen(
     var mNodes by remember { mutableStateOf<List<MegaFileNode>>(emptyList()) }
     var mQuota by remember { mutableStateOf<MegaQuotaInfo?>(null) }
     var mLoading by remember { mutableStateOf(false) }
+    var shreddingCloudFile by remember { mutableStateOf<Pair<Bitmap, () -> Unit>?>(null) }
     var mErrorMsg by remember { mutableStateOf<String?>(null) }
 
     // Shared in-app preview, restore backup, & delete dialogs
@@ -574,6 +575,8 @@ fun DriveBrowserScreen(
                     gFolderId = GoogleDriveService.ensureLumenScanFolder(token)
                 }
                 gFiles = GoogleDriveService.listFiles(token, gFolderOnly, gFolderId, gSearchQuery)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (_: GoogleDriveService.AuthExpiredException) {
                 onTokenExpired()
             } catch (e: Exception) {
@@ -595,6 +598,8 @@ fun DriveBrowserScreen(
                 if (mQuota == null) {
                     mQuota = MegaCloudService.fetchQuota(session)
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (_: MegaCloudService.MegaSessionExpiredException) {
                 onMegaSessionExpired()
             } catch (e: Exception) {
@@ -1239,51 +1244,59 @@ fun DriveBrowserScreen(
         )
     }
 
-    // Shared Explicit Delete Confirmation Dialog
+    // Shared Explicit Delete Confirmation Dialog + Paper Shredder & Dissolve animation
     val toDelete = deletingFile
     if (toDelete != null) {
-        AlertDialog(
-            onDismissRequest = { deletingFile = null },
-            title = { Text("Delete from ${toDelete.provider.label}?") },
-            text = { Text("Permanently delete \"${toDelete.name}\" from ${toDelete.provider.label}? This cannot be undone.") },
-            confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = LumenRose),
-                    onClick = {
-                        val target = toDelete
-                        deletingFile = null
-                        scope.launch {
-                            if (target.provider == CloudProvider.MEGA) {
-                                val session = megaSession ?: return@launch
-                                try {
-                                    MegaCloudService.deleteFile(session, target.id)
-                                    mNodes = mNodes.filterNot { it.item.id == target.id }
-                                } catch (_: MegaCloudService.MegaSessionExpiredException) {
-                                    onMegaSessionExpired()
-                                } catch (e: Exception) {
-                                    mErrorMsg = e.message
-                                }
-                            } else {
-                                val token = accessToken ?: return@launch
-                                try {
-                                    GoogleDriveService.deleteFile(token, target.id)
-                                    gFiles = gFiles.filterNot { it.id == target.id }
-                                } catch (_: GoogleDriveService.AuthExpiredException) {
-                                    onTokenExpired()
-                                } catch (e: Exception) {
-                                    gErrorMsg = e.message
-                                }
+        ShredDeleteConfirmDialog(
+            title = "Delete from ${toDelete.provider.label}?",
+            message = "Permanently shred & delete \"${toDelete.name}\" from ${toDelete.provider.label}? This cannot be undone.",
+            darkTheme = darkTheme,
+            onConfirmShred = {
+                val target = toDelete
+                deletingFile = null
+                val paperBmp = createSyntheticPaperBitmap(
+                    title = target.name,
+                    subtitle = "Cloud File · ${target.provider.label}",
+                    badge = target.provider.label.uppercase()
+                )
+                shreddingCloudFile = paperBmp to {
+                    scope.launch {
+                        if (target.provider == CloudProvider.MEGA) {
+                            val session = megaSession ?: return@launch
+                            try {
+                                MegaCloudService.deleteFile(session, target.id)
+                                mNodes = mNodes.filterNot { it.item.id == target.id }
+                            } catch (_: MegaCloudService.MegaSessionExpiredException) {
+                                onMegaSessionExpired()
+                            } catch (e: Exception) {
+                                mErrorMsg = e.message
+                            }
+                        } else {
+                            val token = accessToken ?: return@launch
+                            try {
+                                GoogleDriveService.deleteFile(token, target.id)
+                                gFiles = gFiles.filterNot { it.id == target.id }
+                            } catch (_: GoogleDriveService.AuthExpiredException) {
+                                onTokenExpired()
+                            } catch (e: Exception) {
+                                gErrorMsg = e.message
                             }
                         }
                     }
-                ) {
-                    Text("Delete", color = Color.White)
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { deletingFile = null }) {
-                    Text("Cancel")
-                }
+            onDismiss = { deletingFile = null }
+        )
+    }
+
+    val activeCloudShred = shreddingCloudFile
+    if (activeCloudShred != null) {
+        FullscreenShredderModal(
+            bitmap = activeCloudShred.first,
+            onFinished = {
+                val action = activeCloudShred.second
+                shreddingCloudFile = null
+                action()
             }
         )
     }

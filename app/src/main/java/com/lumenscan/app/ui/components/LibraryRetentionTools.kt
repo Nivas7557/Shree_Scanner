@@ -1,5 +1,6 @@
 package com.lumenscan.app.ui.components
 
+import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -75,6 +76,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,6 +98,10 @@ import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
 import com.lumenscan.app.utils.PdfUtils
+import com.lumenscan.app.utils.ScanStorage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -815,7 +821,10 @@ fun ExpiryBinSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
     var confirmEmptyBin by remember { mutableStateOf(false) }
+    var confirmDeleteSingleDoc by remember { mutableStateOf<SavedDocument?>(null) }
+    var shreddingBinDoc by remember { mutableStateOf<Pair<Bitmap, SavedDocument>?>(null) }
     val now = remember(trashedDocs) { System.currentTimeMillis() }
     val sortedTrash = remember(trashedDocs, binValidityDays) {
         trashedDocs.sortedWith(
@@ -1002,7 +1011,7 @@ fun ExpiryBinSheet(
                                     Icon(Icons.Default.RestoreFromTrash, contentDescription = "Restore", tint = LumenEmerald, modifier = Modifier.size(20.dp))
                                 }
                                 IconButton(
-                                    onClick = { onPermanentlyDeleteDoc(doc) },
+                                    onClick = { confirmDeleteSingleDoc = doc },
                                     modifier = Modifier.size(34.dp)
                                 ) {
                                     Icon(Icons.Default.DeleteForever, contentDescription = "Delete forever", tint = LumenRose, modifier = Modifier.size(20.dp))
@@ -1015,34 +1024,61 @@ fun ExpiryBinSheet(
         }
     }
 
-    if (confirmEmptyBin) {
-        val importantInBin = sortedTrash.count { it.isImportant }
-        AlertDialog(
-            onDismissRequest = { confirmEmptyBin = false },
-            title = { Text("Empty Expiry Bin?") },
-            text = {
-                Text(
-                    if (importantInBin > 0) {
-                        "Permanently delete ${sortedTrash.size} trashed scan(s) (${PdfUtils.formatBytes(totalTrashBytes)})? Includes $importantInBin ⭐ Important scan(s) — this cannot be undone."
-                    } else {
-                        "Permanently delete all ${sortedTrash.size} trashed scan(s) (${PdfUtils.formatBytes(totalTrashBytes)})? This cannot be undone."
-                    }
-                )
-            },
-            confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = LumenRose),
-                    onClick = {
-                        confirmEmptyBin = false
-                        onEmptyBin()
-                    }
-                ) {
-                    Text("Delete Forever", color = Color.White)
+    // Normal confirmation + Paper Shredder for deleting an individual file from Expiry Bin (no lock screen needed)
+    val singleTarget = confirmDeleteSingleDoc
+    if (singleTarget != null) {
+        ShredDeleteConfirmDialog(
+            title = "Delete Permanently?",
+            message = "Shred & permanently erase \"${singleTarget.title}\" from the Expiry Bin? This cannot be undone.",
+            darkTheme = darkTheme,
+            confirmLabel = "Shred & Delete",
+            onConfirmShred = {
+                confirmDeleteSingleDoc = null
+                val coverPath = singleTarget.pages.firstOrNull()?.processedPath
+                scope.launch {
+                    val bmp = withContext(Dispatchers.IO) {
+                        coverPath?.let { ScanStorage.decodeSampledBitmap(it, 1000) }
+                    } ?: createSyntheticPaperBitmap(
+                        title = singleTarget.title,
+                        subtitle = "${singleTarget.pages.size} page(s) · Permanent Erase",
+                        badge = "EXPIRY BIN"
+                    )
+                    shreddingBinDoc = bmp to singleTarget
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { confirmEmptyBin = false }) { Text("Cancel") }
+            onDismiss = { confirmDeleteSingleDoc = null }
+        )
+    }
+
+    val activeBinShred = shreddingBinDoc
+    if (activeBinShred != null) {
+        FullscreenShredderModal(
+            bitmap = activeBinShred.first,
+            onFinished = {
+                val erasedDoc = activeBinShred.second
+                shreddingBinDoc = null
+                onPermanentlyDeleteDoc(erasedDoc)
             }
+        )
+    }
+
+    // Empty Bin confirmation -> triggers Android Screen Lock authentication in MainActivity before shredding all
+    if (confirmEmptyBin) {
+        val importantInBin = sortedTrash.count { it.isImportant }
+        ShredDeleteConfirmDialog(
+            title = "Empty Expiry Bin?",
+            message = if (importantInBin > 0) {
+                "Permanently shred all ${sortedTrash.size} trashed scan(s) (${PdfUtils.formatBytes(totalTrashBytes)}), including $importantInBin ⭐ Important scan(s)?\n\nRequires Android Screen Lock (Fingerprint / PIN / Pattern) authentication."
+            } else {
+                "Permanently shred all ${sortedTrash.size} trashed scan(s) (${PdfUtils.formatBytes(totalTrashBytes)})?\n\nRequires Android Screen Lock (Fingerprint / PIN / Pattern) authentication."
+            },
+            darkTheme = darkTheme,
+            confirmLabel = "Verify & Empty",
+            onConfirmShred = {
+                confirmEmptyBin = false
+                onEmptyBin()
+            },
+            onDismiss = { confirmEmptyBin = false }
         )
     }
 }
