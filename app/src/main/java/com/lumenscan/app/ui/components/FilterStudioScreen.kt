@@ -219,11 +219,12 @@ fun FilterStudioScreen(
     val currentProcessing by androidx.compose.runtime.rememberUpdatedState(processingFilter)
     // Pixel-aligned warped Original bitmap generated on-demand for Split-Curtain Compare
     var alignedOriginalBitmap by remember(activePage.id) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(splitCompareMode, activePage.id, activePage.mesh, activePage.rotation, activePage.flatbedDewarp, activePage.fineStraightenDeg) {
-        if (splitCompareMode && originalBitmap != null) {
+    LaunchedEffect(splitCompareMode, activePage.id, activePage.mesh, activePage.rotation, activePage.flatbedDewarp, activePage.fineStraightenDeg, originalBitmap) {
+        val origBmp = originalBitmap
+        if (splitCompareMode && origBmp != null) {
             alignedOriginalBitmap = withContext(Dispatchers.Default) {
                 NativeScannerEngine.warpAndFilter(
-                    source = originalBitmap,
+                    source = origBmp,
                     mesh = activePage.mesh,
                     filter = FilterMode.ORIGINAL,
                     brightness = 0f,
@@ -380,7 +381,8 @@ fun FilterStudioScreen(
                 contentAlignment = Alignment.Center
             ) {
                 val beforeBmp = alignedOriginalBitmap ?: originalBitmap
-                if (splitCompareMode && previewBitmap != null && beforeBmp != null) {
+                val afterBmp = previewBitmap
+                if (splitCompareMode && afterBmp != null && beforeBmp != null) {
                     // Pixel-aligned Before / After Split-Curtain Compare with draggable vertical slider
                     Box(
                         modifier = Modifier
@@ -396,7 +398,7 @@ fun FilterStudioScreen(
                     ) {
                         // Right side: Enhanced
                         Image(
-                            bitmap = previewBitmap.asImageBitmap(),
+                            bitmap = afterBmp.asImageBitmap(),
                             contentDescription = "Enhanced",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()
