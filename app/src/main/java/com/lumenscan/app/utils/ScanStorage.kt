@@ -325,12 +325,47 @@ object ScanStorage {
 
     fun clearExportCache(context: Context): Long {
         val exports = File(context.cacheDir, "exports")
+        fun dirBytes(f: File): Long = when {
+            !f.exists() -> 0L
+            f.isDirectory -> f.listFiles()?.sumOf { dirBytes(it) } ?: 0L
+            else -> f.length()
+        }
         val freed = if (exports.exists()) {
-            val bytes = exports.listFiles()?.sumOf { it.length() } ?: 0L
+            val bytes = dirBytes(exports)
             exports.deleteRecursively()
             bytes
         } else 0L
         return freed
+    }
+
+    /** Automatically removes temporary exported PDFs/JPGs/ZIPs/DOCX older than maxAgeMs so phone storage stays lean. */
+    fun cleanupStaleExports(
+        context: Context,
+        maxAgeMs: Long = 24L * 60L * 60L * 1000L
+    ): Int {
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        var removed = 0
+        fun pruneDir(dir: File) {
+            if (!dir.exists() || !dir.isDirectory) return
+            dir.listFiles()?.forEach { f ->
+                if (f.isDirectory) {
+                    pruneDir(f)
+                } else if (f.lastModified() < cutoff) {
+                    if (runCatching { f.delete() }.getOrDefault(false)) removed++
+                }
+            }
+        }
+        pruneDir(File(context.cacheDir, "exports"))
+        // Also prune leftover temporary cloud preview / restore files in cacheDir root
+        context.cacheDir.listFiles()?.forEach { f ->
+            if (f.isFile &&
+                (f.name.startsWith("gdrive_") || f.name.startsWith("mega_") || f.name.startsWith("import_temp_")) &&
+                f.lastModified() < cutoff
+            ) {
+                if (runCatching { f.delete() }.getOrDefault(false)) removed++
+            }
+        }
+        return removed
     }
 
     // Filters library documents based on selective BackupOptions (All / Important / Custom Groups + Date Range + Expiry Bin)

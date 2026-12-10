@@ -570,6 +570,7 @@ class MainActivity : ComponentActivity() {
                 }
                 withContext(Dispatchers.IO) {
                     ScanStorage.cleanupOrphanedImages(this@MainActivity)
+                    ScanStorage.cleanupStaleExports(this@MainActivity)
                 }
             }
 
@@ -1621,7 +1622,7 @@ class MainActivity : ComponentActivity() {
                                     raw.recycle()
                                     WordPageInput(ocrBitmap = ocrBmp, visualBitmap = visualBmp)
                                 } else {
-                                    val fallback = BitmapFactory.decodeFile(page.processedPath)
+                                    val fallback = ScanStorage.decodeSampledBitmap(page.processedPath, 2400)
                                     fallback?.let { WordPageInput(ocrBitmap = it, visualBitmap = it) }
                                 }
                             }
@@ -2663,7 +2664,7 @@ class MainActivity : ComponentActivity() {
                                                 processing = true
                                                 try {
                                                     val newPages = withContext(Dispatchers.Default) {
-                                                        val bmp = BitmapFactory.decodeFile(target.processedPath) ?: return@withContext emptyList()
+                                                        val bmp = ScanStorage.decodeSampledBitmap(target.processedPath, 3200) ?: return@withContext emptyList()
                                                         val halves = NativeScannerEngine.splitBookSpreadBitmap(bmp)
                                                         bmp.recycle()
                                                         halves.map { half ->
@@ -2722,7 +2723,7 @@ class MainActivity : ComponentActivity() {
                                                         ocrBmp.recycle()
                                                         res
                                                     } else {
-                                                        val fallback = BitmapFactory.decodeFile(target.processedPath)
+                                                        val fallback = ScanStorage.decodeSampledBitmap(target.processedPath, 2400)
                                                             ?: return@withContext ""
                                                         val res = OcrUtils.extractText(fallback).getOrDefault("")
                                                         fallback.recycle()
@@ -3241,6 +3242,32 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                     PdfUtils.printPdfFile(this@MainActivity, pdfFile, documentTitle)
                                                 }
+                                            },
+                                            onSaveRenderedPdfFile = { renderedPdf ->
+                                                scope.launch {
+                                                    try {
+                                                        val safeName = PdfUtils.sanitizeFilename(documentTitle, "LumenScan")
+                                                        val (ok, loc) = withContext(Dispatchers.IO) {
+                                                            PdfUtils.savePdfToLocation(
+                                                                context = this@MainActivity,
+                                                                sourcePdf = renderedPdf,
+                                                                displayName = safeName,
+                                                                customTreeUri = appSettings.customSaveTreeUri,
+                                                                customFolderLabel = appSettings.customSaveFolderLabel
+                                                            )
+                                                        }
+                                                        showToast(
+                                                            if (ok) "✓ Saved \"$safeName.pdf\" (${PdfUtils.formatBytes(renderedPdf.length())}) → $loc"
+                                                            else "Could not save PDF",
+                                                            durationMs = 4200L
+                                                        )
+                                                    } catch (e: Exception) {
+                                                        showToast("PDF save failed: ${e.message ?: "Storage error"}", durationMs = 4000L)
+                                                    }
+                                                }
+                                            },
+                                            onShareRenderedPdfFile = { renderedPdf ->
+                                                sharePdfFile(renderedPdf)
                                             },
                                             onBack = { handleStepBack() },
                                             onDoneToHome = { finishExportAndGoHome() }

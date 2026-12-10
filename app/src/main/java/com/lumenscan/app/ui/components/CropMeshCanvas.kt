@@ -1724,14 +1724,15 @@ fun CropMeshCanvas(
                     }
 
                     // 6. Contextual Remove Selected Point chip ("✕ Pt" — clearly distinct from top Page Delete trash!)
-                    if (selectedNode != null) {
+                    val activeSelectedNode = selectedNode
+                    if (activeSelectedNode != null) {
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(LumenRose.copy(alpha = 0.16f))
                                 .border(1.dp, LumenRose.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
                                 .clickable {
-                                    val (side, id) = selectedNode!!
+                                    val (side, id) = activeSelectedNode
                                     currentOnRecordCheckpoint("Remove Crop Point")
                                     currentOnMeshChange(
                                         currentMesh.updateSide(

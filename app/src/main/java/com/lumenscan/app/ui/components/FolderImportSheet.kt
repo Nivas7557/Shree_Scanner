@@ -1545,9 +1545,10 @@ private fun ExternalImportFileRow(
                     .border(1.dp, borderColor, RoundedCornerShape(8.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                if (thumb != null) {
+                val loadedThumb = thumb
+                if (loadedThumb != null) {
                     Image(
-                        bitmap = thumb!!.asImageBitmap(),
+                        bitmap = loadedThumb.asImageBitmap(),
                         contentDescription = item.displayName,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

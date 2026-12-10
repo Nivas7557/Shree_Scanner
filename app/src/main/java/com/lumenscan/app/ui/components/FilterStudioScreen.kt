@@ -212,7 +212,6 @@ fun FilterStudioScreen(
     LaunchedEffect(activePage.processedPath) {
         val decoded = withContext(Dispatchers.IO) {
             ScanStorage.decodeSampledBitmap(activePage.processedPath, 2200)
-                ?: BitmapFactory.decodeFile(activePage.processedPath)
         }
         previewBitmap = decoded
     }
@@ -522,7 +521,6 @@ fun FilterStudioScreen(
                             val path = slotPage?.processedPath ?: return@produceState
                             value = withContext(Dispatchers.IO) {
                                 ScanStorage.decodeSampledBitmap(path, 2200)
-                                    ?: BitmapFactory.decodeFile(path)
                             }
                         }
                         val bmpToDraw = slotBmp ?: if (pageIdx == activeIndex) previewBitmap else null

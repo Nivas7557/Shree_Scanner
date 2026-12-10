@@ -112,9 +112,11 @@ import com.lumenscan.app.model.PageMarginOption
 import com.lumenscan.app.model.PageSetupConfig
 import com.lumenscan.app.model.PageSizeOption
 import com.lumenscan.app.model.PdfQuality
+import com.lumenscan.app.model.SavedDocument
 import com.lumenscan.app.model.ScanPage
 import com.lumenscan.app.model.TargetPdfSize
 import com.lumenscan.app.ui.theme.GlossyStagePill
+import com.lumenscan.app.ui.theme.GlossyThumbBackButton
 import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
@@ -127,6 +129,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.roundToInt
 
 private enum class ExportSheetMode {
@@ -180,6 +183,9 @@ fun DocumentExportHubScreen(
     onUploadDirectDrive: (ExportOptions) -> Unit,
     onUploadDirectMega: (ExportOptions) -> Unit = {},
     onPrintPdf: (ExportOptions) -> Unit,
+    onSaveRenderedPdfFile: ((File) -> Unit)? = null,
+    onShareRenderedPdfFile: ((File) -> Unit)? = null,
+    onBack: () -> Unit = {},
     onDoneToHome: () -> Unit = {}
 ) {
     // Unified export state (50..100% slider, preset or custom KB target, watermark, searchable OCR PDF)
@@ -198,6 +204,7 @@ fun DocumentExportHubScreen(
     var showPdfPassword by remember { mutableStateOf(false) }
 
     var activeSheet by remember { mutableStateOf(ExportSheetMode.NONE) }
+    var showPdfViewer by remember { mutableStateOf(false) }
     var estimating by remember { mutableStateOf(false) }
     var sizeEstimate by remember { mutableStateOf<ExportSizeEstimate?>(null) }
 
@@ -644,14 +651,20 @@ fun DocumentExportHubScreen(
                 }
             }
 
-            // Floating Fully-Transparent Glossy "Export Document" Title Pill + Glossy "✓ Done" Button
-            // Sitting right above the Save JPG / Save PDF / Share / Drive / Size dock!
+            // Floating High-Contrast Smoked-Glass Thumb-Zone Strip:
+            // Left: Thumb-Zone Back Button | Center: "Export Document" | Right: Smoked-Emerald "✓ Done"
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp, vertical = 6.dp)
             ) {
+                GlossyThumbBackButton(
+                    onClick = onBack,
+                    darkTheme = darkTheme,
+                    modifier = Modifier.align(Alignment.CenterStart)
+                )
+
                 GlossyStagePill(
                     title = "Export Document",
                     darkTheme = darkTheme,
@@ -660,20 +673,26 @@ fun DocumentExportHubScreen(
 
                 val doneRim = Brush.linearGradient(
                     listOf(
-                        Color.White.copy(alpha = 0.72f),
-                        LumenEmerald.copy(alpha = 0.88f),
-                        LumenEmerald.copy(alpha = 0.35f)
+                        Color.White.copy(alpha = 0.58f),
+                        LumenEmerald.copy(alpha = 0.92f),
+                        LumenEmerald.copy(alpha = 0.48f)
                     )
                 )
                 Row(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
+                        .shadow(
+                            elevation = 8.dp,
+                            shape = RoundedCornerShape(50),
+                            ambientColor = Color.Black.copy(alpha = 0.45f),
+                            spotColor = Color.Black.copy(alpha = 0.55f)
+                        )
                         .clip(RoundedCornerShape(50))
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    LumenEmerald.copy(alpha = if (darkTheme) 0.24f else 0.18f),
-                                    Color.Transparent
+                                    Color(0xE80A3A2B),
+                                    Color(0xDC06231A)
                                 )
                             )
                         )
@@ -682,20 +701,20 @@ fun DocumentExportHubScreen(
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onDoneToHome()
                         }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 13.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Check,
                         contentDescription = "Done",
-                        tint = if (darkTheme) LumenEmerald else Color(0xFF047857),
+                        tint = LumenEmerald,
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
                         text = "Done",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = if (darkTheme) Color.White else Color(0xFF047857),
+                        color = Color.White,
                         maxLines = 1
                     )
                 }
@@ -729,7 +748,7 @@ fun DocumentExportHubScreen(
                 }
             }
 
-            // 4. Fixed 5-Tile Action Strip (1 Single Balanced Row — Zero Vertical Scrolling!)
+            // 4. Fixed 6-Tile Action Strip (Save JPG · View PDF · Save PDF · Share · Drive · Size)
             val isExportBusy = exportingAction != null
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -740,8 +759,8 @@ fun DocumentExportHubScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        .padding(horizontal = 5.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     CompactExportTile(
@@ -757,6 +776,18 @@ fun DocumentExportHubScreen(
                                 activeSheet = ExportSheetMode.NONE
                                 onSaveToGalleryJpg(currentOptions)
                             }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    CompactExportTile(
+                        icon = Icons.Default.PictureAsPdf,
+                        label = "View PDF",
+                        accent = LumenEmerald,
+                        active = showPdfViewer,
+                        onClick = {
+                            if (isExportBusy || pages.isEmpty()) return@CompactExportTile
+                            activeSheet = ExportSheetMode.NONE
+                            showPdfViewer = true
                         },
                         modifier = Modifier.weight(1f)
                     )
@@ -796,7 +827,7 @@ fun DocumentExportHubScreen(
                     )
                     CompactExportTile(
                         icon = Icons.Default.Tune,
-                        label = "Size/PDF",
+                        label = "Size",
                         accent = LumenEmerald,
                         active = activeSheet == ExportSheetMode.OPTIONS,
                         onClick = {
@@ -1588,6 +1619,55 @@ fun DocumentExportHubScreen(
             }
         )
     }
+
+    if (showPdfViewer && pages.isNotEmpty()) {
+        val viewerInitialQuality = remember(qualitySlider) {
+            when {
+                qualitySlider >= 82f -> PdfQuality.HIGH
+                qualitySlider >= 65f -> PdfQuality.MEDIUM
+                else -> PdfQuality.COMPACT
+            }
+        }
+        val previewDoc = remember(documentId, documentTitle, documentFolder, pages, isImportant, expiresAt) {
+            SavedDocument(
+                id = documentId.ifBlank { "export_preview" },
+                title = documentTitle.ifBlank { "Scanned Document" },
+                pages = pages,
+                folder = documentFolder,
+                isImportant = isImportant,
+                expiresAt = expiresAt
+            )
+        }
+        BuiltInPdfViewerDialog(
+            document = previewDoc,
+            darkTheme = darkTheme,
+            initialQuality = viewerInitialQuality,
+            pageSetup = pageSetup,
+            exportOptions = currentOptions,
+            showLibraryActions = false,
+            onDismiss = { showPdfViewer = false },
+            onSavePdfFile = { renderedFile ->
+                if (currentOptions.pdfPassword.isNotBlank() || onSaveRenderedPdfFile == null) {
+                    showPdfViewer = false
+                    onSavePdfToDownloads(currentOptions)
+                } else {
+                    onSaveRenderedPdfFile(renderedFile)
+                }
+            },
+            onSharePdfFile = { renderedFile ->
+                if (currentOptions.pdfPassword.isNotBlank() || onShareRenderedPdfFile == null) {
+                    showPdfViewer = false
+                    onSharePdf(currentOptions)
+                } else {
+                    onShareRenderedPdfFile(renderedFile)
+                }
+            },
+            onUploadToDrive = { _, pickedQuality ->
+                showPdfViewer = false
+                onUploadDirectDrive(currentOptions.copy(qualityPercent = pickedQuality.jpegQuality))
+            }
+        )
+    }
 }
 
 @Composable
@@ -1601,7 +1681,7 @@ private fun CompactExportTile(
 ) {
     Column(
         modifier = modifier
-            .height(56.dp)
+            .height(54.dp)
             .clip(RoundedCornerShape(11.dp))
             .background(if (active) accent.copy(alpha = 0.22f) else accent.copy(alpha = 0.09f))
             .border(
@@ -1610,21 +1690,22 @@ private fun CompactExportTile(
                 shape = RoundedCornerShape(11.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 3.dp, vertical = 6.dp),
+            .padding(horizontal = 2.dp, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Icon(icon, contentDescription = label, tint = accent, modifier = Modifier.size(20.dp))
+        Icon(icon, contentDescription = label, tint = accent, modifier = Modifier.size(19.dp))
         Spacer(Modifier.height(3.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                fontSize = 10.5.sp
+                fontSize = 9.5.sp
             ),
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
     }

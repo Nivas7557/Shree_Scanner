@@ -1705,9 +1705,10 @@ fun LibraryScreen(
             title = { Text("Retention · ${expTarget.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val expTargetAt = expTarget.expiresAt
                     Text(
-                        text = if (expTarget.isShortTerm) {
-                            val (lbl, _) = formatShortTermBadge(expTarget.expiresAt!!)
+                        text = if (expTarget.isShortTerm && expTargetAt != null) {
+                            val (lbl, _) = formatShortTermBadge(expTargetAt)
                             "Currently Short-Term ($lbl). When it expires, it moves safely to Expiry Bin."
                         } else {
                             "Currently Permanent. Set a Short-Term timer to auto-move to Expiry Bin after use."
@@ -2636,8 +2637,9 @@ private fun LibraryDocCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (doc.isShortTerm) {
-                        val (expText, urgent) = formatShortTermBadge(doc.expiresAt!!)
+                    val docExpiresAt = doc.expiresAt
+                    if (doc.isShortTerm && docExpiresAt != null) {
+                        val (expText, urgent) = formatShortTermBadge(docExpiresAt)
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(5.dp))

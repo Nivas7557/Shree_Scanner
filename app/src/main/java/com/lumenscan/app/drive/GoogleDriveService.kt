@@ -202,31 +202,35 @@ object GoogleDriveService {
             setRequestProperty("Content-Type", "multipart/related; boundary=$boundary")
         }
 
-        DataOutputStream(conn.outputStream).use { out ->
-            out.writeBytes("--$boundary\r\n")
-            out.writeBytes("Content-Type: application/json; charset=UTF-8\r\n\r\n")
-            out.write(metadata.toByteArray(Charsets.UTF_8))
-            out.writeBytes("\r\n--$boundary\r\n")
-            out.writeBytes("Content-Type: $mimeType\r\n\r\n")
-            file.inputStream().use { input -> input.copyTo(out, 16 * 1024) }
-            out.writeBytes("\r\n--$boundary--\r\n")
-            out.flush()
+        try {
+            DataOutputStream(conn.outputStream).use { out ->
+                out.writeBytes("--$boundary\r\n")
+                out.writeBytes("Content-Type: application/json; charset=UTF-8\r\n\r\n")
+                out.write(metadata.toByteArray(Charsets.UTF_8))
+                out.writeBytes("\r\n--$boundary\r\n")
+                out.writeBytes("Content-Type: $mimeType\r\n\r\n")
+                file.inputStream().use { input -> input.copyTo(out, 16 * 1024) }
+                out.writeBytes("\r\n--$boundary--\r\n")
+                out.flush()
+            }
+
+            val code = conn.responseCode
+            if (code == 401) throw AuthExpiredException()
+            val text = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
+            if (code !in 200..299) throw RuntimeException("Drive upload failed ($code): $text")
+
+            val o = JSONObject(text)
+            DriveFileItem(
+                id = o.getString("id"),
+                name = o.getString("name"),
+                mimeType = o.optString("mimeType", mimeType),
+                sizeBytes = o.optString("size", "0").toLongOrNull() ?: 0L,
+                modifiedTime = o.optString("modifiedTime", ""),
+                webViewLink = o.optString("webViewLink").ifBlank { null }
+            )
+        } finally {
+            conn.disconnect()
         }
-
-        val code = conn.responseCode
-        if (code == 401) throw AuthExpiredException()
-        val text = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
-        if (code !in 200..299) throw RuntimeException("Drive upload failed ($code): $text")
-
-        val o = JSONObject(text)
-        DriveFileItem(
-            id = o.getString("id"),
-            name = o.getString("name"),
-            mimeType = o.optString("mimeType", mimeType),
-            sizeBytes = o.optString("size", "0").toLongOrNull() ?: 0L,
-            modifiedTime = o.optString("modifiedTime", ""),
-            webViewLink = o.optString("webViewLink").ifBlank { null }
-        )
     }
 
     suspend fun downloadFile(token: String, fileId: String, targetFile: File): File =
@@ -234,27 +238,39 @@ object GoogleDriveService {
             val conn = (URL("$DRIVE_API/files/$fileId?alt=media").openConnection() as HttpURLConnection)
                 .apply {
                     requestMethod = "GET"
+                    connectTimeout = 20_000
+                    readTimeout = 60_000
                     setRequestProperty("Authorization", "Bearer $token")
                 }
-            val code = conn.responseCode
-            if (code == 401) throw AuthExpiredException()
-            if (code !in 200..299) {
-                throw RuntimeException("Drive download failed ($code)")
+            try {
+                val code = conn.responseCode
+                if (code == 401) throw AuthExpiredException()
+                if (code !in 200..299) {
+                    throw RuntimeException("Drive download failed ($code)")
+                }
+                conn.inputStream.use { input ->
+                    targetFile.outputStream().use { output -> input.copyTo(output, 16 * 1024) }
+                }
+                targetFile
+            } finally {
+                conn.disconnect()
             }
-            conn.inputStream.use { input ->
-                targetFile.outputStream().use { output -> input.copyTo(output) }
-            }
-            targetFile
         }
 
     suspend fun deleteFile(token: String, fileId: String) = withContext(Dispatchers.IO) {
         val conn = (URL("$DRIVE_API/files/$fileId").openConnection() as HttpURLConnection).apply {
             requestMethod = "DELETE"
+            connectTimeout = 20_000
+            readTimeout = 30_000
             setRequestProperty("Authorization", "Bearer $token")
         }
-        val code = conn.responseCode
-        if (code == 401) throw AuthExpiredException()
-        if (code !in 200..299) throw RuntimeException("Drive delete failed ($code)")
+        try {
+            val code = conn.responseCode
+            if (code == 401) throw AuthExpiredException()
+            if (code !in 200..299) throw RuntimeException("Drive delete failed ($code)")
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun requestJson(
@@ -265,20 +281,26 @@ object GoogleDriveService {
     ): JSONObject {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
+            connectTimeout = 20_000
+            readTimeout = 30_000
             setRequestProperty("Authorization", "Bearer $token")
             if (jsonBody != null) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             }
         }
-        if (jsonBody != null) {
-            conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+        try {
+            if (jsonBody != null) {
+                conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+            }
+            val code = conn.responseCode
+            if (code == 401) throw AuthExpiredException()
+            val body = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
+            if (code !in 200..299) throw RuntimeException("Drive error ($code): $body")
+            return JSONObject(body)
+        } finally {
+            conn.disconnect()
         }
-        val code = conn.responseCode
-        if (code == 401) throw AuthExpiredException()
-        val body = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
-        if (code !in 200..299) throw RuntimeException("Drive error ($code): $body")
-        return JSONObject(body)
     }
 
     private fun readStream(stream: java.io.InputStream?): String {

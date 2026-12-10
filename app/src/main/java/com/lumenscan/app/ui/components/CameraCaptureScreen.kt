@@ -201,6 +201,7 @@ fun CameraCaptureScreen(
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
 
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     val previewView = remember { PreviewView(context) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
@@ -382,6 +383,7 @@ fun CameraCaptureScreen(
         val mainExec = ContextCompat.getMainExecutor(context)
         providerFuture.addListener({
             val provider = providerFuture.get()
+            cameraProviderRef = provider
             val preview = Preview.Builder().build().also {
                 it.surfaceProvider = previewView.surfaceProvider
             }
@@ -529,7 +531,8 @@ fun CameraCaptureScreen(
         onDispose {
             runCatching {
                 cameraRef?.cameraControl?.enableTorch(false)
-                ProcessCameraProvider.getInstance(context).get().unbindAll()
+                cameraProviderRef?.unbindAll()
+                cameraProviderRef = null
                 analysisExecutor.shutdown()
             }
         }

@@ -365,9 +365,10 @@ fun DocumentRetentionStrip(
                     onClick = { onRetentionChange(false, null) },
                     modifier = Modifier.weight(1f)
                 )
+                val activeExp = expiresAt
                 RetentionPill(
-                    label = if (isShortTerm) {
-                        val (txt, _) = formatShortTermBadge(expiresAt!!)
+                    label = if (isShortTerm && activeExp != null) {
+                        val (txt, _) = formatShortTermBadge(activeExp)
                         "Short · $txt"
                     } else "Short-Term",
                     icon = Icons.Default.AccessTime,

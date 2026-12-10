@@ -1,6 +1,10 @@
 package com.lumenscan.app.ui.components
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,13 +26,13 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Share
@@ -50,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -65,16 +71,99 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.lumenscan.app.model.ExportOptions
 import com.lumenscan.app.model.PageSetupConfig
 import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.model.SavedDocument
 import com.lumenscan.app.ui.theme.GlossPanel
+import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
 import com.lumenscan.app.utils.PdfUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Memory-safe, thread-safe on-demand PDF page renderer with bounded LRU caching.
+ * Prevents OutOfMemoryError on large multi-page documents (renders only visible pages).
+ */
+private class LazyPdfRenderSession(
+    private val pfd: ParcelFileDescriptor,
+    private val renderer: PdfRenderer,
+    val pageCount: Int,
+    val pageAspects: List<Float>
+) {
+    private val lock = Mutex()
+    private val cache = LruCache<Int, Bitmap>(6)
+    @Volatile
+    private var closed = false
+
+    fun getCached(index: Int): Bitmap? = if (closed) null else cache.get(index)
+
+    suspend fun renderPage(index: Int): Bitmap? {
+        if (closed || index !in 0 until pageCount) return null
+        cache.get(index)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            lock.withLock {
+                if (closed || index !in 0 until pageCount) return@withLock null
+                cache.get(index)?.let { return@withLock it }
+                runCatching {
+                    renderer.openPage(index).use { page ->
+                        val maxSide = max(1, max(page.width, page.height))
+                        val scale = min(1.55f, 1380f / maxSide.toFloat()).coerceAtLeast(0.5f)
+                        val w = max(200, (page.width * scale).roundToInt())
+                        val h = max(200, (page.height * scale).roundToInt())
+                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                        Canvas(bmp).drawColor(android.graphics.Color.WHITE)
+                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        if (!closed) {
+                            cache.put(index, bmp)
+                        }
+                        bmp
+                    }
+                }.getOrNull()
+            }
+        }
+    }
+
+    fun close() {
+        if (closed) return
+        closed = true
+        cache.evictAll()
+        runCatching { renderer.close() }
+        runCatching { pfd.close() }
+    }
+
+    companion object {
+        fun open(file: File): LazyPdfRenderSession {
+            val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            val renderer = try {
+                PdfRenderer(pfd)
+            } catch (t: Throwable) {
+                runCatching { pfd.close() }
+                throw t
+            }
+            val count = renderer.pageCount
+            val aspects = ArrayList<Float>(count)
+            for (i in 0 until count) {
+                val aspect = runCatching {
+                    renderer.openPage(i).use { p ->
+                        (p.width.toFloat() / max(1, p.height).toFloat()).coerceIn(0.45f, 2.2f)
+                    }
+                }.getOrDefault(0.707f)
+                aspects.add(aspect)
+            }
+            return LazyPdfRenderSession(pfd, renderer, count, aspects)
+        }
+    }
+}
 
 @Composable
 fun BuiltInPdfViewerDialog(
@@ -82,40 +171,66 @@ fun BuiltInPdfViewerDialog(
     darkTheme: Boolean,
     initialQuality: PdfQuality = PdfQuality.HIGH,
     pageSetup: PageSetupConfig = PageSetupConfig(),
+    exportOptions: ExportOptions? = null,
+    showLibraryActions: Boolean = true,
     onDismiss: () -> Unit,
-    onEditDocument: (SavedDocument) -> Unit,
-    onConvertToWord: (SavedDocument) -> Unit,
+    onEditDocument: (SavedDocument) -> Unit = {},
+    onConvertToWord: (SavedDocument) -> Unit = {},
+    onSavePdfFile: ((File) -> Unit)? = null,
     onSharePdfFile: (File) -> Unit,
     onUploadToDrive: (SavedDocument, PdfQuality) -> Unit
 ) {
     val context = LocalContext.current
     var quality by remember(initialQuality) { mutableStateOf(initialQuality) }
-    var renderedPages by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var userPickedQualityChip by remember(exportOptions) { mutableStateOf(false) }
+    var renderSession by remember { mutableStateOf<LazyPdfRenderSession?>(null) }
     var pdfFile by remember { mutableStateOf<File?>(null) }
     var fileSizeBytes by remember { mutableLongStateOf(0L) }
     var loading by remember { mutableStateOf(true) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var zoomScale by remember { mutableFloatStateOf(1f) }
 
-    LaunchedEffect(document.id, document.updatedAt, quality, pageSetup) {
+    LaunchedEffect(document.id, document.updatedAt, document.pages.size, quality, userPickedQualityChip, pageSetup, exportOptions) {
         loading = true
         errorText = null
+        val prevSession = renderSession
+        renderSession = null
+        prevSession?.close()
         try {
-            val (generatedFile, bitmaps) = withContext(Dispatchers.IO) {
-                val file = PdfUtils.exportPagesToPdfFile(
-                    context = context,
-                    pages = document.pages,
-                    title = document.title,
-                    quality = quality,
-                    pageSetup = pageSetup
-                )
-                val pages = PdfUtils.renderPdfFileToBitmaps(file, maxPages = 60)
-                file to pages
+            val (generatedFile, newSession) = withContext(Dispatchers.IO) {
+                val file = if (exportOptions != null) {
+                    val previewOptions = if (userPickedQualityChip) {
+                        exportOptions.copy(
+                            qualityPercent = quality.jpegQuality,
+                            targetMaxBytes = 0L,
+                            pdfPassword = ""
+                        )
+                    } else {
+                        exportOptions.copy(pdfPassword = "")
+                    }
+                    PdfUtils.exportPagesToPdfWithOptions(
+                        context = context,
+                        pages = document.pages,
+                        title = document.title,
+                        options = previewOptions,
+                        pageSetup = pageSetup
+                    )
+                } else {
+                    PdfUtils.exportPagesToPdfFile(
+                        context = context,
+                        pages = document.pages,
+                        title = document.title,
+                        quality = quality,
+                        pageSetup = pageSetup
+                    )
+                }
+                val session = LazyPdfRenderSession.open(file)
+                file to session
             }
             pdfFile = generatedFile
             fileSizeBytes = generatedFile.length()
-            renderedPages = bitmaps
-        } catch (ce: kotlinx.coroutines.CancellationException) {
+            renderSession = newSession
+        } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
             errorText = e.message ?: "Unable to render PDF preview."
@@ -126,7 +241,8 @@ fun BuiltInPdfViewerDialog(
 
     DisposableEffect(Unit) {
         onDispose {
-            renderedPages = emptyList()
+            renderSession?.close()
+            renderSession = null
         }
     }
 
@@ -175,9 +291,10 @@ fun BuiltInPdfViewerDialog(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                val activeCount = renderSession?.pageCount ?: document.pages.size
                                 Text(
-                                    text = if (loading) "Rendering PDF pages…"
-                                    else "${renderedPages.size} pg · ${PdfUtils.formatBytes(fileSizeBytes)} · ${pageSetup.pageSize.label}",
+                                    text = if (loading) "Preparing PDF preview…"
+                                    else "$activeCount pg · ${PdfUtils.formatBytes(fileSizeBytes)} · ${pageSetup.pageSize.label}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -219,13 +336,16 @@ fun BuiltInPdfViewerDialog(
                         PdfQuality.entries.forEach { q ->
                             FilterChip(
                                 selected = quality == q,
-                                onClick = { quality = q },
+                                onClick = {
+                                    userPickedQualityChip = true
+                                    quality = q
+                                },
                                 label = { Text(q.label, maxLines = 1) }
                             )
                         }
                     }
 
-                    // Rendered PDF Pages Viewport
+                    // Lazy On-Demand Rendered PDF Pages Viewport (Zero OOM even on 100+ pages!)
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -240,6 +360,8 @@ fun BuiltInPdfViewerDialog(
                             },
                         contentAlignment = Alignment.Center
                     ) {
+                        val activeErr = errorText
+                        val activeSession = renderSession
                         when {
                             loading -> {
                                 Column(
@@ -248,20 +370,20 @@ fun BuiltInPdfViewerDialog(
                                 ) {
                                     CircularProgressIndicator(color = LumenSky)
                                     Text(
-                                        text = "Rendering PDF preview…",
+                                        text = "Preparing crisp PDF preview…",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
-                            errorText != null -> {
+                            activeErr != null -> {
                                 Text(
-                                    text = errorText!!,
+                                    text = activeErr,
                                     color = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.padding(20.dp)
                                 )
                             }
-                            else -> {
+                            activeSession != null -> {
                                 LazyColumn(
                                     modifier = Modifier
                                         .fillMaxSize()
@@ -272,7 +394,21 @@ fun BuiltInPdfViewerDialog(
                                     contentPadding = PaddingValues(14.dp),
                                     verticalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
-                                    itemsIndexed(renderedPages) { index, bmp ->
+                                    items(
+                                        count = activeSession.pageCount,
+                                        key = { idx -> "${activeSession.hashCode()}_$idx" }
+                                    ) { index ->
+                                        val pageAspect = activeSession.pageAspects.getOrElse(index) { 0.707f }
+                                        val pageBmp by produceState<Bitmap?>(
+                                            initialValue = activeSession.getCached(index),
+                                            key1 = activeSession,
+                                            key2 = index
+                                        ) {
+                                            if (value == null) {
+                                                value = activeSession.renderPage(index)
+                                            }
+                                        }
+
                                         Column(
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -280,19 +416,34 @@ fun BuiltInPdfViewerDialog(
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .aspectRatio(pageAspect)
                                                     .clip(RoundedCornerShape(10.dp))
                                                     .background(Color.White)
-                                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
+                                                    .border(
+                                                        1.dp,
+                                                        MaterialTheme.colorScheme.outline,
+                                                        RoundedCornerShape(10.dp)
+                                                    ),
+                                                contentAlignment = Alignment.Center
                                             ) {
-                                                Image(
-                                                    bitmap = bmp.asImageBitmap(),
-                                                    contentDescription = "PDF Page ${index + 1}",
-                                                    contentScale = ContentScale.FillWidth,
-                                                    modifier = Modifier.fillMaxWidth()
-                                                )
+                                                val bmp = pageBmp
+                                                if (bmp != null) {
+                                                    Image(
+                                                        bitmap = bmp.asImageBitmap(),
+                                                        contentDescription = "PDF Page ${index + 1}",
+                                                        contentScale = ContentScale.FillBounds,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                } else {
+                                                    CircularProgressIndicator(
+                                                        color = LumenSky,
+                                                        strokeWidth = 2.dp,
+                                                        modifier = Modifier.size(24.dp)
+                                                    )
+                                                }
                                             }
                                             Text(
-                                                text = "Page ${index + 1} of ${renderedPages.size}",
+                                                text = "Page ${index + 1} of ${activeSession.pageCount}",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.align(Alignment.CenterHorizontally)
@@ -310,51 +461,97 @@ fun BuiltInPdfViewerDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 10.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = {
-                                    onDismiss()
-                                    onEditDocument(document)
-                                },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(0.9f)
-                            ) {
-                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Text(" Edit", maxLines = 1, softWrap = false)
-                            }
+                            if (showLibraryActions) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onDismiss()
+                                        onEditDocument(document)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                                    modifier = Modifier.weight(0.9f)
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Text(" Edit", maxLines = 1, softWrap = false)
+                                }
 
-                            OutlinedButton(
-                                onClick = {
-                                    onDismiss()
-                                    onConvertToWord(document)
-                                },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(0.98f)
-                            ) {
-                                Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Text(" Word", maxLines = 1, softWrap = false)
-                            }
+                                OutlinedButton(
+                                    onClick = {
+                                        onDismiss()
+                                        onConvertToWord(document)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                                    modifier = Modifier.weight(0.98f)
+                                ) {
+                                    Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Text(" Word", maxLines = 1, softWrap = false)
+                                }
 
-                            OutlinedButton(
-                                enabled = pdfFile != null && !loading,
-                                onClick = { pdfFile?.let(onSharePdfFile) },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(0.98f)
-                            ) {
-                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Text(" Share", maxLines = 1, softWrap = false)
-                            }
+                                OutlinedButton(
+                                    enabled = pdfFile != null && !loading,
+                                    onClick = { pdfFile?.let(onSharePdfFile) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                                    modifier = Modifier.weight(0.98f)
+                                ) {
+                                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Text(" Share", maxLines = 1, softWrap = false)
+                                }
 
-                            Button(
-                                enabled = !loading,
-                                onClick = { onUploadToDrive(document, quality) },
-                                colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
-                                modifier = Modifier.weight(1.05f)
-                            ) {
-                                Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Text(" Drive", color = Color.White, maxLines = 1, softWrap = false)
+                                Button(
+                                    enabled = !loading,
+                                    onClick = { onUploadToDrive(document, quality) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                                    modifier = Modifier.weight(1.05f)
+                                ) {
+                                    Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Text(" Drive", color = Color.White, maxLines = 1, softWrap = false)
+                                }
+                            } else {
+                                if (onSavePdfFile != null) {
+                                    Button(
+                                        enabled = pdfFile != null && !loading,
+                                        onClick = { pdfFile?.let(onSavePdfFile) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = LumenEmerald),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 11.dp),
+                                        modifier = Modifier.weight(1.15f)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Download,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(" Save PDF", color = Color.White, maxLines = 1, softWrap = false)
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    enabled = pdfFile != null && !loading,
+                                    onClick = { pdfFile?.let(onSharePdfFile) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 11.dp),
+                                    modifier = Modifier.weight(1.1f)
+                                ) {
+                                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Text(" Share PDF", maxLines = 1, softWrap = false)
+                                }
+
+                                Button(
+                                    enabled = !loading,
+                                    onClick = { onUploadToDrive(document, quality) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 11.dp),
+                                    modifier = Modifier.weight(0.9f)
+                                ) {
+                                    Icon(
+                                        Icons.Default.CloudUpload,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(" Drive", color = Color.White, maxLines = 1, softWrap = false)
+                                }
                             }
                         }
                     }

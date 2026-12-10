@@ -691,8 +691,9 @@ fun DriveBrowserScreen(
                     }
                 }
 
-                if (gErrorMsg != null) {
-                    Text(gErrorMsg!!, color = LumenRose, style = MaterialTheme.typography.bodySmall)
+                val activeGError = gErrorMsg
+                if (activeGError != null) {
+                    Text(activeGError, color = LumenRose, style = MaterialTheme.typography.bodySmall)
                 }
 
                 if (gLoading && gFiles.isEmpty()) {
@@ -736,6 +737,8 @@ fun DriveBrowserScreen(
                                             }
                                             tmp.delete()
                                             previewBitmaps = bmps
+                                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                                            throw ce
                                         } catch (_: GoogleDriveService.AuthExpiredException) {
                                             previewFile = null
                                             onTokenExpired()
@@ -765,6 +768,8 @@ fun DriveBrowserScreen(
                                             if (bmps.isNotEmpty()) {
                                                 onImportBitmaps(file.name.substringBeforeLast('.'), bmps)
                                             }
+                                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                                            throw ce
                                         } catch (_: GoogleDriveService.AuthExpiredException) {
                                             onTokenExpired()
                                         } catch (e: Exception) {
@@ -915,8 +920,9 @@ fun DriveBrowserScreen(
                     }
                 }
 
-                if (mErrorMsg != null) {
-                    Text(mErrorMsg!!, color = LumenRose, style = MaterialTheme.typography.bodySmall)
+                val activeMError = mErrorMsg
+                if (activeMError != null) {
+                    Text(activeMError, color = LumenRose, style = MaterialTheme.typography.bodySmall)
                 }
 
                 if (mLoading && mNodes.isEmpty()) {
@@ -963,6 +969,8 @@ fun DriveBrowserScreen(
                                             }
                                             tmp.delete()
                                             previewBitmaps = bmps
+                                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                                            throw ce
                                         } catch (_: MegaCloudService.MegaSessionExpiredException) {
                                             previewFile = null
                                             onMegaSessionExpired()
@@ -990,6 +998,8 @@ fun DriveBrowserScreen(
                                             if (bmps.isNotEmpty()) {
                                                 onImportBitmaps(file.name.substringBeforeLast('.'), bmps)
                                             }
+                                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                                            throw ce
                                         } catch (_: MegaCloudService.MegaSessionExpiredException) {
                                             onMegaSessionExpired()
                                         } catch (e: Exception) {
@@ -1108,6 +1118,8 @@ fun DriveBrowserScreen(
                                 GoogleDriveService.downloadFile(token, target.id, tmpZip)
                                 restoringDriveBackup = null
                                 onRestoreBackupZipFile(tmpZip, target.name)
+                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                throw ce
                             } catch (_: GoogleDriveService.AuthExpiredException) {
                                 restoringDriveBackup = null
                                 onTokenExpired()
@@ -1162,6 +1174,8 @@ fun DriveBrowserScreen(
                                 MegaCloudService.downloadFile(session, targetNode, tmpZip)
                                 restoringMegaBackup = null
                                 onRestoreBackupZipFile(tmpZip, item.name)
+                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                throw ce
                             } catch (_: MegaCloudService.MegaSessionExpiredException) {
                                 restoringMegaBackup = null
                                 onMegaSessionExpired()
@@ -1266,6 +1280,8 @@ fun DriveBrowserScreen(
                             try {
                                 MegaCloudService.deleteFile(session, target.id)
                                 mNodes = mNodes.filterNot { it.item.id == target.id }
+                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                throw ce
                             } catch (_: MegaCloudService.MegaSessionExpiredException) {
                                 onMegaSessionExpired()
                             } catch (e: Exception) {
@@ -1276,6 +1292,8 @@ fun DriveBrowserScreen(
                             try {
                                 GoogleDriveService.deleteFile(token, target.id)
                                 gFiles = gFiles.filterNot { it.id == target.id }
+                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                throw ce
                             } catch (_: GoogleDriveService.AuthExpiredException) {
                                 onTokenExpired()
                             } catch (e: Exception) {

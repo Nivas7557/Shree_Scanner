@@ -19,22 +19,22 @@ object AppPreferences {
     fun load(context: Context): AppSettings {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val glossThemeStyle = runCatching {
-            GlossThemeStyle.valueOf(prefs.getString("glossThemeStyle", GlossThemeStyle.LIQUID_GLASS.name)!!)
+            GlossThemeStyle.valueOf(prefs.getString("glossThemeStyle", GlossThemeStyle.LIQUID_GLASS.name) ?: GlossThemeStyle.LIQUID_GLASS.name)
         }.getOrDefault(GlossThemeStyle.LIQUID_GLASS)
         val filter = runCatching {
-            FilterMode.valueOf(prefs.getString("defaultFilter", FilterMode.PRINTER.name)!!)
+            FilterMode.valueOf(prefs.getString("defaultFilter", FilterMode.PRINTER.name) ?: FilterMode.PRINTER.name)
         }.getOrDefault(FilterMode.PRINTER)
         val quality = runCatching {
-            PdfQuality.valueOf(prefs.getString("defaultQuality", PdfQuality.HIGH.name)!!)
+            PdfQuality.valueOf(prefs.getString("defaultQuality", PdfQuality.HIGH.name) ?: PdfQuality.HIGH.name)
         }.getOrDefault(PdfQuality.HIGH)
         val pageSize = runCatching {
-            PageSizeOption.valueOf(prefs.getString("pageSize", PageSizeOption.A4.name)!!)
+            PageSizeOption.valueOf(prefs.getString("pageSize", PageSizeOption.A4.name) ?: PageSizeOption.A4.name)
         }.getOrDefault(PageSizeOption.A4)
         val orientation = runCatching {
-            PageOrientationOption.valueOf(prefs.getString("pageOrientation", PageOrientationOption.AUTO.name)!!)
+            PageOrientationOption.valueOf(prefs.getString("pageOrientation", PageOrientationOption.AUTO.name) ?: PageOrientationOption.AUTO.name)
         }.getOrDefault(PageOrientationOption.AUTO)
         val margin = runCatching {
-            PageMarginOption.valueOf(prefs.getString("pageMargin", PageMarginOption.NARROW.name)!!)
+            PageMarginOption.valueOf(prefs.getString("pageMargin", PageMarginOption.NARROW.name) ?: PageMarginOption.NARROW.name)
         }.getOrDefault(PageMarginOption.NARROW)
 
         val groupsInitialized = prefs.getBoolean("groupsInitialized", false)
