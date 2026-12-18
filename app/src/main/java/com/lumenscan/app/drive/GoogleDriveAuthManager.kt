@@ -120,6 +120,9 @@ class GoogleDriveAuthManager(
                     .addOnFailureListener { err ->
                         if (cont.isActive) cont.resume(Result.failure(err))
                     }
+                    .addOnCanceledListener {
+                        if (cont.isActive) cont.cancel()
+                    }
             }.getOrThrow()
         } catch (t: Throwable) {
             return failureResult(t)

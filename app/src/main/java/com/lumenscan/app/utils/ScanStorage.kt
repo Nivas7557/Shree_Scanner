@@ -44,14 +44,32 @@ data class BackupResult(
     val restoredSettings: AppSettings? = null
 )
 
+data class StorageBreakdown(
+    val scansBytes: Long,
+    val exportCacheBytes: Long,
+    val otherCacheBytes: Long,
+    val crashLogBytes: Long
+) {
+    val totalBytes: Long
+        get() = scansBytes + exportCacheBytes + otherCacheBytes + crashLogBytes
+}
+
 // Local JSON + file storage for scanned documents, auto-saved drafts, and reusable E-Signature
 object ScanStorage {
+
+    private val libraryLock = Any()
+    private val draftLock = Any()
+    private const val MAX_BACKUP_EXTRACT_BYTES = 1_500_000_000L // 1.5 GB total limit
+    private const val MAX_BACKUP_ENTRY_BYTES = 120_000_000L // 120 MB single-file limit
 
     private fun scansRoot(context: Context): File =
         File(context.filesDir, "scans").apply { mkdirs() }
 
     private fun indexFile(context: Context): File =
         File(scansRoot(context), "library.json")
+
+    private fun indexBackupFile(context: Context): File =
+        File(scansRoot(context), "library.json.bak")
 
     private fun draftFile(context: Context): File =
         File(scansRoot(context), "active_draft.json")
@@ -132,49 +150,84 @@ object ScanStorage {
         return deleted
     }
 
-    fun loadLibrary(context: Context): List<SavedDocument> {
+    fun loadLibrary(context: Context): List<SavedDocument> = synchronized(libraryLock) {
+        loadLibraryUnlocked(context)
+    }
+
+    private fun loadLibraryUnlocked(context: Context): List<SavedDocument> {
         val file = indexFile(context)
-        if (!file.exists()) return emptyList()
+        val backup = indexBackupFile(context)
+        parseLibraryFile(file)?.let { return it }
+        if (backup.exists()) {
+            parseLibraryFile(backup)?.let { recovered ->
+                runCatching { writeTextAtomically(file, serializeLibrary(recovered), backup) }
+                return recovered
+            }
+        }
+        return emptyList()
+    }
+
+    private fun parseLibraryFile(file: File): List<SavedDocument>? {
+        if (!file.exists()) return null
         return try {
-            val arr = JSONArray(file.readText())
+            val arr = JSONArray(file.readText(Charsets.UTF_8))
             (0 until arr.length()).map { i -> parseDocument(arr.getJSONObject(i)) }
                 .sortedByDescending { it.updatedAt }
         } catch (_: Exception) {
-            emptyList()
+            null
         }
     }
 
-    fun saveDocument(context: Context, doc: SavedDocument): List<SavedDocument> {
-        val existing = loadLibrary(context).filterNot { it.id == doc.id }
+    fun saveDocument(context: Context, doc: SavedDocument): List<SavedDocument> = synchronized(libraryLock) {
+        val existing = loadLibraryUnlocked(context).filterNot { it.id == doc.id }
         val updated = listOf(doc) + existing
-        writeLibrary(context, updated)
-        return updated
+        writeLibraryUnlocked(context, updated)
+        updated
     }
 
-    fun saveAllDocuments(context: Context, docs: List<SavedDocument>): List<SavedDocument> {
+    fun saveAllDocuments(context: Context, docs: List<SavedDocument>): List<SavedDocument> = synchronized(libraryLock) {
         val sorted = docs.sortedByDescending { it.updatedAt }
-        writeLibrary(context, sorted)
-        return sorted
+        writeLibraryUnlocked(context, sorted)
+        sorted
+    }
+
+    /**
+     * Atomically updates a single document if it still exists in the library.
+     * Prevents background workers (like OCR indexing) from overwriting concurrent edits or resurrecting deleted scans.
+     */
+    fun updateDocumentIfPresent(
+        context: Context,
+        docId: String,
+        transform: (SavedDocument) -> SavedDocument
+    ): List<SavedDocument>? = synchronized(libraryLock) {
+        val current = loadLibraryUnlocked(context)
+        val idx = current.indexOfFirst { it.id == docId }
+        if (idx < 0) return null
+        val mutable = current.toMutableList()
+        mutable[idx] = transform(current[idx])
+        val sorted = mutable.sortedByDescending { it.updatedAt }
+        writeLibraryUnlocked(context, sorted)
+        sorted
     }
 
     // Moves selected scans to Expiry Bin (Trash) without deleting image files so Restore is instant
-    fun moveDocumentsToTrash(context: Context, docIds: Collection<String>): List<SavedDocument> {
+    fun moveDocumentsToTrash(context: Context, docIds: Collection<String>): List<SavedDocument> = synchronized(libraryLock) {
         val idSet = docIds.toSet()
-        if (idSet.isEmpty()) return loadLibrary(context)
+        if (idSet.isEmpty()) return loadLibraryUnlocked(context)
         val now = System.currentTimeMillis()
-        val updated = loadLibrary(context).map { doc ->
+        val updated = loadLibraryUnlocked(context).map { doc ->
             if (doc.id in idSet && doc.deletedAt == null) doc.copy(deletedAt = now) else doc
         }
-        writeLibrary(context, updated)
-        return updated
+        writeLibraryUnlocked(context, updated)
+        updated
     }
 
     // Restores trashed scans back to Library; if a restored Short-Term doc already expired, gives 7 fresh days
-    fun restoreDocumentsFromTrash(context: Context, docIds: Collection<String>): List<SavedDocument> {
+    fun restoreDocumentsFromTrash(context: Context, docIds: Collection<String>): List<SavedDocument> = synchronized(libraryLock) {
         val idSet = docIds.toSet()
-        if (idSet.isEmpty()) return loadLibrary(context)
+        if (idSet.isEmpty()) return loadLibraryUnlocked(context)
         val now = System.currentTimeMillis()
-        val updated = loadLibrary(context).map { doc ->
+        val updated = loadLibraryUnlocked(context).map { doc ->
             if (doc.id in idSet && doc.deletedAt != null) {
                 val safeExpiry = if (doc.expiresAt != null && doc.expiresAt <= now) {
                     now + 7L * 86_400_000L
@@ -186,28 +239,51 @@ object ScanStorage {
                 doc
             }
         }
-        writeLibrary(context, updated)
-        return updated
+        writeLibraryUnlocked(context, updated)
+        updated
     }
 
-    // Permanently deletes documents and their image files from disk
-    fun permanentlyDeleteDocuments(context: Context, docIds: Collection<String>): List<SavedDocument> {
+    // Permanently deletes documents and only removes image files that are no longer referenced by any remaining doc or draft
+    fun permanentlyDeleteDocuments(context: Context, docIds: Collection<String>): List<SavedDocument> = synchronized(libraryLock) {
         val idSet = docIds.toSet()
-        if (idSet.isEmpty()) return loadLibrary(context)
-        val current = loadLibrary(context)
-        current.filter { it.id in idSet }.forEach { removed ->
-            removed.pages.forEach { page ->
-                File(page.sourcePath).delete()
-                File(page.processedPath).delete()
-            }
-        }
+        if (idSet.isEmpty()) return loadLibraryUnlocked(context)
+        val current = loadLibraryUnlocked(context)
+        val removedDocs = current.filter { it.id in idSet }
         val remaining = current.filterNot { it.id in idSet }
-        writeLibrary(context, remaining)
-        return remaining
+        writeLibraryUnlocked(context, remaining)
+        deleteUnreferencedPageFiles(context, removedDocs, remaining)
+        remaining
     }
 
     fun deleteDocument(context: Context, docId: String): List<SavedDocument> =
         permanentlyDeleteDocuments(context, listOf(docId))
+
+    private fun deleteUnreferencedPageFiles(
+        context: Context,
+        removedDocs: List<SavedDocument>,
+        remainingDocs: List<SavedDocument>
+    ) {
+        if (removedDocs.isEmpty()) return
+        val stillReferenced = HashSet<String>()
+        remainingDocs.forEach { doc ->
+            doc.pages.forEach { p ->
+                stillReferenced.add(File(p.sourcePath).name)
+                stillReferenced.add(File(p.processedPath).name)
+            }
+        }
+        loadDraft(context)?.pages?.forEach { p ->
+            stillReferenced.add(File(p.sourcePath).name)
+            stillReferenced.add(File(p.processedPath).name)
+        }
+        removedDocs.forEach { removed ->
+            removed.pages.forEach { page ->
+                val src = File(page.sourcePath)
+                val proc = File(page.processedPath)
+                if (src.name !in stillReferenced) runCatching { src.delete() }
+                if (proc.name !in stillReferenced) runCatching { proc.delete() }
+            }
+        }
+    }
 
     // Runs automatic lifecycle rules:
     // 1. Expired Short-Term docs (non-important) move safely to Expiry Bin (Trash)
@@ -215,9 +291,9 @@ object ScanStorage {
     fun runRetentionMaintenance(
         context: Context,
         binValidityDays: Int
-    ): Pair<List<SavedDocument>, Pair<Int, Int>> {
+    ): Pair<List<SavedDocument>, Pair<Int, Int>> = synchronized(libraryLock) {
         val now = System.currentTimeMillis()
-        val current = loadLibrary(context)
+        val current = loadLibraryUnlocked(context)
         var movedToBin = 0
         val toPurge = mutableListOf<SavedDocument>()
         val kept = mutableListOf<SavedDocument>()
@@ -241,15 +317,10 @@ object ScanStorage {
         }
 
         if (movedToBin > 0 || toPurge.isNotEmpty()) {
-            toPurge.forEach { removed ->
-                removed.pages.forEach { page ->
-                    File(page.sourcePath).delete()
-                    File(page.processedPath).delete()
-                }
-            }
-            writeLibrary(context, kept)
+            writeLibraryUnlocked(context, kept)
+            deleteUnreferencedPageFiles(context, toPurge, kept)
         }
-        return kept to (movedToBin to toPurge.size)
+        kept to (movedToBin to toPurge.size)
     }
 
     // Re-compresses processed page JPEGs in place for 1-tap Storage Saver without losing readability
@@ -262,16 +333,21 @@ object ScanStorage {
             if (before < 180_000L) continue
             val bmp = decodeSampledBitmap(file.absolutePath, 1650) ?: continue
             val tmp = File(file.parentFile, "${file.name}.tmp")
-            val ok = runCatching {
+            val ok = try {
                 FileOutputStream(tmp).use { fos ->
                     bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(52, 85), fos)
                 }
-                true
-            }.getOrDefault(false)
-            bmp.recycle()
+            } catch (_: Exception) {
+                false
+            } finally {
+                bmp.recycle()
+            }
             if (ok && tmp.exists() && tmp.length() in 10_000L until before) {
                 bytesSaved += (before - tmp.length())
-                tmp.renameTo(file)
+                if (!tmp.renameTo(file)) {
+                    runCatching { tmp.copyTo(file, overwrite = true) }
+                    tmp.delete()
+                }
             } else {
                 tmp.delete()
             }
@@ -279,22 +355,24 @@ object ScanStorage {
         return bytesSaved
     }
 
-    // Persists the current in-progress working scan so unsaved pages survive background process death
+    // Persists the current in-progress working scan atomically so unsaved pages survive background process death
     fun saveDraft(context: Context, doc: SavedDocument?) {
-        val file = draftFile(context)
-        if (doc == null || doc.pages.isEmpty()) {
-            if (file.exists()) file.delete()
-            return
+        synchronized(draftLock) {
+            val file = draftFile(context)
+            if (doc == null || doc.pages.isEmpty()) {
+                if (file.exists()) file.delete()
+                return
+            }
+            runCatching { writeTextAtomically(file, serializeDocument(doc).toString(), null) }
         }
-        runCatching { file.writeText(serializeDocument(doc).toString()) }
     }
 
     // Restores an in-progress working scan draft if all referenced page files still exist
-    fun loadDraft(context: Context): SavedDocument? {
+    fun loadDraft(context: Context): SavedDocument? = synchronized(draftLock) {
         val file = draftFile(context)
         if (!file.exists()) return null
         return runCatching {
-            val doc = parseDocument(JSONObject(file.readText()))
+            val doc = parseDocument(JSONObject(file.readText(Charsets.UTF_8)))
             val validPages = doc.pages.filter {
                 File(it.sourcePath).exists() && File(it.processedPath).exists()
             }
@@ -304,24 +382,44 @@ object ScanStorage {
 
     // Saves the user's transparent E-Signature PNG for instant reuse on future documents
     fun saveSignatureBitmap(context: Context, bitmap: Bitmap) {
-        FileOutputStream(signatureFile(context)).use { fos ->
+        val dest = signatureFile(context)
+        val tmp = File(dest.parentFile, "${dest.name}.tmp")
+        FileOutputStream(tmp).use { fos ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+        }
+        if (!tmp.renameTo(dest)) {
+            runCatching { tmp.copyTo(dest, overwrite = true) }
+            tmp.delete()
         }
     }
 
     fun loadSignatureBitmap(context: Context): Bitmap? {
         val f = signatureFile(context)
-        return if (f.exists()) BitmapFactory.decodeFile(f.absolutePath) else null
+        if (!f.exists()) return null
+        return runCatching { decodeSampledBitmap(f.absolutePath, 1200) }.getOrNull()
     }
 
-    fun calculateStorageBytes(context: Context): Long {
+    fun calculateStorageBreakdown(context: Context): StorageBreakdown {
         fun dirSize(f: File): Long = when {
             !f.exists() -> 0L
             f.isDirectory -> f.listFiles()?.sumOf { dirSize(it) } ?: 0L
             else -> f.length()
         }
-        return dirSize(scansRoot(context)) + dirSize(context.cacheDir)
+        val scans = dirSize(scansRoot(context))
+        val exports = dirSize(File(context.cacheDir, "exports"))
+        val totalCache = dirSize(context.cacheDir)
+        val otherCache = (totalCache - exports).coerceAtLeast(0L)
+        val crashLogs = CrashLogger.calculateLogBytes(context)
+        return StorageBreakdown(
+            scansBytes = scans,
+            exportCacheBytes = exports,
+            otherCacheBytes = otherCache,
+            crashLogBytes = crashLogs
+        )
     }
+
+    fun calculateStorageBytes(context: Context): Long =
+        calculateStorageBreakdown(context).totalBytes
 
     fun clearExportCache(context: Context): Long {
         val exports = File(context.cacheDir, "exports")
@@ -530,10 +628,14 @@ object ScanStorage {
                     if (!writtenImages.add(webpName)) continue
                     val bmp = decodeSampledBitmap(srcFile.absolutePath, 3200)
                     if (bmp != null) {
-                        val baos = ByteArrayOutputStream()
-                        bmp.compress(webpFmt, 92, baos)
-                        bmp.recycle()
-                        val bytes = baos.toByteArray()
+                        val bytes = try {
+                            ByteArrayOutputStream().use { baos ->
+                                bmp.compress(webpFmt, 92, baos)
+                                baos.toByteArray()
+                            }
+                        } finally {
+                            bmp.recycle()
+                        }
                         zos.putNextEntry(ZipEntry("images/$webpName"))
                         zos.write(bytes)
                         zos.closeEntry()
@@ -583,6 +685,7 @@ object ScanStorage {
 
         try {
             var entryCount = 0
+            var totalExtractedBytes = 0L
             ZipInputStream(BufferedInputStream(inputStream)).use { zis ->
                 while (true) {
                     val entry = zis.nextEntry ?: break
@@ -600,10 +703,16 @@ object ScanStorage {
                         continue
                     }
                     target.parentFile?.mkdirs()
+                    var entryBytes = 0L
                     FileOutputStream(target).use { fos ->
                         while (true) {
                             val read = zis.read(buffer)
                             if (read <= 0) break
+                            entryBytes += read
+                            totalExtractedBytes += read
+                            if (entryBytes > MAX_BACKUP_ENTRY_BYTES || totalExtractedBytes > MAX_BACKUP_EXTRACT_BYTES) {
+                                throw IllegalStateException("Backup archive exceeds safe size limit.")
+                            }
                             fos.write(buffer, 0, read)
                         }
                     }
@@ -652,11 +761,13 @@ object ScanStorage {
                 }.getOrNull()
             }
 
-            // Merge with any existing local scans (restored docs update matching IDs; non-conflicting local docs are preserved)
-            val existingById = loadLibrary(context).associateBy { it.id }.toMutableMap()
-            restoredDocs.forEach { existingById[it.id] = it }
-            val mergedLibrary = existingById.values.sortedByDescending { it.updatedAt }
-            writeLibrary(context, mergedLibrary)
+            // Merge with any existing local scans atomically under libraryLock
+            synchronized(libraryLock) {
+                val existingById = loadLibraryUnlocked(context).associateBy { it.id }.toMutableMap()
+                restoredDocs.forEach { existingById[it.id] = it }
+                val mergedLibrary = existingById.values.sortedByDescending { it.updatedAt }
+                writeLibraryUnlocked(context, mergedLibrary)
+            }
 
             // Parse & merge settings_backup.json if present
             val stagedSettings = File(stageDir, "settings_backup.json")
@@ -726,10 +837,36 @@ object ScanStorage {
         }
     }
 
-    private fun writeLibrary(context: Context, docs: List<SavedDocument>) {
+    private fun serializeLibrary(docs: List<SavedDocument>): String {
         val arr = JSONArray()
         docs.forEach { arr.put(serializeDocument(it)) }
-        indexFile(context).writeText(arr.toString())
+        return arr.toString()
+    }
+
+    private fun writeLibraryUnlocked(context: Context, docs: List<SavedDocument>) {
+        writeTextAtomically(indexFile(context), serializeLibrary(docs), indexBackupFile(context))
+    }
+
+    private fun writeTextAtomically(target: File, content: String, backup: File?) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        FileOutputStream(tmp).use { fos ->
+            fos.write(content.toByteArray(Charsets.UTF_8))
+            fos.flush()
+            runCatching { fos.fd.sync() }
+        }
+        if (backup != null && target.exists() && target.length() > 0L) {
+            runCatching { target.copyTo(backup, overwrite = true) }
+        }
+        if (!tmp.renameTo(target)) {
+            runCatching {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }.onFailure { err ->
+                tmp.delete()
+                throw err
+            }
+        }
     }
 
     private fun serializePoints(pts: List<NormPoint>): JSONArray = JSONArray().apply {

@@ -63,8 +63,11 @@ data class DocumentVisualAnalysis(
 }
 
 object NativeScannerEngine {
-    init {
+    val isLoaded: Boolean = try {
         System.loadLibrary("lumenscan_native")
+        true
+    } catch (_: UnsatisfiedLinkError) {
+        false
     }
 
     // Detects adaptive 8-20 point document contour by fusing optional ML Kit neural mask with C++ RGB contour engine
@@ -149,9 +152,13 @@ object NativeScannerEngine {
         val botAll = packPoints(listOf(br) + mesh.bottomPoints + listOf(bl))
         val leftAll = packPoints(listOf(bl) + mesh.leftPoints + listOf(tl))
 
+        if (!isLoaded) return null
         val rgba = ensureArgb8888(bitmap)
-        val raw = nativeFindBestNextEdgePoint(rgba, topAll, rightAll, botAll, leftAll)
-        if (rgba !== bitmap) rgba.recycle()
+        val raw = try {
+            nativeFindBestNextEdgePoint(rgba, topAll, rightAll, botAll, leftAll)
+        } finally {
+            if (rgba !== bitmap) rgba.recycle()
+        }
         if (raw.size < 4) return null
 
         val sideIdx = raw[0].roundToInt().coerceIn(0, 3)
@@ -218,9 +225,15 @@ object NativeScannerEngine {
 
     // Runs fast native visual document analysis (ruled grid tables, official stamps/seals, document class)
     fun analyzeDocumentVisuals(bitmap: Bitmap): DocumentVisualAnalysis {
+        if (!isLoaded) {
+            return DocumentVisualAnalysis(0, FilterMode.PRINTER, 0.78f, 0f, emptyList(), emptyList())
+        }
         val rgba = ensureArgb8888(bitmap)
-        val raw = nativeAnalyzeDocumentVisuals(rgba)
-        if (rgba !== bitmap) rgba.recycle()
+        val raw = try {
+            nativeAnalyzeDocumentVisuals(rgba)
+        } finally {
+            if (rgba !== bitmap) rgba.recycle()
+        }
         if (raw.size < 6) {
             return DocumentVisualAnalysis(0, FilterMode.PRINTER, 0.78f, 0f, emptyList(), emptyList())
         }
@@ -276,6 +289,9 @@ object NativeScannerEngine {
         val upH = if (swapped) width else height
         val aspect = if (upH > 0) upW.toFloat() / upH.toFloat() else 0.75f
 
+        if (!isLoaded) {
+            return LiveFrameAnalysis(emptyList(), 0f, 0f, aspect)
+        }
         val raw = nativeAnalyzeLiveYuv(yPlane, width, height, rowStride, rotationDeg)
         if (raw.size < 10) {
             return LiveFrameAnalysis(emptyList(), 0f, 0f, aspect)
@@ -310,15 +326,18 @@ object NativeScannerEngine {
     // Step 2 of 2-Step AI: Keeps the user's 4 corners 100% LOCKED and runs C++ Viterbi edge tracing
     // ONLY along the 4 sides between those exact fixed corners to place remaining curve/edge points!
     fun traceEdgeCurvesKeepingCorners(bitmap: Bitmap, lockedMesh: EdgeMesh): EdgeMesh {
-        if (lockedMesh.corners.size != 4) return lockedMesh
+        if (!isLoaded || lockedMesh.corners.size != 4) return lockedMesh
         val rgba = ensureArgb8888(bitmap)
         val cArr = FloatArray(8)
         for (i in 0 until 4) {
             cArr[i * 2] = lockedMesh.corners[i].x
             cArr[i * 2 + 1] = lockedMesh.corners[i].y
         }
-        val raw = nativeTraceEdgeCurvesFromCorners(rgba, cArr)
-        if (rgba !== bitmap) rgba.recycle()
+        val raw = try {
+            nativeTraceEdgeCurvesFromCorners(rgba, cArr)
+        } finally {
+            if (rgba !== bitmap) rgba.recycle()
+        }
         if (raw.size < 12) return lockedMesh
 
         // Always keep original locked corner NormPoint instances (preserving IDs & exact floats)
@@ -363,14 +382,18 @@ object NativeScannerEngine {
 
     // Runs C++ hybrid AI paper detection + per-side straight-vs-curve classifier -> Smart Adaptive EdgeMesh
     fun detectEdges(bitmap: Bitmap, neuralMask: NeuralMaskResult? = null): EdgeMesh {
+        if (!isLoaded) return EdgeMesh.default8Point()
         val rgba = ensureArgb8888(bitmap)
-        val raw = nativeDetectEdges(
-            bitmap = rgba,
-            neuralMask = neuralMask?.mask,
-            maskW = neuralMask?.width ?: 0,
-            maskH = neuralMask?.height ?: 0
-        )
-        if (rgba !== bitmap) rgba.recycle()
+        val raw = try {
+            nativeDetectEdges(
+                bitmap = rgba,
+                neuralMask = neuralMask?.mask,
+                maskW = neuralMask?.width ?: 0,
+                maskH = neuralMask?.height ?: 0
+            )
+        } finally {
+            if (rgba !== bitmap) rgba.recycle()
+        }
         if (raw.size < 12) return EdgeMesh.default8Point()
 
         val corners = listOf(
@@ -527,8 +550,7 @@ object NativeScannerEngine {
         edgeDirX: Float = 0f,
         edgeDirY: Float = 0f
     ): MagnetSnapResult {
-        // Never yank out-of-frame torn-corner points back inside the image
-        if (normX < 0.01f || normX > 0.99f || normY < 0.01f || normY > 0.99f) {
+        if (!isLoaded || normX < 0.01f || normX > 0.99f || normY < 0.01f || normY > 0.99f) {
             return MagnetSnapResult(normX, normY, 0f, 0f)
         }
         val rgba = ensureArgb8888(bitmap)
@@ -699,59 +721,66 @@ object NativeScannerEngine {
         manualSkewDeg: Float,
         maxOutputDim: Int
     ): Bitmap {
+        val safeMesh = if (mesh.corners.size == 4) mesh else EdgeMesh.default8Point()
         val rgba = ensureArgb8888(source)
-        val sw = rgba.width.toFloat()
-        val sh = rgba.height.toFloat()
+        return try {
+            if (!isLoaded) {
+                return rgba.copy(Bitmap.Config.ARGB_8888, false)
+            }
+            val sw = rgba.width.toFloat()
+            val sh = rgba.height.toFloat()
 
-        val tl = mesh.corners[0]
-        val tr = mesh.corners[1]
-        val br = mesh.corners[2]
-        val bl = mesh.corners[3]
+            val tl = safeMesh.corners[0]
+            val tr = safeMesh.corners[1]
+            val br = safeMesh.corners[2]
+            val bl = safeMesh.corners[3]
 
-        val topW = hypot((tr.x - tl.x) * sw, (tr.y - tl.y) * sh)
-        val botW = hypot((br.x - bl.x) * sw, (br.y - bl.y) * sh)
-        val leftH = hypot((bl.x - tl.x) * sw, (bl.y - tl.y) * sh)
-        val rightH = hypot((br.x - tr.x) * sw, (br.y - tr.y) * sh)
+            val topW = hypot((tr.x - tl.x) * sw, (tr.y - tl.y) * sh)
+            val botW = hypot((br.x - bl.x) * sw, (br.y - bl.y) * sh)
+            val leftH = hypot((bl.x - tl.x) * sw, (bl.y - tl.y) * sh)
+            val rightH = hypot((br.x - tr.x) * sw, (br.y - tr.y) * sh)
 
-        var outW = max(320, ((topW + botW) * 0.5f).roundToInt())
-        var outH = max(320, ((leftH + rightH) * 0.5f).roundToInt())
-        val scale = min(1.0f, maxOutputDim.toFloat() / max(outW, outH))
-        outW = max(160, (outW * scale).roundToInt())
-        outH = max(160, (outH * scale).roundToInt())
+            var outW = max(320, ((topW + botW) * 0.5f).roundToInt())
+            var outH = max(320, ((leftH + rightH) * 0.5f).roundToInt())
+            val scale = min(1.0f, maxOutputDim.toFloat() / max(outW, outH))
+            outW = max(160, (outW * scale).roundToInt())
+            outH = max(160, (outH * scale).roundToInt())
 
-        val outBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            val outBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
 
-        val topCtrl = packPoints(listOf(tl) + mesh.topPoints + listOf(tr))
-        val rightCtrl = packPoints(listOf(tr) + mesh.rightPoints + listOf(br))
-        val bottomCtrl = packPoints(listOf(bl) + mesh.bottomPoints.reversed() + listOf(br))
-        val leftCtrl = packPoints(listOf(tl) + mesh.leftPoints.reversed() + listOf(bl))
+            val topCtrl = packPoints(listOf(tl) + safeMesh.topPoints + listOf(tr))
+            val rightCtrl = packPoints(listOf(tr) + safeMesh.rightPoints + listOf(br))
+            val bottomCtrl = packPoints(listOf(bl) + safeMesh.bottomPoints.reversed() + listOf(br))
+            val leftCtrl = packPoints(listOf(tl) + safeMesh.leftPoints.reversed() + listOf(bl))
 
-        val topSegModes = mesh.segmentModesArrayForSide(EdgeSide.TOP, reversed = false)
-        val rightSegModes = mesh.segmentModesArrayForSide(EdgeSide.RIGHT, reversed = false)
-        val bottomSegModes = mesh.segmentModesArrayForSide(EdgeSide.BOTTOM, reversed = true)
-        val leftSegModes = mesh.segmentModesArrayForSide(EdgeSide.LEFT, reversed = true)
+            val topSegModes = safeMesh.segmentModesArrayForSide(EdgeSide.TOP, reversed = false)
+            val rightSegModes = safeMesh.segmentModesArrayForSide(EdgeSide.RIGHT, reversed = false)
+            val bottomSegModes = safeMesh.segmentModesArrayForSide(EdgeSide.BOTTOM, reversed = true)
+            val leftSegModes = safeMesh.segmentModesArrayForSide(EdgeSide.LEFT, reversed = true)
 
-        nativeWarpAndFilter(
-            srcBitmap = rgba,
-            topPts = topCtrl,
-            rightPts = rightCtrl,
-            bottomPts = bottomCtrl,
-            leftPts = leftCtrl,
-            topSegModes = topSegModes,
-            rightSegModes = rightSegModes,
-            bottomSegModes = bottomSegModes,
-            leftSegModes = leftSegModes,
-            filterMode = filterCode,
-            brightness = brightness,
-            contrast = contrast,
-            sharpness = sharpness,
-            flatbedDewarp = flatbedDewarp,
-            ocrSkewHintDeg = ocrSkewHintDeg,
-            manualSkewDeg = manualSkewDeg,
-            outBitmap = outBitmap
-        )
-        if (rgba !== source) rgba.recycle()
-        return outBitmap
+            nativeWarpAndFilter(
+                srcBitmap = rgba,
+                topPts = topCtrl,
+                rightPts = rightCtrl,
+                bottomPts = bottomCtrl,
+                leftPts = leftCtrl,
+                topSegModes = topSegModes,
+                rightSegModes = rightSegModes,
+                bottomSegModes = bottomSegModes,
+                leftSegModes = leftSegModes,
+                filterMode = filterCode,
+                brightness = brightness,
+                contrast = contrast,
+                sharpness = sharpness,
+                flatbedDewarp = flatbedDewarp,
+                ocrSkewHintDeg = ocrSkewHintDeg,
+                manualSkewDeg = manualSkewDeg,
+                outBitmap = outBitmap
+            )
+            outBitmap
+        } finally {
+            if (rgba !== source) rgba.recycle()
+        }
     }
 
     // Splits a two-page book spread along the longer axis into two sequential pages

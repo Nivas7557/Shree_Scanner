@@ -160,9 +160,11 @@ import com.lumenscan.app.ui.theme.LumenGlossBackdrop
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenScanTheme
 import com.lumenscan.app.ui.theme.LumenSkyDeep
+import com.lumenscan.app.utils.AppConstants
 import com.lumenscan.app.utils.AppPreferences
 import com.lumenscan.app.utils.BiometricVault
 import com.lumenscan.app.utils.CameraResolutionCatalog
+import com.lumenscan.app.utils.CrashLogger
 import com.lumenscan.app.utils.FolderImportUtils
 import com.lumenscan.app.utils.OcrUtils
 import com.lumenscan.app.utils.PdfUtils
@@ -191,9 +193,9 @@ class MainActivity : ComponentActivity() {
     private val pendingShortcutAction = mutableStateOf<String?>(null)
 
     private fun extractShortcutAction(intent: Intent?): String? = when (intent?.action) {
-        "com.lumenscan.app.ACTION_QUICK_SCAN",
-        "com.lumenscan.app.ACTION_OPEN_IMPORTANT",
-        "com.lumenscan.app.ACTION_QUICK_IMPORT" -> intent.action
+        AppConstants.ACTION_QUICK_SCAN,
+        AppConstants.ACTION_OPEN_IMPORTANT,
+        AppConstants.ACTION_QUICK_IMPORT -> intent.action
         else -> null
     }
 
@@ -447,6 +449,9 @@ class MainActivity : ComponentActivity() {
             // Clear stale passive feedback & auto-trigger 5-sec "Did you know?" on Home & Scanner
             // (ONLY on cold launch or first open of a new day, and ONLY during first 30 days; veteran 1+ month users use manual bulb tap)
             LaunchedEffect(activeTab, scannerStage, showQuickStartGuide, dailyHintResetNonce) {
+                CrashLogger.setBreadcrumb(
+                    if (activeTab == AppTab.SCANNER) "${activeTab.name}/${scannerStage.name}" else activeTab.name
+                )
                 toastController.dismissPassive()
                 val ctx = resolveCurrentHintContext()
                 if (activeDidYouKnowHint != null && activeDidYouKnowHint?.context != ctx) {
@@ -533,13 +538,10 @@ class MainActivity : ComponentActivity() {
                         bmp.recycle()
                     }
                     if (extracted.isNotBlank()) {
-                        val current = ScanStorage.loadLibrary(this@MainActivity)
-                        val match = current.firstOrNull { it.id == docId }
-                        if (match != null && match.ocrSearchText != extracted) {
-                            val updated = ScanStorage.saveDocument(
-                                this@MainActivity,
-                                match.copy(ocrSearchText = extracted)
-                            )
+                        val updated = ScanStorage.updateDocumentIfPresent(this@MainActivity, docId) { match ->
+                            if (match.ocrSearchText != extracted) match.copy(ocrSearchText = extracted) else match
+                        }
+                        if (updated != null) {
                             withContext(Dispatchers.Main) {
                                 libraryDocs = updated
                             }
@@ -907,9 +909,9 @@ class MainActivity : ComponentActivity() {
                 val curTitle = documentTitle.trim()
                 val isGenericTitle = !openedFromLibrary && (
                     curTitle.isEmpty() ||
-                        curTitle.equals("Scanned Document", ignoreCase = true) ||
+                        curTitle.equals(AppConstants.DEFAULT_DOC_PREFIX, ignoreCase = true) ||
                         curTitle.startsWith("IMG", ignoreCase = true) ||
-                        curTitle.startsWith("LumenScan", ignoreCase = true) ||
+                        curTitle.startsWith(AppConstants.folderName(this@MainActivity), ignoreCase = true) ||
                         curTitle.startsWith("Scan", ignoreCase = true) ||
                         curTitle.startsWith("Batch Scan", ignoreCase = true)
                     )
@@ -1708,7 +1710,7 @@ class MainActivity : ComponentActivity() {
                                     pageSetup = appSettings.pageSetup
                                 )
                             }
-                            val displayName = "${title.trim().ifEmpty { "LumenScan" }}.pdf"
+                            val displayName = "${title.trim().ifEmpty { AppConstants.folderName(this@MainActivity) }}.pdf"
                             val uploaded = try {
                                 val folderId = GoogleDriveService.ensureLumenScanFolder(initialToken)
                                 GoogleDriveService.uploadPdf(initialToken, pdfFile, displayName, folderId)
@@ -1764,7 +1766,7 @@ class MainActivity : ComponentActivity() {
                                     pageSetup = appSettings.pageSetup
                                 )
                             }
-                            val displayName = "${title.trim().ifEmpty { "LumenScan" }}.pdf"
+                            val displayName = "${title.trim().ifEmpty { AppConstants.folderName(this@MainActivity) }}.pdf"
                             val uploaded = MegaCloudService.uploadPdf(
                                 session = session,
                                 file = pdfFile,
@@ -1923,7 +1925,7 @@ class MainActivity : ComponentActivity() {
                 glossStyle = appSettings.glossThemeStyle
             ) {
                 val glossPalette = LocalGlossPalette.current
-                val navUnselectedColor = if (appSettings.darkTheme) Color(0xFF9FB0C8) else Color(0xFF475569)
+                val navUnselectedColor = MaterialTheme.colorScheme.onSurfaceVariant
 
                 LumenGlossBackdrop(modifier = Modifier.fillMaxSize()) {
                     Scaffold(
@@ -2952,49 +2954,78 @@ class MainActivity : ComponentActivity() {
                                             isMegaConnected = megaSession != null,
                                             onTitleChange = { newTitle ->
                                                 documentTitle = newTitle
-                                                val existing = libraryDocs.firstOrNull { it.id == activeDocId }
+                                                val docIdSnapshot = activeDocId
+                                                val pagesSnapshot = pages
+                                                val folderSnapshot = documentFolder
+                                                val impSnapshot = documentImportant
+                                                val expSnapshot = documentExpiresAt
+                                                val existing = libraryDocs.firstOrNull { it.id == docIdSnapshot }
                                                 val saved = SavedDocument(
-                                                    id = activeDocId,
-                                                    title = newTitle.trim().ifEmpty { "Scanned Document" },
-                                                    pages = pages,
-                                                    folder = documentFolder,
-                                                    isImportant = documentImportant,
-                                                    expiresAt = documentExpiresAt,
+                                                    id = docIdSnapshot,
+                                                    title = newTitle.trim().ifEmpty { AppConstants.DEFAULT_DOC_PREFIX },
+                                                    pages = pagesSnapshot,
+                                                    folder = folderSnapshot,
+                                                    isImportant = impSnapshot,
+                                                    expiresAt = expSnapshot,
                                                     driveFileId = existing?.driveFileId,
                                                     ocrSearchText = existing?.ocrSearchText.orEmpty()
                                                 )
-                                                libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
+                                                scope.launch(Dispatchers.IO) {
+                                                    val updated = ScanStorage.saveDocument(this@MainActivity, saved)
+                                                    withContext(Dispatchers.Main) {
+                                                        libraryDocs = updated
+                                                    }
+                                                }
                                             },
                                             onFolderChange = { newFolder ->
                                                 documentFolder = newFolder
-                                                val existing = libraryDocs.firstOrNull { it.id == activeDocId }
+                                                val docIdSnapshot = activeDocId
+                                                val titleSnapshot = documentTitle
+                                                val pagesSnapshot = pages
+                                                val impSnapshot = documentImportant
+                                                val expSnapshot = documentExpiresAt
+                                                val existing = libraryDocs.firstOrNull { it.id == docIdSnapshot }
                                                 val saved = SavedDocument(
-                                                    id = activeDocId,
-                                                    title = documentTitle.trim().ifEmpty { "Scanned Document" },
-                                                    pages = pages,
+                                                    id = docIdSnapshot,
+                                                    title = titleSnapshot.trim().ifEmpty { AppConstants.DEFAULT_DOC_PREFIX },
+                                                    pages = pagesSnapshot,
                                                     folder = newFolder,
-                                                    isImportant = documentImportant,
-                                                    expiresAt = documentExpiresAt,
+                                                    isImportant = impSnapshot,
+                                                    expiresAt = expSnapshot,
                                                     driveFileId = existing?.driveFileId,
                                                     ocrSearchText = existing?.ocrSearchText.orEmpty()
                                                 )
-                                                libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
+                                                scope.launch(Dispatchers.IO) {
+                                                    val updated = ScanStorage.saveDocument(this@MainActivity, saved)
+                                                    withContext(Dispatchers.Main) {
+                                                        libraryDocs = updated
+                                                    }
+                                                }
                                             },
                                             onRetentionChange = { imp, exp ->
                                                 documentImportant = imp
                                                 documentExpiresAt = exp
-                                                val existing = libraryDocs.firstOrNull { it.id == activeDocId }
+                                                val docIdSnapshot = activeDocId
+                                                val titleSnapshot = documentTitle
+                                                val pagesSnapshot = pages
+                                                val folderSnapshot = documentFolder
+                                                val existing = libraryDocs.firstOrNull { it.id == docIdSnapshot }
                                                 val saved = SavedDocument(
-                                                    id = activeDocId,
-                                                    title = documentTitle.trim().ifEmpty { "Scanned Document" },
-                                                    pages = pages,
-                                                    folder = documentFolder,
+                                                    id = docIdSnapshot,
+                                                    title = titleSnapshot.trim().ifEmpty { AppConstants.DEFAULT_DOC_PREFIX },
+                                                    pages = pagesSnapshot,
+                                                    folder = folderSnapshot,
                                                     isImportant = imp,
                                                     expiresAt = exp,
                                                     driveFileId = existing?.driveFileId,
                                                     ocrSearchText = existing?.ocrSearchText.orEmpty()
                                                 )
-                                                libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
+                                                scope.launch(Dispatchers.IO) {
+                                                    val updated = ScanStorage.saveDocument(this@MainActivity, saved)
+                                                    withContext(Dispatchers.Main) {
+                                                        libraryDocs = updated
+                                                    }
+                                                }
                                             },
                                             onPageSetupChange = { setup ->
                                                 updateSettings(appSettings.copy(pageSetup = setup))
@@ -3082,7 +3113,7 @@ class MainActivity : ComponentActivity() {
                                                 scope.launch {
                                                     exportBusyLabel = "Packing ${pages.size} JPGs into ZIP…"
                                                     try {
-                                                        val safeBase = PdfUtils.sanitizeFilename(documentTitle, "LumenScan")
+                                                        val safeBase = PdfUtils.sanitizeFilename(documentTitle, AppConstants.folderName(this@MainActivity))
                                                         val (ok, loc, zipBytes) = withContext(Dispatchers.IO) {
                                                             val zipFile = PdfUtils.exportPagesToJpgZipWithOptions(
                                                                 context = this@MainActivity,
@@ -3115,7 +3146,7 @@ class MainActivity : ComponentActivity() {
                                                 scope.launch {
                                                     exportBusyLabel = "Saving PDF (${pages.size} pages)…"
                                                     try {
-                                                        val safeName = PdfUtils.sanitizeFilename(documentTitle, "LumenScan")
+                                                        val safeName = PdfUtils.sanitizeFilename(documentTitle, AppConstants.folderName(this@MainActivity))
                                                         val (ok, loc, pdfBytes) = withContext(Dispatchers.IO) {
                                                             val pdf = PdfUtils.exportPagesToPdfWithOptions(
                                                                 context = this@MainActivity,
@@ -3219,7 +3250,7 @@ class MainActivity : ComponentActivity() {
                                                         )
                                                     }
                                                     pendingSystemSavePdf = pdfFile
-                                                    val suggested = "${PdfUtils.sanitizeFilename(documentTitle, "LumenScan")}.pdf"
+                                                    val suggested = "${PdfUtils.sanitizeFilename(documentTitle, AppConstants.folderName(this@MainActivity))}.pdf"
                                                     createSystemPdfLauncher.launch(suggested)
                                                 }
                                             },
@@ -3246,7 +3277,7 @@ class MainActivity : ComponentActivity() {
                                             onSaveRenderedPdfFile = { renderedPdf ->
                                                 scope.launch {
                                                     try {
-                                                        val safeName = PdfUtils.sanitizeFilename(documentTitle, "LumenScan")
+                                                        val safeName = PdfUtils.sanitizeFilename(documentTitle, AppConstants.folderName(this@MainActivity))
                                                         val (ok, loc) = withContext(Dispatchers.IO) {
                                                             PdfUtils.savePdfToLocation(
                                                                 context = this@MainActivity,
@@ -3416,21 +3447,25 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onMoveDocumentsToFolder = { docIds, targetFolder ->
                                     val idSet = docIds.toSet()
-                                    var updatedDocs = libraryDocs
                                     var movedCount = 0
-                                    for (doc in libraryDocs) {
+                                    val updatedDocs = libraryDocs.map { doc ->
                                         if (doc.id in idSet && doc.folder != targetFolder) {
-                                            updatedDocs = ScanStorage.saveDocument(
-                                                this@MainActivity,
-                                                doc.copy(folder = targetFolder)
-                                            )
                                             movedCount++
+                                            doc.copy(folder = targetFolder, updatedAt = System.currentTimeMillis())
+                                        } else {
+                                            doc
                                         }
                                     }
-                                    libraryDocs = updatedDocs
                                     if (movedCount > 0) {
+                                        libraryDocs = updatedDocs
                                         val label = if (movedCount == 1) "1 scan" else "$movedCount scans"
                                         showToast("Moved $label to \"$targetFolder\"")
+                                        scope.launch(Dispatchers.IO) {
+                                            val saved = ScanStorage.saveAllDocuments(this@MainActivity, updatedDocs)
+                                            withContext(Dispatchers.Main) {
+                                                libraryDocs = saved
+                                            }
+                                        }
                                     }
                                 },
                                 onCreateCustomFolder = { rawName ->
@@ -3464,7 +3499,13 @@ class MainActivity : ComponentActivity() {
                                             doc
                                         }
                                     }
-                                    libraryDocs = ScanStorage.saveAllDocuments(this@MainActivity, updatedList)
+                                    libraryDocs = updatedList
+                                    scope.launch(Dispatchers.IO) {
+                                        val saved = ScanStorage.saveAllDocuments(this@MainActivity, updatedList)
+                                        withContext(Dispatchers.Main) {
+                                            libraryDocs = saved
+                                        }
+                                    }
                                     if (documentFolder.equals(folderName, ignoreCase = true)) {
                                         documentFolder = DocumentFolders.UNASSIGNED
                                     }
@@ -3584,11 +3625,17 @@ class MainActivity : ComponentActivity() {
                                     if (renameMap.isNotEmpty()) {
                                         val updated = libraryDocs.map { doc ->
                                             val nextTitle = renameMap[doc.id]?.trim()
-                                            if (!nextTitle.isNullOrEmpty()) doc.copy(title = nextTitle) else doc
+                                            if (!nextTitle.isNullOrEmpty()) doc.copy(title = nextTitle, updatedAt = System.currentTimeMillis()) else doc
                                         }
-                                        libraryDocs = ScanStorage.saveAllDocuments(this@MainActivity, updated)
+                                        libraryDocs = updated
                                         renameMap[activeDocId]?.takeIf { it.isNotBlank() }?.let { documentTitle = it }
                                         showToast("Renamed ${renameMap.size} document(s)")
+                                        scope.launch(Dispatchers.IO) {
+                                            val saved = ScanStorage.saveAllDocuments(this@MainActivity, updated)
+                                            withContext(Dispatchers.Main) {
+                                                libraryDocs = saved
+                                            }
+                                        }
                                     }
                                 },
                                 requestedTabTarget = requestedLibraryTab,
@@ -3748,6 +3795,39 @@ class MainActivity : ComponentActivity() {
                                         )
                                     )
                                     showToast("Save folder reset to default (Downloads / Gallery)", durationMs = 3000L)
+                                },
+                                googleDriveEmail = driveAccountInfo?.email.orEmpty().ifBlank { appSettings.savedGoogleDriveEmail },
+                                onSignOutGoogleDrive = {
+                                    val oldToken = driveToken
+                                    driveToken = null
+                                    driveAccountInfo = null
+                                    driveAuthError = null
+                                    if (appSettings.savedGoogleDriveEmail.isNotEmpty()) {
+                                        updateSettings(appSettings.copy(savedGoogleDriveEmail = ""))
+                                    }
+                                    scope.launch { driveAuthManager.signOut(oldToken) }
+                                    showToast("Signed out of Google Drive")
+                                },
+                                megaEmail = megaSession?.email.orEmpty(),
+                                onSignOutMega = {
+                                    MegaCloudService.clearSavedSession(this@MainActivity)
+                                    megaSession = null
+                                    megaAuthError = null
+                                    megaMfaRequired = false
+                                    showToast("Signed out of MEGA Cloud")
+                                },
+                                onOpenCloudTab = {
+                                    activeTab = AppTab.DRIVE
+                                },
+                                onResetHints = {
+                                    AppPreferences.resetHintsAndGuide(this@MainActivity)
+                                    sessionAutoHintedTabs.clear()
+                                    dailyHintResetNonce++
+                                    showToast("Hints & Quick Start Guide reset")
+                                },
+                                onResetAllSettings = {
+                                    updateSettings(AppPreferences.resetPreferencesPreservingLibrary(appSettings))
+                                    showToast("Preferences reset to defaults")
                                 }
                             )
                             }
@@ -3790,7 +3870,7 @@ class MainActivity : ComponentActivity() {
                                 BackupScope.IMPORTANT_ONLY -> "Important"
                                 BackupScope.CUSTOM_GROUPS -> "Groups"
                             }
-                            val fileName = "LumenScan_${scopeTag}_$stamp.zip"
+                            val fileName = "${AppConstants.folderName(this@MainActivity)}_${scopeTag}_$stamp.zip"
                             val modeTag = if (chosen.compressionMode == BackupCompressionMode.SMART_COMPACT) "Compact" else "Lossless"
                             scope.launch {
                                 backupBusy = true

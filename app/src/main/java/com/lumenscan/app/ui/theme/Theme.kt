@@ -443,9 +443,9 @@ fun GlossyStagePill(
     // Smoked obsidian liquid glass ensures crisp contrast over both pure white paper & dark canvases
     val smokedGlassBg = Brush.verticalGradient(
         colors = if (darkTheme) {
-            listOf(Color(0xD90A1424), Color(0xC6060C17))
+            listOf(palette.chromeBgTop.copy(alpha = 0.90f), palette.chromeBgBottom.copy(alpha = 0.94f))
         } else {
-            listOf(Color(0xE00F1B2E), Color(0xCC091220))
+            listOf(Color.Black.copy(alpha = 0.78f), Color.Black.copy(alpha = 0.86f))
         }
     )
 
@@ -492,28 +492,35 @@ fun GlossyThumbBackButton(
     )
     val smokedBg = Brush.verticalGradient(
         colors = if (darkTheme) {
-            listOf(Color(0xD90A1424), Color(0xC6060C17))
+            listOf(palette.chromeBgTop.copy(alpha = 0.90f), palette.chromeBgBottom.copy(alpha = 0.94f))
         } else {
-            listOf(Color(0xE00F1B2E), Color(0xCC091220))
+            listOf(Color.Black.copy(alpha = 0.78f), Color.Black.copy(alpha = 0.86f))
         }
     )
 
     Box(
         modifier = modifier
-            .size(34.dp)
-            .shadow(elevation = 8.dp, shape = CircleShape, clip = false)
+            .size(48.dp)
             .clip(CircleShape)
-            .background(smokedBg)
-            .border(width = 1.15.dp, brush = rimBrush, shape = CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-            contentDescription = "Back",
-            tint = Color.White,
-            modifier = Modifier.size(18.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .shadow(elevation = 8.dp, shape = CircleShape, clip = false)
+                .clip(CircleShape)
+                .background(smokedBg)
+                .border(width = 1.15.dp, brush = rimBrush, shape = CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back",
+                tint = Color.White,
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }
 

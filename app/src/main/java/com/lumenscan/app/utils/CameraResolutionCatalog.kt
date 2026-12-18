@@ -63,7 +63,9 @@ object CameraResolutionCatalog {
         }.getOrDefault(emptyList())
 
         val options = buildTieredOptions(rawSizes)
-        cachedOptions = options
+        if (rawSizes.isNotEmpty() && options.isNotEmpty()) {
+            cachedOptions = options
+        }
         return options
     }
 

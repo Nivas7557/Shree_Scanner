@@ -8,6 +8,7 @@ import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.common.api.Scope
 import com.lumenscan.app.model.DriveFileItem
+import com.lumenscan.app.utils.AppConstants
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -19,6 +20,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.util.Locale
 
 data class DriveAccountInfo(
     val email: String,
@@ -28,7 +30,7 @@ data class DriveAccountInfo(
 object GoogleDriveService {
     private const val DRIVE_API = "https://www.googleapis.com/drive/v3"
     private const val DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3"
-    private const val FOLDER_NAME = "LumenScan"
+    private const val FOLDER_NAME = AppConstants.DEFAULT_FALLBACK_NAME
 
     // Non-sensitive drive.file scope only: 100% free for unlimited public users (zero CASA security audit)
     const val OAUTH_SCOPE_STRING = "oauth2:https://www.googleapis.com/auth/drive.file"
@@ -104,7 +106,7 @@ object GoogleDriveService {
         }
         val certBytes = signatures?.firstOrNull()?.toByteArray() ?: return null
         val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
-        digest.joinToString(":") { byte -> "%02X".format(byte) }
+        digest.joinToString(":") { byte -> String.format(Locale.US, "%02X", byte) }
     }.getOrNull()
 
     suspend fun ensureLumenScanFolder(token: String): String = withContext(Dispatchers.IO) {
@@ -150,7 +152,7 @@ object GoogleDriveService {
             filters.add("'$folderId' in parents")
         }
         if (searchQuery.isNotBlank()) {
-            val safe = searchQuery.trim().replace("'", "\\'")
+            val safe = searchQuery.trim().replace("\\", "\\\\").replace("'", "\\'")
             filters.add("name contains '$safe'")
         }
 

@@ -5,6 +5,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Locale
 
 /**
  * Pure-Kotlin ISO 32000-1 (PDF 1.4) Standard Security Handler (V=2, R=3, 128-bit RC4).
@@ -37,21 +38,51 @@ object PdfEncryptor {
      */
     fun encryptPdfFile(pdfFile: File, password: String): Boolean {
         val cleanPwd = password.trim()
-        if (cleanPwd.isEmpty() || !pdfFile.exists()) return false
-        val raw = pdfFile.readBytes()
-        val encrypted = encryptPdfBytes(raw, cleanPwd) ?: return false
+        if (cleanPwd.isEmpty() || !pdfFile.exists() || !pdfFile.isFile) return false
+        val raw = try {
+            if (pdfFile.length() > 96L * 1024L * 1024L) return false
+            pdfFile.readBytes()
+        } catch (_: Throwable) {
+            return false
+        }
+        val encrypted = try {
+            encryptPdfBytes(raw, cleanPwd)
+        } catch (_: Throwable) {
+            null
+        } ?: return false
         val tmp = File(pdfFile.parentFile, "${pdfFile.name}.enc.tmp")
+        val bak = File(pdfFile.parentFile, "${pdfFile.name}.enc.bak")
         return try {
-            FileOutputStream(tmp).use { it.write(encrypted) }
-            if (tmp.exists() && tmp.length() > 64) {
-                if (pdfFile.exists()) pdfFile.delete()
-                tmp.renameTo(pdfFile)
-            } else {
-                tmp.delete()
-                false
+            FileOutputStream(tmp).use { fos ->
+                fos.write(encrypted)
+                fos.flush()
             }
-        } catch (_: Exception) {
+            if (!tmp.exists() || tmp.length() <= 64L) {
+                tmp.delete()
+                return false
+            }
+            if (tmp.renameTo(pdfFile)) {
+                true
+            } else {
+                // Non-atomic fallback with .bak preservation so source PDF is never lost
+                if (pdfFile.exists()) {
+                    bak.delete()
+                    pdfFile.copyTo(bak, overwrite = true)
+                }
+                val copied = runCatching {
+                    tmp.copyTo(pdfFile, overwrite = true)
+                    true
+                }.getOrDefault(false)
+                if (!copied && bak.exists()) {
+                    runCatching { bak.copyTo(pdfFile, overwrite = true) }
+                }
+                bak.delete()
+                tmp.delete()
+                copied
+            }
+        } catch (_: Throwable) {
             tmp.delete()
+            bak.delete()
             false
         }
     }
@@ -128,7 +159,7 @@ object PdfEncryptor {
         for (i in 1 until totalSize) {
             val entry = offsets[i]
             if (entry != null) {
-                val line = String.format("%010d %05d n \n", entry.first, entry.second)
+                val line = String.format(Locale.US, "%010d %05d n \n", entry.first, entry.second)
                 out.write(line.toByteArray(Charsets.ISO_8859_1))
             } else {
                 out.write("0000000000 65535 f \n".toByteArray(Charsets.ISO_8859_1))

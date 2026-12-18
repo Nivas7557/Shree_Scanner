@@ -580,7 +580,7 @@ fun DocumentExportHubScreen(
                                     .padding(horizontal = 7.dp, vertical = 3.dp)
                             ) {
                                 Text(
-                                    text = String.format("%02d", index + 1),
+                                    text = String.format(java.util.Locale.US, "%02d", index + 1),
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = Color.White
                                 )

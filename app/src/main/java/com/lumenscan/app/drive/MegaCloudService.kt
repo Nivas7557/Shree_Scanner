@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.lumenscan.app.model.CloudProvider
 import com.lumenscan.app.model.DriveFileItem
+import com.lumenscan.app.utils.AppConstants
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -79,7 +80,8 @@ data class MegaCloudSnapshot(
  */
 object MegaCloudService {
     private const val MEGA_API_BASE = "https://g.api.mega.co.nz/cs"
-    private const val FOLDER_NAME = "LumenScan"
+    private const val FOLDER_NAME = AppConstants.DEFAULT_FALLBACK_NAME
+    private const val MAX_UPLOAD_BYTES = 64L * 1024L * 1024L
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val KEYSTORE_ALIAS = "lumenscan_mega_session_aes_gcm_v1"
     private const val VAULT_PREFS = "lumenscan_mega_vault"
@@ -295,7 +297,7 @@ object MegaCloudService {
                     break
                 }
             }
-            chosenSid ?: candidates.first()
+            chosenSid ?: throw RuntimeException("Could not verify MEGA session token. Please try signing in again.")
         } else if (tsidStr.isNotBlank()) {
             tsidStr
         } else {
@@ -493,6 +495,13 @@ object MegaCloudService {
         mimeType: String = "application/pdf"
     ): DriveFileItem = withContext(Dispatchers.IO) {
         val folderHandle = targetFolderHandle ?: ensureLumenScanFolder(session)
+        if (!file.exists() || !file.isFile) {
+            throw IllegalArgumentException("Upload file does not exist.")
+        }
+        val fileLength = file.length()
+        if (fileLength > MAX_UPLOAD_BYTES) {
+            throw IllegalArgumentException("File exceeds 64 MB upload limit (${fileLength / (1024 * 1024)} MB).")
+        }
         val plainBytes = file.readBytes()
         val fileSize = plainBytes.size.toLong()
 
@@ -527,14 +536,19 @@ object MegaCloudService {
             setRequestProperty("Content-Type", "application/octet-stream")
             setFixedLengthStreamingMode(encryptedBytes.size)
         }
-        conn.outputStream.use { out ->
-            out.write(encryptedBytes)
-            out.flush()
-        }
-        val upCode = conn.responseCode
-        val completionHandle = readStream(if (upCode in 200..299) conn.inputStream else conn.errorStream).trim()
-        if (upCode !in 200..299 || completionHandle.isBlank() || completionHandle.startsWith("-")) {
-            throw RuntimeException("MEGA upload failed ($upCode): $completionHandle")
+        val completionHandle = try {
+            conn.outputStream.use { out ->
+                out.write(encryptedBytes)
+                out.flush()
+            }
+            val upCode = conn.responseCode
+            val resp = readStream(if (upCode in 200..299) conn.inputStream else conn.errorStream).trim()
+            if (upCode !in 200..299 || resp.isBlank() || resp.startsWith("-")) {
+                throw RuntimeException("MEGA upload failed ($upCode): $resp")
+            }
+            resp
+        } finally {
+            conn.disconnect()
         }
 
         // 5. Pack 32-byte key: [aesKey XOR (nonce||metaMac), nonce, metaMac] -> encrypt with masterKey
@@ -546,7 +560,7 @@ object MegaCloudService {
             rawFileKey[24 + i] = metaMac[i]
         }
         val encFileKey = aesEcbEncrypt(rawFileKey, session.masterKey)
-        val safeDisplayName = displayName.trim().ifEmpty { "LumenScan.pdf" }
+        val safeDisplayName = displayName.trim().ifEmpty { "$FOLDER_NAME.pdf" }
         val encAttr = encryptAttributes(safeDisplayName, aesKey)
 
         // 6. Commit uploaded file node into LumenScan folder
@@ -602,19 +616,23 @@ object MegaCloudService {
             connectTimeout = 25_000
             readTimeout = 60_000
         }
-        val code = conn.responseCode
-        if (code !in 200..299) {
-            throw RuntimeException("MEGA download failed ($code)")
-        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw RuntimeException("MEGA download failed ($code)")
+            }
 
-        val iv16 = ByteArray(16).apply { System.arraycopy(node.nonce, 0, this, 0, 8) }
-        val ctrCipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
-            init(Cipher.DECRYPT_MODE, SecretKeySpec(node.aesKey, "AES"), IvParameterSpec(iv16))
+            val iv16 = ByteArray(16).apply { System.arraycopy(node.nonce, 0, this, 0, 8) }
+            val ctrCipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
+                init(Cipher.DECRYPT_MODE, SecretKeySpec(node.aesKey, "AES"), IvParameterSpec(iv16))
+            }
+            CipherInputStream(conn.inputStream, ctrCipher).use { input ->
+                targetFile.outputStream().use { output -> input.copyTo(output) }
+            }
+            targetFile
+        } finally {
+            conn.disconnect()
         }
-        CipherInputStream(conn.inputStream, ctrCipher).use { input ->
-            targetFile.outputStream().use { output -> input.copyTo(output) }
-        }
-        targetFile
     }
 
     suspend fun deleteFile(session: MegaSession, nodeHandle: String) = withContext(Dispatchers.IO) {
@@ -646,7 +664,7 @@ object MegaCloudService {
                 readTimeout = 30_000
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "LumenScan-Android/2.0")
+                setRequestProperty("User-Agent", "$FOLDER_NAME-Android")
             }
             val code: Int
             val body: String

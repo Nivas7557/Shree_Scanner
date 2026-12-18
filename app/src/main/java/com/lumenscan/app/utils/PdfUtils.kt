@@ -39,6 +39,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.max
@@ -79,6 +80,7 @@ object PdfUtils {
 
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
         var sample = 1
         while (boundsOpts.outWidth / sample > maxDim || boundsOpts.outHeight / sample > maxDim) {
             sample *= 2
@@ -213,11 +215,12 @@ object PdfUtils {
             } else {
                 raw
             }
-            val bytes = compressToJpegBytes(prepared, clampedQ)
-            val w = prepared.width
-            val h = prepared.height
-            if (prepared !== raw) prepared.recycle()
-            return OptimizedJpeg(bytes, w, h, clampedQ)
+            return try {
+                val bytes = compressToJpegBytes(prepared, clampedQ)
+                OptimizedJpeg(bytes, prepared.width, prepared.height, clampedQ)
+            } finally {
+                if (prepared !== raw) prepared.recycle()
+            }
         }
 
         // Phase 1: Letters-First Crisp Ladder — stay >= 66% JPEG quality to avoid blurry text ringing artifacts
@@ -228,26 +231,56 @@ object PdfUtils {
             } else {
                 raw
             }
-            val w = prepared.width
-            val h = prepared.height
+            try {
+                val w = prepared.width
+                val h = prepared.height
 
-            // Check top crisp quality first
-            val highQ = 94
-            val highBytes = compressToJpegBytes(prepared, highQ)
-            if (highBytes.size <= targetMaxBytes) {
+                // Check top crisp quality first
+                val highQ = 94
+                val highBytes = compressToJpegBytes(prepared, highQ)
+                if (highBytes.size <= targetMaxBytes) {
+                    return OptimizedJpeg(highBytes, w, h, highQ)
+                }
+
+                // Check floor of crisp text sweet-spot (66%)
+                val floorQ = 66
+                val floorBytes = compressToJpegBytes(prepared, floorQ)
+                if (floorBytes.size <= targetMaxBytes) {
+                    // Binary search [66..93] to grab MAXIMUM possible clarity right under targetMaxBytes!
+                    var lo = floorQ
+                    var hi = highQ - 1
+                    var bestBytes = floorBytes
+                    var bestQ = floorQ
+                    while (lo <= hi) {
+                        val mid = (lo + hi) / 2
+                        val trial = compressToJpegBytes(prepared, mid)
+                        if (trial.size <= targetMaxBytes) {
+                            bestBytes = trial
+                            bestQ = mid
+                            lo = mid + 1
+                        } else {
+                            hi = mid - 1
+                        }
+                    }
+                    return OptimizedJpeg(bestBytes, w, h, bestQ)
+                }
+            } finally {
                 if (prepared !== raw) prepared.recycle()
-                return OptimizedJpeg(highBytes, w, h, highQ)
             }
+        }
 
-            // Check floor of crisp text sweet-spot (66%)
-            val floorQ = 66
-            val floorBytes = compressToJpegBytes(prepared, floorQ)
-            if (floorBytes.size <= targetMaxBytes) {
-                // Binary search [66..93] to grab MAXIMUM possible clarity right under targetMaxBytes!
-                var lo = floorQ
-                var hi = highQ - 1
-                var bestBytes = floorBytes
-                var bestQ = floorQ
+        // Phase 2: Ultra-tight limit fallback (e.g., dense photo forced into < 40 KB)
+        val fallbackScales = floatArrayOf(0.28f, 0.22f, 0.18f)
+        var smallest = OptimizedJpeg(ByteArray(0), raw.width, raw.height, 40)
+        for (sc in fallbackScales) {
+            val prepared = scaleBitmapCrisp(raw, sc, watermarkText)
+            try {
+                val w = prepared.width
+                val h = prepared.height
+                var lo = 30
+                var hi = 64
+                var bestBytes: ByteArray? = null
+                var bestQ = lo
                 while (lo <= hi) {
                     val mid = (lo + hi) / 2
                     val trial = compressToJpegBytes(prepared, mid)
@@ -259,42 +292,14 @@ object PdfUtils {
                         hi = mid - 1
                     }
                 }
-                if (prepared !== raw) prepared.recycle()
-                return OptimizedJpeg(bestBytes, w, h, bestQ)
-            }
-
-            if (prepared !== raw) prepared.recycle()
-        }
-
-        // Phase 2: Ultra-tight limit fallback (e.g., dense photo forced into < 40 KB)
-        val fallbackScales = floatArrayOf(0.28f, 0.22f, 0.18f)
-        var smallest = OptimizedJpeg(ByteArray(0), raw.width, raw.height, 40)
-        for (sc in fallbackScales) {
-            val prepared = scaleBitmapCrisp(raw, sc, watermarkText)
-            val w = prepared.width
-            val h = prepared.height
-            var lo = 30
-            var hi = 64
-            var bestBytes: ByteArray? = null
-            var bestQ = lo
-            while (lo <= hi) {
-                val mid = (lo + hi) / 2
-                val trial = compressToJpegBytes(prepared, mid)
-                if (trial.size <= targetMaxBytes) {
-                    bestBytes = trial
-                    bestQ = mid
-                    lo = mid + 1
-                } else {
-                    hi = mid - 1
+                if (bestBytes != null) {
+                    return OptimizedJpeg(bestBytes, w, h, bestQ)
                 }
-            }
-            if (bestBytes != null) {
+                val minTrial = compressToJpegBytes(prepared, 30)
+                smallest = OptimizedJpeg(minTrial, w, h, 30)
+            } finally {
                 prepared.recycle()
-                return OptimizedJpeg(bestBytes, w, h, bestQ)
             }
-            val minTrial = compressToJpegBytes(prepared, 30)
-            smallest = OptimizedJpeg(minTrial, w, h, 30)
-            prepared.recycle()
         }
         return smallest
     }
@@ -335,19 +340,22 @@ object PdfUtils {
 
         pages.forEachIndexed { idx, page ->
             val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 3200) ?: return@forEachIndexed
-            val optPdf = optimizeBitmapMaxClarity(raw, options.qualityPercent, pdfBudgetPerPage, options.watermarkText)
-            totalPdfJpegBytes += optPdf.bytes.size
-            if (idx == 0) {
-                appliedQ = optPdf.appliedQuality
-                longEdge = max(optPdf.width, optPdf.height)
+            try {
+                val optPdf = optimizeBitmapMaxClarity(raw, options.qualityPercent, pdfBudgetPerPage, options.watermarkText)
+                totalPdfJpegBytes += optPdf.bytes.size
+                if (idx == 0) {
+                    appliedQ = optPdf.appliedQuality
+                    longEdge = max(optPdf.width, optPdf.height)
+                }
+                if (pdfBudgetPerPage == jpgBudgetPerPage) {
+                    totalJpgBytes += optPdf.bytes.size
+                } else {
+                    val optJpg = optimizeBitmapMaxClarity(raw, options.qualityPercent, jpgBudgetPerPage, options.watermarkText)
+                    totalJpgBytes += optJpg.bytes.size
+                }
+            } finally {
+                raw.recycle()
             }
-            if (pdfBudgetPerPage == jpgBudgetPerPage) {
-                totalJpgBytes += optPdf.bytes.size
-            } else {
-                val optJpg = optimizeBitmapMaxClarity(raw, options.qualityPercent, jpgBudgetPerPage, options.watermarkText)
-                totalJpgBytes += optJpg.bytes.size
-            }
-            raw.recycle()
         }
 
         val estPdfBytes = totalPdfJpegBytes + 3200L + pageCount * 1100L
@@ -457,9 +465,11 @@ object PdfUtils {
             pages.map { page ->
                 val bmp = ScanStorage.decodeSampledBitmap(page.processedPath, 2400)
                 if (bmp != null) {
-                    val boxes = OcrUtils.extractWordBoxes(bmp)
-                    bmp.recycle()
-                    boxes
+                    try {
+                        OcrUtils.extractWordBoxes(bmp)
+                    } finally {
+                        bmp.recycle()
+                    }
                 } else emptyList()
             }
         } else {
@@ -514,9 +524,10 @@ object PdfUtils {
         includePageNumbers: Boolean = false
     ): File {
         val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val safeName = sanitizeFilename(title, "LumenScan-Document")
+        val appFolder = AppConstants.folderName(context)
+        val safeName = sanitizeFilename(title, "$appFolder-Document")
         val outFile = File(outDir, "$safeName.pdf")
-        val footerDateLabel = java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.US)
+        val footerDateLabel = java.text.SimpleDateFormat("dd MMM yyyy", Locale.US)
             .format(java.util.Date())
 
         val offsets = LinkedHashMap<Int, Long>()
@@ -550,10 +561,15 @@ object PdfUtils {
 
             pages.forEachIndexed { index, page ->
                 val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 3200) ?: return@forEachIndexed
-                val rawW = raw.width.toFloat()
-                val rawH = raw.height.toFloat()
-                val optimized = optimizeBitmapMaxClarity(raw, qualityPercent, budgetPerPage, watermarkText)
-                raw.recycle()
+                val rawW: Float
+                val rawH: Float
+                val optimized = try {
+                    rawW = raw.width.toFloat()
+                    rawH = raw.height.toFloat()
+                    optimizeBitmapMaxClarity(raw, qualityPercent, budgetPerPage, watermarkText)
+                } finally {
+                    raw.recycle()
+                }
 
                 val imgW = max(1, optimized.width)
                 val imgH = max(1, optimized.height)
@@ -722,14 +738,17 @@ object PdfUtils {
         options: ExportOptions
     ): List<File> {
         val outDir = File(context.cacheDir, "exports/jpg").apply { mkdirs() }
-        val safeName = sanitizeFilename(title, "LumenScan")
+        val safeName = sanitizeFilename(title, AppConstants.folderName(context))
         val files = mutableListOf<File>()
         val targetBytes = if (options.targetMaxBytes > 0L) (options.targetMaxBytes * 97L) / 100L else 0L
 
         pages.forEachIndexed { idx, page ->
             val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 3200) ?: return@forEachIndexed
-            val optimized = optimizeBitmapMaxClarity(raw, options.qualityPercent, targetBytes, options.watermarkText)
-            raw.recycle()
+            val optimized = try {
+                optimizeBitmapMaxClarity(raw, options.qualityPercent, targetBytes, options.watermarkText)
+            } finally {
+                raw.recycle()
+            }
             val suffix = if (pages.size > 1) "_p${idx + 1}" else ""
             val target = File(outDir, "${safeName}${suffix}.jpg")
             FileOutputStream(target).use { fos -> fos.write(optimized.bytes) }
@@ -746,7 +765,7 @@ object PdfUtils {
         options: ExportOptions
     ): File {
         val outDir = File(context.cacheDir, "exports/zip").apply { mkdirs() }
-        val safeName = sanitizeFilename(title, "LumenScan")
+        val safeName = sanitizeFilename(title, AppConstants.folderName(context))
         val zipFile = File(outDir, "${safeName}_JPGs.zip")
         val targetBytes = if (options.targetMaxBytes > 0L) (options.targetMaxBytes * 97L) / 100L else 0L
 
@@ -754,9 +773,12 @@ object PdfUtils {
             zos.setLevel(java.util.zip.Deflater.DEFAULT_COMPRESSION)
             pages.forEachIndexed { idx, page ->
                 val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 3200) ?: return@forEachIndexed
-                val optimized = optimizeBitmapMaxClarity(raw, options.qualityPercent, targetBytes, options.watermarkText)
-                raw.recycle()
-                val pageNum = String.format("%02d", idx + 1)
+                val optimized = try {
+                    optimizeBitmapMaxClarity(raw, options.qualityPercent, targetBytes, options.watermarkText)
+                } finally {
+                    raw.recycle()
+                }
+                val pageNum = String.format(Locale.US, "%02d", idx + 1)
                 val entryName = "${pageNum}_${safeName}.jpg"
                 zos.putNextEntry(ZipEntry(entryName))
                 zos.write(optimized.bytes)
@@ -849,14 +871,18 @@ object PdfUtils {
         customTreeUri: String = "",
         customFolderLabel: String = ""
     ): Pair<Int, String> {
+        val appFolder = AppConstants.folderName(context)
         if (customTreeUri.isNotBlank()) {
-            val safeName = sanitizeFilename(title, "LumenScan")
+            val safeName = sanitizeFilename(title, appFolder)
             var savedCount = 0
             val targetBytes = if (options.targetMaxBytes > 0L) (options.targetMaxBytes * 97L) / 100L else 0L
             pages.forEachIndexed { idx, page ->
                 val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 3200) ?: return@forEachIndexed
-                val optimized = optimizeBitmapMaxClarity(raw, options.qualityPercent, targetBytes, options.watermarkText)
-                raw.recycle()
+                val optimized = try {
+                    optimizeBitmapMaxClarity(raw, options.qualityPercent, targetBytes, options.watermarkText)
+                } finally {
+                    raw.recycle()
+                }
                 val suffix = if (pages.size > 1) "_P${idx + 1}" else ""
                 val displayName = "${safeName}${suffix}.jpg"
                 if (saveBytesToCustomTree(context, customTreeUri, "image/jpeg", displayName, optimized.bytes)) {
@@ -868,24 +894,28 @@ object PdfUtils {
             }
         }
         val galleryCount = savePagesToGalleryWithOptions(context, pages, title, options)
-        return galleryCount to "Pictures/LumenScan"
+        return galleryCount to "Pictures/$appFolder"
     }
 
-    // Saves Max-Clarity JPG pages directly into phone Gallery (Pictures/LumenScan) respecting 50..100% quality & Custom KB!
+    // Saves Max-Clarity JPG pages directly into phone Gallery (Pictures/<AppName>) respecting 50..100% quality & Custom KB!
     fun savePagesToGalleryWithOptions(
         context: Context,
         pages: List<ScanPage>,
         title: String,
         options: ExportOptions
     ): Int {
-        val safeName = sanitizeFilename(title, "LumenScan")
+        val appFolder = AppConstants.folderName(context)
+        val safeName = sanitizeFilename(title, appFolder)
         var savedCount = 0
         val targetBytes = if (options.targetMaxBytes > 0L) (options.targetMaxBytes * 97L) / 100L else 0L
 
         pages.forEachIndexed { idx, page ->
             val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 3200) ?: return@forEachIndexed
-            val optimized = optimizeBitmapMaxClarity(raw, options.qualityPercent, targetBytes, options.watermarkText)
-            raw.recycle()
+            val optimized = try {
+                optimizeBitmapMaxClarity(raw, options.qualityPercent, targetBytes, options.watermarkText)
+            } finally {
+                raw.recycle()
+            }
 
             val suffix = if (pages.size > 1) "_P${idx + 1}" else ""
             val displayName = "${safeName}${suffix}_${System.currentTimeMillis() % 10000}.jpg"
@@ -895,23 +925,28 @@ object PdfUtils {
                     val values = ContentValues().apply {
                         put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
                         put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/LumenScan")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$appFolder")
                         put(MediaStore.Images.Media.IS_PENDING, 1)
                     }
                     val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                         ?: return@runCatching false
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(optimized.bytes)
+                    try {
+                        val outStream = context.contentResolver.openOutputStream(uri)
+                            ?: throw IllegalStateException("Cannot open gallery output stream")
+                        outStream.use { out -> out.write(optimized.bytes) }
+                        values.clear()
+                        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                        context.contentResolver.update(uri, values, null, null)
+                        true
+                    } catch (e: Throwable) {
+                        runCatching { context.contentResolver.delete(uri, null, null) }
+                        throw e
                     }
-                    values.clear()
-                    values.put(MediaStore.Images.Media.IS_PENDING, 0)
-                    context.contentResolver.update(uri, values, null, null)
-                    true
                 } else {
                     @Suppress("DEPRECATION")
                     val dir = File(
                         Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                        "LumenScan"
+                        appFolder
                     ).apply { mkdirs() }
                     val file = File(dir, displayName)
                     FileOutputStream(file).use { out -> out.write(optimized.bytes) }
@@ -959,6 +994,7 @@ object PdfUtils {
         customTreeUri: String = "",
         customFolderLabel: String = ""
     ): Pair<Boolean, String> {
+        val appFolder = AppConstants.folderName(context)
         val fileName = if (displayName.endsWith(".pdf", ignoreCase = true)) displayName else "$displayName.pdf"
         if (customTreeUri.isNotBlank()) {
             if (saveFileToCustomTree(context, customTreeUri, "application/pdf", fileName, sourcePdf)) {
@@ -966,10 +1002,10 @@ object PdfUtils {
             }
         }
         val ok = savePdfToDownloads(context, sourcePdf, displayName)
-        return ok to "Downloads/LumenScan"
+        return ok to "Downloads/$appFolder"
     }
 
-    // Saves a generated Batch JPG ZIP into Custom Folder (if set in Settings) or default Downloads/LumenScan
+    // Saves a generated Batch JPG ZIP into Custom Folder (if set in Settings) or default Downloads/<AppName>
     fun saveZipToLocation(
         context: Context,
         sourceZip: File,
@@ -977,6 +1013,7 @@ object PdfUtils {
         customTreeUri: String = "",
         customFolderLabel: String = ""
     ): Pair<Boolean, String> {
+        val appFolder = AppConstants.folderName(context)
         val fileName = if (displayName.endsWith(".zip", ignoreCase = true)) displayName else "$displayName.zip"
         if (customTreeUri.isNotBlank()) {
             if (saveFileToCustomTree(context, customTreeUri, "application/zip", fileName, sourceZip)) {
@@ -988,57 +1025,72 @@ object PdfUtils {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                     put(MediaStore.Downloads.MIME_TYPE, "application/zip")
-                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/LumenScan")
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$appFolder")
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
                 val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: return@runCatching false
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    FileInputStream(sourceZip).use { input -> input.copyTo(out) }
+                try {
+                    val outStream = context.contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("Cannot open downloads output stream")
+                    outStream.use { out ->
+                        FileInputStream(sourceZip).use { input -> input.copyTo(out) }
+                    }
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    context.contentResolver.update(uri, values, null, null)
+                    true
+                } catch (e: Throwable) {
+                    runCatching { context.contentResolver.delete(uri, null, null) }
+                    throw e
                 }
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                context.contentResolver.update(uri, values, null, null)
-                true
             } else {
                 @Suppress("DEPRECATION")
                 val dir = File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "LumenScan"
+                    appFolder
                 ).apply { mkdirs() }
                 val dest = File(dir, fileName)
                 sourceZip.copyTo(dest, overwrite = true)
                 true
             }
         }.getOrDefault(false)
-        return ok to "Downloads/LumenScan"
+        return ok to "Downloads/$appFolder"
     }
 
-    // Saves a generated PDF file directly into device Downloads/LumenScan folder via MediaStore
+    // Saves a generated PDF file directly into device Downloads/<AppName> folder via MediaStore
     fun savePdfToDownloads(context: Context, sourcePdf: File, displayName: String): Boolean {
+        val appFolder = AppConstants.folderName(context)
         val fileName = if (displayName.endsWith(".pdf", ignoreCase = true)) displayName else "$displayName.pdf"
         return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                     put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
-                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/LumenScan")
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$appFolder")
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
                 val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: return@runCatching false
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    FileInputStream(sourcePdf).use { input -> input.copyTo(out) }
+                try {
+                    val outStream = context.contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("Cannot open downloads output stream")
+                    outStream.use { out ->
+                        FileInputStream(sourcePdf).use { input -> input.copyTo(out) }
+                    }
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    context.contentResolver.update(uri, values, null, null)
+                    true
+                } catch (e: Throwable) {
+                    runCatching { context.contentResolver.delete(uri, null, null) }
+                    throw e
                 }
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                context.contentResolver.update(uri, values, null, null)
-                true
             } else {
                 @Suppress("DEPRECATION")
                 val dir = File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "LumenScan"
+                    appFolder
                 ).apply { mkdirs() }
                 val dest = File(dir, fileName)
                 sourcePdf.copyTo(dest, overwrite = true)
@@ -1086,7 +1138,7 @@ object PdfUtils {
                 }
             }
         }
-        printManager.print(jobTitle.ifBlank { "LumenScan Document" }, adapter, PrintAttributes.Builder().build())
+        printManager.print(jobTitle.ifBlank { "${AppConstants.appName(context)} Document" }, adapter, PrintAttributes.Builder().build())
     }
 
     fun renderPdfFileToBitmaps(file: File, maxPages: Int = 16): List<Bitmap> {
@@ -1284,6 +1336,6 @@ object PdfUtils {
         if (bytes <= 0L) return "0 KB"
         if (bytes < 1024L) return "$bytes B"
         if (bytes < 1024L * 1024L) return "${bytes / 1024L} KB"
-        return String.format("%.2f MB", bytes / (1024.0 * 1024.0))
+        return String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
     }
 }

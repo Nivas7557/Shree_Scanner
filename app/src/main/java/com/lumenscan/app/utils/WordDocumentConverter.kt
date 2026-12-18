@@ -239,10 +239,15 @@ object WordDocumentConverter {
                 srcOcr
             }
 
-            val mlResult = runMlKitTextRecognition(ocrBmp)
-            val pageW = ocrBmp.width.coerceAtLeast(100)
-            val pageH = ocrBmp.height.coerceAtLeast(100)
-            if (ocrBmp !== srcOcr) ocrBmp.recycle()
+            val pageW: Int
+            val pageH: Int
+            val mlResult = try {
+                pageW = ocrBmp.width.coerceAtLeast(100)
+                pageH = ocrBmp.height.coerceAtLeast(100)
+                runMlKitTextRecognition(ocrBmp)
+            } finally {
+                if (ocrBmp !== srcOcr && !ocrBmp.isRecycled) ocrBmp.recycle()
+            }
 
             val positioned = mutableListOf<PositionedBlock>()
             if (mlResult != null) {
@@ -301,24 +306,31 @@ object WordDocumentConverter {
             val maxCropSide = 440
             val finalCrop = if (max(w, h) > maxCropSide) {
                 val sc = maxCropSide.toFloat() / max(w, h)
-                val scaled = Bitmap.createScaledBitmap(
-                    rawCrop,
-                    max(24, (w * sc).roundToInt()),
-                    max(24, (h * sc).roundToInt()),
-                    true
-                )
-                rawCrop.recycle()
-                scaled
+                try {
+                    Bitmap.createScaledBitmap(
+                        rawCrop,
+                        max(24, (w * sc).roundToInt()),
+                        max(24, (h * sc).roundToInt()),
+                        true
+                    )
+                } finally {
+                    rawCrop.recycle()
+                }
             } else {
                 rawCrop
             }
 
-            val pngBytes = ByteArrayOutputStream().use { baos ->
-                finalCrop.compress(Bitmap.CompressFormat.PNG, 95, baos)
-                baos.toByteArray()
+            val pngBytes: ByteArray
+            val aspect: Float
+            try {
+                pngBytes = ByteArrayOutputStream().use { baos ->
+                    finalCrop.compress(Bitmap.CompressFormat.PNG, 95, baos)
+                    baos.toByteArray()
+                }
+                aspect = finalCrop.width.toFloat() / max(1, finalCrop.height).toFloat()
+            } finally {
+                finalCrop.recycle()
             }
-            val aspect = finalCrop.width.toFloat() / max(1, finalCrop.height).toFloat()
-            finalCrop.recycle()
 
             val align = when {
                 box.centerX < 0.36f -> WordTextAlign.LEFT
@@ -349,9 +361,17 @@ object WordDocumentConverter {
                     .addOnFailureListener {
                         if (cont.isActive) cont.resume(null)
                     }
+                    .addOnCanceledListener {
+                        if (cont.isActive) cont.cancel()
+                    }
+                    .addOnCompleteListener {
+                        runCatching { recognizer.close() }
+                    }
             }
-        } finally {
-            recognizer.close()
+        } catch (t: Throwable) {
+            runCatching { recognizer.close() }
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            null
         }
     }
 

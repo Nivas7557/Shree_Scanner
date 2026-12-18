@@ -63,15 +63,22 @@ object NeuralDocumentSegmenter {
                             val expected = targetW * targetH
                             if (buf != null && buf.capacity() >= expected) {
                                 buf.rewind()
-                                val arr = FloatArray(expected)
-                                buf.get(arr)
-                                if (cont.isActive) cont.resume(arr)
+                                if (buf.remaining() >= expected) {
+                                    val arr = FloatArray(expected)
+                                    buf.get(arr)
+                                    if (cont.isActive) cont.resume(arr)
+                                } else {
+                                    if (cont.isActive) cont.resume(null)
+                                }
                             } else {
                                 if (cont.isActive) cont.resume(null)
                             }
                         }
                         .addOnFailureListener {
                             if (cont.isActive) cont.resume(null)
+                        }
+                        .addOnCanceledListener {
+                            if (cont.isActive) cont.cancel()
                         }
                 }
             } ?: return@withContext null

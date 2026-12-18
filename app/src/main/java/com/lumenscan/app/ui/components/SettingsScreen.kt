@@ -1,5 +1,9 @@
 package com.lumenscan.app.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -9,46 +13,66 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Science
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SettingsBackupRestore
-import androidx.compose.material.icons.filled.SettingsSuggest
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,7 +80,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumenscan.app.model.AppSettings
@@ -66,11 +92,26 @@ import com.lumenscan.app.model.PageMarginOption
 import com.lumenscan.app.model.PageOrientationOption
 import com.lumenscan.app.model.PageSizeOption
 import com.lumenscan.app.model.PdfQuality
-import com.lumenscan.app.ui.theme.GlossPanel
 import com.lumenscan.app.ui.theme.LocalGlossPalette
+import com.lumenscan.app.ui.theme.LumenAmber
+import com.lumenscan.app.ui.theme.LumenEmerald
+import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.resolveGlossPalette
+import com.lumenscan.app.utils.AppConstants
+import com.lumenscan.app.utils.AppPreferences
+import com.lumenscan.app.utils.BiometricVault
+import com.lumenscan.app.utils.CameraResolutionCatalog
+import com.lumenscan.app.utils.CameraResolutionOption
+import com.lumenscan.app.utils.CrashLogEntry
+import com.lumenscan.app.utils.CrashLogger
+import com.lumenscan.app.utils.CrashSeverity
+import com.lumenscan.app.utils.DeviceDiagnostics
 import com.lumenscan.app.utils.PdfUtils
 import com.lumenscan.app.utils.ScanStorage
+import com.lumenscan.app.utils.StorageBreakdown
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsScreen(
@@ -82,492 +123,597 @@ fun SettingsScreen(
     onRestoreBackupZip: () -> Unit = {},
     onOpenQuickStartGuide: () -> Unit = {},
     onPickCustomSaveFolder: () -> Unit = {},
-    onResetSaveFolder: () -> Unit = {}
+    onResetSaveFolder: () -> Unit = {},
+    googleDriveEmail: String = "",
+    onSignOutGoogleDrive: (() -> Unit)? = null,
+    megaEmail: String = "",
+    onSignOutMega: (() -> Unit)? = null,
+    onOpenCloudTab: (() -> Unit)? = null,
+    onResetHints: () -> Unit = {},
+    onResetAllSettings: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     val glossPalette = LocalGlossPalette.current
-    val dynamicAccent = glossPalette.accent
-    val dynamicAccentDeep = glossPalette.accentDeep
-    var storageBytes by remember { mutableLongStateOf(ScanStorage.calculateStorageBytes(context)) }
-    val versionInfo = remember {
-        runCatching {
-            val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            val name = info.versionName ?: "0.0.1"
-            val code = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(info)
-            "v$name (Build $code)"
-        }.getOrDefault("v0.0.1")
+
+    val appName = remember(context) { AppConstants.appName(context) }
+    val appFolder = remember(context) { AppConstants.folderName(context) }
+    val versionDisplay = remember(context) { AppConstants.versionDisplay(context) }
+    val deviceSecured = remember(context) { BiometricVault.isDeviceSecured(context) }
+
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedCategory by rememberSaveable { mutableStateOf(SettingsCategory.ALL) }
+    var storage by remember { mutableStateOf<StorageBreakdown?>(null) }
+    var clearingCache by remember { mutableStateOf(false) }
+    var cameraOptions by remember { mutableStateOf<List<CameraResolutionOption>>(emptyList()) }
+    var crashLogs by remember { mutableStateOf<List<CrashLogEntry>>(emptyList()) }
+    var diagnostics by remember { mutableStateOf<DeviceDiagnostics?>(null) }
+    var autoHintsActive by remember { mutableStateOf(true) }
+    var showResetConfirm by remember { mutableStateOf(false) }
+    var showClearLogsConfirm by remember { mutableStateOf(false) }
+
+    fun refreshDynamicTelemetry() {
+        scope.launch {
+            val (nextStorage, nextLogs, nextDiag, nextHints) = withContext(Dispatchers.IO) {
+                Quadruple(
+                    ScanStorage.calculateStorageBreakdown(context),
+                    CrashLogger.loadLogs(context),
+                    CrashLogger.collectDiagnostics(context),
+                    AppPreferences.isAutoHintEligible(context)
+                )
+            }
+            storage = nextStorage
+            crashLogs = nextLogs
+            diagnostics = nextDiag
+            autoHintsActive = nextHints
+        }
     }
 
-    LazyColumn(
+    LaunchedEffect(Unit) {
+        scope.launch {
+            cameraOptions = withContext(Dispatchers.IO) {
+                CameraResolutionCatalog.queryBackCameraOptions(context)
+            }
+        }
+        refreshDynamicTelemetry()
+    }
+
+    val normalizedQuery = searchQuery.trim().lowercase()
+    fun matches(category: SettingsCategory, keywords: String): Boolean {
+        val catOk = selectedCategory == SettingsCategory.ALL || selectedCategory == category
+        if (!catOk) return false
+        if (normalizedQuery.isEmpty()) return true
+        return keywords.lowercase().contains(normalizedQuery)
+    }
+
+    val showScan = matches(
+        SettingsCategory.SCAN,
+        "scan camera resolution mp flatbed deskew dewarp magnetic snap edge ai filter clarity"
+    )
+    val showExport = matches(
+        SettingsCategory.EXPORT,
+        "page setup size orientation margin pdf quality save location folder downloads pictures"
+    )
+    val showAppearance = matches(
+        SettingsCategory.APPEARANCE,
+        "appearance dark mode light theme style liquid glass neon cyber aurora amethyst title watermark naming"
+    )
+    val showSecurity = matches(
+        SettingsCategory.SECURITY,
+        "vault biometric pin fingerprint lock important cloud google drive mega account sign out sync"
+    )
+    val showStorage = matches(
+        SettingsCategory.STORAGE,
+        "storage expiry bin trash validity backup restore zip cache clean"
+    )
+    val showDiagnostics = matches(
+        SettingsCategory.DIAGNOSTICS,
+        "crash logger log report error stack trace diagnostics device memory ram abi guide hints reset settings"
+    )
+
+    val fatalCount = remember(crashLogs) { crashLogs.count { it.severity == CrashSeverity.FATAL } }
+
+    Box(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentAlignment = Alignment.TopCenter
     ) {
-        // 1. Page Setup & PDF Export Defaults
-        item {
-            GlossPanel(darkTheme = settings.darkTheme, modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Default.Description, contentDescription = null, tint = dynamicAccent, modifier = Modifier.size(20.dp))
-                        Text(
-                            text = "Page Setup & PDF Export",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                        )
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 720.dp)
+                .testTag("settings_list"),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Hero Health & Storage Banner
+            item(key = "hero") {
+                SettingsHeroBanner(
+                    appName = appName,
+                    versionDisplay = versionDisplay,
+                    darkTheme = settings.darkTheme,
+                    storage = storage,
+                    crashCount = crashLogs.size,
+                    fatalCount = fatalCount,
+                    onJumpToDiagnostics = {
+                        selectedCategory = SettingsCategory.DIAGNOSTICS
+                        searchQuery = ""
+                    },
+                    onJumpToStorage = {
+                        selectedCategory = SettingsCategory.STORAGE
+                        searchQuery = ""
                     }
+                )
+            }
 
-                    Text("Page Size", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        PageSizeOption.entries.forEach { size ->
-                            FilterChip(
-                                selected = settings.pageSetup.pageSize == size,
-                                onClick = {
-                                    onSettingsChange(settings.copy(pageSetup = settings.pageSetup.copy(pageSize = size)))
-                                },
-                                label = { Text(size.label, maxLines = 1) }
-                            )
-                        }
-                    }
-
-                    Text("Orientation", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        PageOrientationOption.entries.forEach { orient ->
-                            FilterChip(
-                                selected = settings.pageSetup.orientation == orient,
-                                onClick = {
-                                    onSettingsChange(settings.copy(pageSetup = settings.pageSetup.copy(orientation = orient)))
-                                },
-                                label = { Text(orient.label, maxLines = 1) }
-                            )
-                        }
-                    }
-
-                    Text("Page Margins", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        PageMarginOption.entries.forEach { margin ->
-                            FilterChip(
-                                selected = settings.pageSetup.margin == margin,
-                                onClick = {
-                                    onSettingsChange(settings.copy(pageSetup = settings.pageSetup.copy(margin = margin)))
-                                },
-                                label = { Text(margin.label, maxLines = 1) }
-                            )
-                        }
-                    }
-
-                    Text("Default PDF Quality", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        PdfQuality.entries.forEach { q ->
-                            FilterChip(
-                                selected = settings.defaultQuality == q,
-                                onClick = { onSettingsChange(settings.copy(defaultQuality = q)) },
-                                label = { Text(q.label, maxLines = 1) }
-                            )
-                        }
-                    }
-
-                    // Default Save Location (Custom SAF Folder or Built-in Downloads/Gallery)
-                    val hasCustomSave = settings.customSaveTreeUri.isNotBlank()
-                    Column(
+            // Search Bar + Category Filter Pills
+            item(key = "search_filters") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search settings, camera, vault, logs…") },
+                        leadingIcon = {
+                            Icon(Icons.Default.Search, contentDescription = "Search settings")
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { searchQuery = "" },
+                                    modifier = Modifier.testTag("settings_search_clear")
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear search")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                if (settings.darkTheme) Color.White.copy(alpha = 0.05f)
-                                else Color.Black.copy(alpha = 0.03f)
-                            )
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .testTag("settings_search_input")
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = dynamicAccent, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = "Default Save Location",
-                                style = MaterialTheme.typography.titleSmall
+                        SettingsCategory.entries.forEach { cat ->
+                            FilterChip(
+                                selected = selectedCategory == cat,
+                                onClick = { selectedCategory = cat },
+                                label = {
+                                    val label = if (cat == SettingsCategory.DIAGNOSTICS && crashLogs.isNotEmpty()) {
+                                        "${cat.label} (${crashLogs.size})"
+                                    } else {
+                                        cat.label
+                                    }
+                                    Text(label, maxLines = 1)
+                                },
+                                modifier = Modifier.testTag("settings_category_${cat.name.lowercase()}")
                             )
                         }
-                        Text(
-                            text = if (hasCustomSave) {
-                                "Custom folder: ${settings.customSaveFolderLabel.ifBlank { "Selected Folder" }}"
-                            } else {
-                                "Default: PDF/ZIP → Downloads/LumenScan · JPG → Pictures/LumenScan"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = onPickCustomSaveFolder,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = dynamicAccentDeep)
-                            ) {
-                                Text(
-                                    text = if (hasCustomSave) "Change Folder" else "Choose Save Folder",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            }
-                            if (hasCustomSave) {
-                                OutlinedButton(
-                                    onClick = onResetSaveFolder,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    }
+                }
+            }
+
+            // 1. Scan & Camera Engine
+            if (showScan) {
+                item(key = "scan") {
+                    SettingsSectionCard(
+                        title = "Scan & Camera Engine",
+                        subtitle = "Sensor resolution, flatbed straightening, and edge capture",
+                        icon = Icons.Default.AutoFixHigh,
+                        darkTheme = settings.darkTheme,
+                        testTag = "settings_section_scan"
+                    ) {
+                        if (cameraOptions.isNotEmpty()) {
+                            val activeCam = CameraResolutionCatalog.resolveSelectedOption(
+                                cameraOptions,
+                                settings.captureResolutionId
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text("Reset Default", style = MaterialTheme.typography.labelMedium)
+                                    Icon(
+                                        Icons.Default.CameraAlt,
+                                        contentDescription = null,
+                                        tint = glossPalette.accent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Capture Resolution",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                }
+                                Text(
+                                    text = "${activeCam.tierLabel} · ${activeCam.mpShortLabel} (${activeCam.dimensionsLabel}) · ${activeCam.approxFileSizeLabel}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    cameraOptions.forEach { opt ->
+                                        FilterChip(
+                                            selected = opt.id == activeCam.id,
+                                            onClick = {
+                                                onSettingsChange(settings.copy(captureResolutionId = opt.id))
+                                            },
+                                            label = { Text("${opt.tierLabel} ${opt.mpShortLabel}", maxLines = 1) },
+                                            modifier = Modifier.testTag("settings_cam_res_${opt.id}")
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                }
-            }
-        }
 
-        // 2. Flatbed, Edge Detection & Magnet Processing Defaults
-        item {
-            GlossPanel(darkTheme = settings.darkTheme, modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Default.AutoFixHigh, contentDescription = null, tint = dynamicAccent, modifier = Modifier.size(20.dp))
-                        Text(
-                            text = "Scan & Flatbed Engine",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Icon(Icons.Default.Straighten, contentDescription = null, tint = dynamicAccent, modifier = Modifier.size(16.dp))
-                                Text("Flatbed Deskew & Dewarp", style = MaterialTheme.typography.titleSmall)
-                            }
-                            Text(
-                                text = "Levels tilted rows & flattens curved paper lines like a flatbed scanner.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
+                        SettingsToggleRow(
+                            title = "Flatbed Deskew & Dewarp",
+                            description = "Levels tilted rows and flattens curved paper lines.",
                             checked = settings.flatbedDewarp,
                             onCheckedChange = { onSettingsChange(settings.copy(flatbedDewarp = it)) },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = dynamicAccentDeep)
+                            icon = Icons.Default.Straighten,
+                            testTag = "settings_toggle_flatbed"
                         )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Icon(Icons.Default.GpsFixed, contentDescription = null, tint = dynamicAccent, modifier = Modifier.size(16.dp))
-                                Text("Magnetic Edge Snap", style = MaterialTheme.typography.titleSmall)
-                            }
-                            Text(
-                                text = "Automatically locks dragged crop handles onto strong paper edges.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
+                        SettingsToggleRow(
+                            title = "Magnetic Edge Snap",
+                            description = "Locks dragged crop handles onto detected paper edges.",
                             checked = settings.magnetSnapEnabled,
                             onCheckedChange = { onSettingsChange(settings.copy(magnetSnapEnabled = it)) },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = dynamicAccentDeep)
+                            icon = Icons.Default.GpsFixed,
+                            testTag = "settings_toggle_magnet"
                         )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                            Text("Auto AI Edge Detection", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                text = "Run AI automatically on capture. When OFF, opens with clean 4 corners — tap AI anytime.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
+                        SettingsToggleRow(
+                            title = "Auto AI Edge Detection",
+                            description = "Runs edge detection right after capture. When off, opens with 4 clean corners.",
                             checked = settings.autoDetectEdges,
                             onCheckedChange = { onSettingsChange(settings.copy(autoDetectEdges = it)) },
-                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = dynamicAccentDeep)
+                            testTag = "settings_toggle_auto_ai"
                         )
-                    }
-
-                    Text("Default Clarity Filter", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = settings.defaultFilter == mode,
-                                onClick = { onSettingsChange(settings.copy(defaultFilter = mode)) },
-                                label = { Text(mode.label, maxLines = 1) }
-                            )
-                        }
+                        SettingsChipRow(
+                            label = "Default Clarity Filter",
+                            options = FilterMode.entries,
+                            selected = settings.defaultFilter,
+                            itemLabel = { it.label },
+                            onSelect = { onSettingsChange(settings.copy(defaultFilter = it)) },
+                            testTagPrefix = "settings_filter"
+                        )
                     }
                 }
             }
-        }
 
-        // 3. Appearance, Naming & Default Watermark
-        item {
-            GlossPanel(darkTheme = settings.darkTheme, modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // 2. Page Setup & Export Defaults
+            if (showExport) {
+                item(key = "export") {
+                    SettingsSectionCard(
+                        title = "Page Setup & Export",
+                        subtitle = "Default PDF dimensions, compression, and destination folder",
+                        icon = Icons.Default.Description,
+                        darkTheme = settings.darkTheme,
+                        testTag = "settings_section_export"
                     ) {
-                        Icon(Icons.Default.Palette, contentDescription = null, tint = dynamicAccent, modifier = Modifier.size(20.dp))
-                        Text(
-                            text = "Appearance & Naming",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                        SettingsChipRow(
+                            label = "Page Size",
+                            options = PageSizeOption.entries,
+                            selected = settings.pageSetup.pageSize,
+                            itemLabel = { it.label },
+                            onSelect = {
+                                onSettingsChange(settings.copy(pageSetup = settings.pageSetup.copy(pageSize = it)))
+                            },
+                            testTagPrefix = "settings_page_size"
                         )
-                    }
+                        SettingsChipRow(
+                            label = "Orientation",
+                            options = PageOrientationOption.entries,
+                            selected = settings.pageSetup.orientation,
+                            itemLabel = { it.label },
+                            onSelect = {
+                                onSettingsChange(settings.copy(pageSetup = settings.pageSetup.copy(orientation = it)))
+                            },
+                            testTagPrefix = "settings_orientation"
+                        )
+                        SettingsChipRow(
+                            label = "Page Margins",
+                            options = PageMarginOption.entries,
+                            selected = settings.pageSetup.margin,
+                            itemLabel = { it.label },
+                            onSelect = {
+                                onSettingsChange(settings.copy(pageSetup = settings.pageSetup.copy(margin = it)))
+                            },
+                            testTagPrefix = "settings_margin"
+                        )
+                        SettingsChipRow(
+                            label = "Default PDF Quality",
+                            options = PdfQuality.entries,
+                            selected = settings.defaultQuality,
+                            itemLabel = { it.label },
+                            onSelect = { onSettingsChange(settings.copy(defaultQuality = it)) },
+                            testTagPrefix = "settings_pdf_quality"
+                        )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Dark Mode", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                text = "Switch between dark studio and eye-comfort light UI.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = settings.darkTheme,
-                            onCheckedChange = { onSettingsChange(settings.copy(darkTheme = it)) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = dynamicAccentDeep
-                            )
-                        )
-                    }
-
-                    // Single compact row of 4 glossy theme mini-tiles
-                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Text(
-                            text = "Theme Style",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        val hasCustomSave = settings.customSaveTreeUri.isNotBlank()
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(
+                                alpha = if (settings.darkTheme) 0.44f else 0.72f
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            GlossThemeStyle.entries.forEach { style ->
-                                val preview = resolveGlossPalette(style, settings.darkTheme)
-                                val isSelected = settings.glossThemeStyle == style
-                                Surface(
-                                    shape = RoundedCornerShape(13.dp),
-                                    color = Color.Transparent,
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                    border = BorderStroke(
-                                        width = if (isSelected) 1.7.dp else 1.dp,
-                                        color = if (isSelected) preview.accent else preview.rimTop.copy(alpha = 0.5f)
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(13.dp))
-                                        .clickable {
-                                            onSettingsChange(settings.copy(glossThemeStyle = style))
-                                        }
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Box(
-                                        modifier = Modifier.background(
-                                            Brush.linearGradient(listOf(preview.panelTop, preview.panelBottom))
-                                        )
+                                    Icon(
+                                        Icons.Default.FolderOpen,
+                                        contentDescription = null,
+                                        tint = glossPalette.accent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text("Default Save Location", style = MaterialTheme.typography.titleSmall)
+                                }
+                                Text(
+                                    text = if (hasCustomSave) {
+                                        "Custom folder: ${settings.customSaveFolderLabel.ifBlank { "Selected Folder" }}"
+                                    } else {
+                                        "PDF/ZIP → Downloads/$appFolder · JPG → Pictures/$appFolder"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = onPickCustomSaveFolder,
+                                        colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep),
+                                        modifier = Modifier.testTag("settings_pick_save_folder")
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopCenter)
-                                                .fillMaxWidth()
-                                                .height(14.dp)
-                                                .background(
-                                                    Brush.verticalGradient(listOf(preview.specularTop, Color.Transparent))
-                                                )
+                                        Text(
+                                            text = if (hasCustomSave) "Change Folder" else "Choose Folder",
+                                            color = Color.White,
+                                            maxLines = 1
                                         )
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 6.dp, vertical = 9.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    }
+                                    if (hasCustomSave) {
+                                        OutlinedButton(
+                                            onClick = onResetSaveFolder,
+                                            modifier = Modifier.testTag("settings_reset_save_folder")
                                         ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(22.dp)
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        Brush.linearGradient(
-                                                            listOf(preview.accent, preview.secondaryGlow)
-                                                        )
-                                                    ),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                if (isSelected) {
-                                                    Icon(
-                                                        Icons.Default.Check,
-                                                        contentDescription = "Active theme",
-                                                        tint = if (settings.darkTheme) Color(0xFF04101B) else Color.White,
-                                                        modifier = Modifier.size(13.dp)
-                                                    )
-                                                }
-                                            }
-                                            Text(
-                                                text = style.shortLabel,
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                    fontSize = 11.sp
-                                                ),
-                                                color = if (isSelected) preview.accent else MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1
-                                            )
+                                            Text("Reset Default", maxLines = 1)
                                         }
                                     }
                                 }
                             }
                         }
                     }
-
-                    OutlinedTextField(
-                        value = settings.defaultDocPrefix,
-                        onValueChange = { onSettingsChange(settings.copy(defaultDocPrefix = it)) },
-                        label = { Text("Default Document Title") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    OutlinedTextField(
-                        value = settings.defaultWatermark,
-                        onValueChange = { onSettingsChange(settings.copy(defaultWatermark = it)) },
-                        label = { Text("Default Privacy Watermark (Optional)") },
-                        placeholder = { Text("e.g. FOR VERIFICATION ONLY") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
                 }
             }
-        }
 
-        // 4. Storage & App Info
-        item {
-            GlossPanel(darkTheme = settings.darkTheme, modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // 3. Appearance & Naming
+            if (showAppearance) {
+                item(key = "appearance") {
+                    SettingsSectionCard(
+                        title = "Appearance & Naming",
+                        subtitle = "Theme style, contrast mode, default title, and watermark",
+                        icon = Icons.Default.Palette,
+                        darkTheme = settings.darkTheme,
+                        testTag = "settings_section_appearance"
                     ) {
-                        Icon(Icons.Default.SettingsSuggest, contentDescription = null, tint = dynamicAccent, modifier = Modifier.size(20.dp))
-                        Text(
-                            text = "Storage & App Info",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                        SettingsToggleRow(
+                            title = "Dark Mode",
+                            description = "Switch between dark studio glass and light reading theme.",
+                            checked = settings.darkTheme,
+                            onCheckedChange = { onSettingsChange(settings.copy(darkTheme = it)) },
+                            testTag = "settings_toggle_dark_mode"
                         )
-                    }
 
-                    // Expiry Bin (Trash) Validity Selector
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = dynamicAccent, modifier = Modifier.size(17.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "Expiry Bin Validity",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                text = "Theme Style",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                GlossThemeStyle.entries.forEach { style ->
+                                    val preview = resolveGlossPalette(style, settings.darkTheme)
+                                    val isSelected = settings.glossThemeStyle == style
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = Color.Transparent,
+                                        border = BorderStroke(
+                                            width = if (isSelected) 1.8.dp else 1.dp,
+                                            color = if (isSelected) preview.accent else preview.rimTop.copy(alpha = 0.5f)
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable {
+                                                onSettingsChange(settings.copy(glossThemeStyle = style))
+                                            }
+                                            .testTag("settings_theme_${style.name.lowercase()}")
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.background(
+                                                Brush.linearGradient(listOf(preview.panelTop, preview.panelBottom))
+                                            )
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopCenter)
+                                                    .fillMaxWidth()
+                                                    .height(14.dp)
+                                                    .background(
+                                                        Brush.verticalGradient(
+                                                            listOf(preview.specularTop, Color.Transparent)
+                                                        )
+                                                    )
+                                            )
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 6.dp, vertical = 10.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(24.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            Brush.linearGradient(
+                                                                listOf(preview.accent, preview.secondaryGlow)
+                                                            )
+                                                        ),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    if (isSelected) {
+                                                        Icon(
+                                                            Icons.Default.Check,
+                                                            contentDescription = "Active theme",
+                                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = style.shortLabel,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                        fontSize = 11.sp
+                                                    ),
+                                                    color = if (isSelected) preview.accent else MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        Text(
-                            text = if (settings.binValidityDays > 0) {
-                                "Deleted & expired Short-Term scans stay in Bin for ${settings.binValidityDays} days. Files expiring today glow on the Bin icon."
-                            } else {
-                                "Manual mode: trashed scans stay in Bin until you permanently empty them."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(
+
+                        OutlinedTextField(
+                            value = settings.defaultDocPrefix,
+                            onValueChange = { onSettingsChange(settings.copy(defaultDocPrefix = it)) },
+                            label = { Text("Default Document Title") },
+                            placeholder = { Text(AppConstants.DEFAULT_DOC_PREFIX) },
+                            singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                .testTag("settings_doc_prefix_input")
+                        )
+
+                        OutlinedTextField(
+                            value = settings.defaultWatermark,
+                            onValueChange = { onSettingsChange(settings.copy(defaultWatermark = it)) },
+                            label = { Text("Default Privacy Watermark (Optional)") },
+                            placeholder = { Text("e.g. FOR VERIFICATION ONLY") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_watermark_input")
+                        )
+                    }
+                }
+            }
+
+            // 4. Vault Security & Cloud Accounts
+            if (showSecurity) {
+                item(key = "security") {
+                    SettingsSectionCard(
+                        title = "Vault & Cloud Accounts",
+                        subtitle = "Protect important scans and manage connected cloud storage",
+                        icon = Icons.Default.Lock,
+                        darkTheme = settings.darkTheme,
+                        testTag = "settings_section_security"
+                    ) {
+                        SettingsToggleRow(
+                            title = "Lock Important Vault",
+                            description = if (deviceSecured) {
+                                "Require fingerprint, face, or device PIN to open Important documents."
+                            } else {
+                                "Set a screen lock PIN, pattern, or fingerprint in Android Settings to enable Vault Lock."
+                            },
+                            checked = settings.importantLockEnabled && deviceSecured,
+                            enabled = deviceSecured,
+                            onCheckedChange = { enabled ->
+                                onSettingsChange(settings.copy(importantLockEnabled = enabled))
+                            },
+                            icon = Icons.Default.Lock,
+                            testTag = "settings_toggle_vault_lock"
+                        )
+
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(
+                                alpha = if (settings.darkTheme) 0.44f else 0.72f
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            val binOptions = listOf(
-                                7 to "7 Days",
-                                15 to "15 Days",
-                                30 to "30 Days",
-                                60 to "60 Days",
-                                90 to "90 Days",
-                                0 to "Manual"
-                            )
-                            binOptions.forEach { (days, label) ->
-                                FilterChip(
-                                    selected = settings.binValidityDays == days,
-                                    onClick = { onSettingsChange(settings.copy(binValidityDays = days)) },
-                                    label = { Text(label, maxLines = 1) }
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CloudAccountStatusRow(
+                                    providerName = "Google Drive",
+                                    accountEmail = googleDriveEmail,
+                                    onDisconnect = onSignOutGoogleDrive,
+                                    onConnect = onOpenCloudTab,
+                                    testTagPrefix = "settings_gdrive"
+                                )
+                                CloudAccountStatusRow(
+                                    providerName = "MEGA Encrypted Cloud",
+                                    accountEmail = megaEmail,
+                                    onDisconnect = onSignOutMega,
+                                    onConnect = onOpenCloudTab,
+                                    testTagPrefix = "settings_mega"
                                 )
                             }
                         }
                     }
+                }
+            }
 
-                    // 1-Tap Offline Full Backup & Restore (.zip) for effortless phone transfers
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(Icons.Default.Archive, contentDescription = null, tint = dynamicAccent, modifier = Modifier.size(17.dp))
-                            Text(
-                                text = "Selective Compressed Backup & Restore (.zip)",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                        }
+            // 5. Storage, Expiry Bin & Backup
+            if (showStorage) {
+                item(key = "storage") {
+                    SettingsSectionCard(
+                        title = "Storage, Bin & Backup",
+                        subtitle = "Retention lifecycle, offline ZIP backups, and export cache",
+                        icon = Icons.Default.Storage,
+                        darkTheme = settings.darkTheme,
+                        testTag = "settings_section_storage"
+                    ) {
+                        SettingsChipRow(
+                            label = "Expiry Bin Validity",
+                            options = listOf(7, 15, 30, 60, 90, 0),
+                            selected = settings.binValidityDays,
+                            itemLabel = { if (it == 0) "Manual" else "$it Days" },
+                            onSelect = { onSettingsChange(settings.copy(binValidityDays = it)) },
+                            testTagPrefix = "settings_bin_days"
+                        )
                         Text(
-                            text = "Pick All, ⭐ Important, Custom Groups, or Date Ranges with Smart Compact ZIP compression (or Lossless Full) for fast transfer.",
+                            text = if (settings.binValidityDays > 0) {
+                                "Trashed & expired Short-Term scans auto-purge after ${settings.binValidityDays} days."
+                            } else {
+                                "Manual mode: trashed scans stay until you empty the Bin."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -575,99 +721,429 @@ fun SettingsScreen(
                             Button(
                                 onClick = onExportBackupZip,
                                 enabled = !backupBusy,
-                                colors = ButtonDefaults.buttonColors(containerColor = dynamicAccentDeep),
-                                modifier = Modifier.weight(1f)
+                                colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_backup_zip_button")
                             ) {
                                 if (backupBusy) {
                                     CircularProgressIndicator(
                                         color = Color.White,
                                         strokeWidth = 2.dp,
-                                        modifier = Modifier.size(15.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
                                 } else {
                                     Icon(Icons.Default.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
                                 }
-                                Text(" Backup ZIP", color = Color.White, maxLines = 1)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Backup ZIP", color = Color.White, maxLines = 1)
                             }
                             OutlinedButton(
                                 onClick = onRestoreBackupZip,
                                 enabled = !backupBusy,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_restore_zip_button")
                             ) {
                                 Icon(Icons.Default.SettingsBackupRestore, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Text(" Restore ZIP", maxLines = 1)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Restore ZIP", maxLines = 1)
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                if (clearingCache) return@OutlinedButton
+                                clearingCache = true
+                                scope.launch {
+                                    val freed = withContext(Dispatchers.IO) {
+                                        ScanStorage.clearExportCache(context)
+                                    }
+                                    refreshDynamicTelemetry()
+                                    clearingCache = false
+                                    onClearCacheFeedback("Cleared ${PdfUtils.formatBytes(freed)} of export cache")
+                                }
+                            },
+                            enabled = !clearingCache,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_clear_cache_button")
+                        ) {
+                            if (clearingCache) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                            } else {
+                                Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            val cacheLabel = storage?.exportCacheBytes?.let { " (${PdfUtils.formatBytes(it)})" }.orEmpty()
+                            Text("Clear Export Cache$cacheLabel", maxLines = 1)
+                        }
+                    }
+                }
+            }
+
+            // 6. Crash Logger, Device Diagnostics & Guide
+            if (showDiagnostics) {
+                item(key = "diagnostics") {
+                    SettingsSectionCard(
+                        title = "Crash Logger & Diagnostics",
+                        subtitle = "Offline crash capture, stack traces, and live device telemetry",
+                        icon = Icons.Default.BugReport,
+                        darkTheme = settings.darkTheme,
+                        testTag = "settings_section_diagnostics",
+                        trailing = {
+                            IconButton(
+                                onClick = { refreshDynamicTelemetry() },
+                                modifier = Modifier.testTag("settings_refresh_diagnostics")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Refresh diagnostics",
+                                    tint = glossPalette.accent
+                                )
+                            }
+                        }
+                    ) {
+                        diagnostics?.let { diag ->
+                            DiagnosticsInfoGrid(diagnostics = diag, darkTheme = settings.darkTheme)
+                        }
+
+                        // Crash log toolbar
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        val intent = withContext(Dispatchers.IO) {
+                                            CrashLogger.createShareReportIntent(context, crashLogs)
+                                        }
+                                        if (intent != null) {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent.createChooser(intent, "Share $appName Crash Log")
+                                                )
+                                            }
+                                        } else {
+                                            onClearCacheFeedback("Could not generate crash log file")
+                                        }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep),
+                                modifier = Modifier.testTag("settings_share_crash_logs")
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Share Report", color = Color.White, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        val report = withContext(Dispatchers.IO) {
+                                            CrashLogger.buildCombinedReport(context, crashLogs)
+                                        }
+                                        copyToClipboard(context, "$appName Crash Report", report)
+                                        onClearCacheFeedback("Copied full diagnostics report")
+                                    }
+                                },
+                                modifier = Modifier.testTag("settings_copy_crash_logs")
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Copy All", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) { CrashLogger.recordTestLog(context) }
+                                        refreshDynamicTelemetry()
+                                        onClearCacheFeedback("Logged diagnostic test event")
+                                    }
+                                },
+                                modifier = Modifier.testTag("settings_test_crash_log")
+                            ) {
+                                Icon(Icons.Default.Science, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Test Log", maxLines = 1)
+                            }
+                            if (crashLogs.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = { showClearLogsConfirm = true },
+                                    modifier = Modifier.testTag("settings_clear_crash_logs")
+                                ) {
+                                    Icon(
+                                        Icons.Default.DeleteSweep,
+                                        contentDescription = null,
+                                        tint = LumenRose,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Clear", color = LumenRose, maxLines = 1)
+                                }
+                            }
+                        }
+
+                        if (crashLogs.isEmpty()) {
+                            EmptyCrashLogBanner(darkTheme = settings.darkTheme)
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                crashLogs.forEach { entry ->
+                                    CrashLogEntryCard(
+                                        entry = entry,
+                                        darkTheme = settings.darkTheme,
+                                        onCopy = {
+                                            copyToClipboard(context, entry.exceptionType, entry.toReportText())
+                                            onClearCacheFeedback("Copied crash entry")
+                                        },
+                                        onShare = {
+                                            scope.launch {
+                                                val intent = withContext(Dispatchers.IO) {
+                                                    CrashLogger.createShareReportIntent(context, listOf(entry))
+                                                }
+                                                if (intent != null) {
+                                                    runCatching {
+                                                        context.startActivity(
+                                                            Intent.createChooser(intent, "Share Crash Entry")
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        onDelete = {
+                                            scope.launch {
+                                                val updated = withContext(Dispatchers.IO) {
+                                                    CrashLogger.deleteLog(context, entry.id)
+                                                }
+                                                crashLogs = updated
+                                                storage = withContext(Dispatchers.IO) {
+                                                    ScanStorage.calculateStorageBreakdown(context)
+                                                }
+                                                onClearCacheFeedback("Deleted log entry")
+                                            }
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
+                }
 
-                    Text(
-                        text = "Local scans & cache: ${PdfUtils.formatBytes(storageBytes)}",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-
-                    OutlinedButton(
-                        onClick = {
-                            val freed = ScanStorage.clearExportCache(context)
-                            storageBytes = ScanStorage.calculateStorageBytes(context)
-                            onClearCacheFeedback("Cleared ${PdfUtils.formatBytes(freed)} of export cache")
-                        },
-                        modifier = Modifier.fillMaxWidth()
+                // Guide, Hints & Reset Card
+                item(key = "guide_reset") {
+                    SettingsSectionCard(
+                        title = "Quick Start & Reset",
+                        subtitle = if (autoHintsActive) "Daily auto-hints active" else "Auto-hints retired · replay anytime",
+                        icon = Icons.Default.Lightbulb,
+                        darkTheme = settings.darkTheme,
+                        testTag = "settings_section_guide_reset"
                     ) {
-                        Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text(" Clear Export PDF Cache")
+                        Button(
+                            onClick = onOpenQuickStartGuide,
+                            colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_open_quick_start")
+                        ) {
+                            Icon(
+                                Icons.Default.MenuBook,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open 5-Step Quick Start Guide", color = Color.White, maxLines = 1)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    onResetHints()
+                                    autoHintsActive = true
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_reset_hints")
+                            ) {
+                                Icon(Icons.Default.Lightbulb, contentDescription = null, tint = LumenAmber, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Reset Hints", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { showResetConfirm = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_reset_all")
+                            ) {
+                                Icon(Icons.Default.RestartAlt, contentDescription = null, tint = LumenRose, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Reset Prefs", color = LumenRose, maxLines = 1)
+                            }
+                        }
+                        Text(
+                            text = "$appName $versionDisplay · ${context.packageName}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-
-                    Text(
-                        text = "LumenScan $versionInfo · com.lumenscan.app",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
-        }
 
-        // Help & Interactive Quick Start Guide (replay anytime)
-        item {
-            GlossPanel(darkTheme = settings.darkTheme, modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            if (!showScan && !showExport && !showAppearance && !showSecurity && !showStorage && !showDiagnostics) {
+                item(key = "no_matches") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Lightbulb,
-                            contentDescription = null,
-                            tint = Color(0xFFF59E0B),
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = "Quick Start Guide & Hints",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                        )
-                    }
-                    Text(
-                        text = "Revisit the 5-step walkthrough covering Smart Crop segments, Torn-Corner Paper Fill, Printer Pro alignment, Biometric Vault, and Cloud Sync.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Button(
-                        onClick = onOpenQuickStartGuide,
-                        colors = ButtonDefaults.buttonColors(containerColor = dynamicAccentDeep),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.MenuBook,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(" Open 5-Step Quick Start Guide", color = Color.White, maxLines = 1)
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("No settings match \"$searchQuery\"", style = MaterialTheme.typography.titleSmall)
+                            TextButton(onClick = {
+                                searchQuery = ""
+                                selectedCategory = SettingsCategory.ALL
+                            }) {
+                                Text("Clear filter")
+                            }
+                        }
                     }
                 }
+            }
+
+            item(key = "bottom_spacer") {
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            title = { Text("Reset Preferences?") },
+            text = {
+                Text("Resets theme, scan, export, and naming defaults. Your saved scans, custom groups, cloud links, and Vault lock stay untouched.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetConfirm = false
+                        onResetAllSettings()
+                    },
+                    modifier = Modifier.testTag("settings_confirm_reset_prefs")
+                ) {
+                    Text("Reset", color = LumenRose)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showClearLogsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearLogsConfirm = false },
+            title = { Text("Clear All Crash Logs?") },
+            text = {
+                Text("Permanently deletes all ${crashLogs.size} locally stored crash and diagnostic log entries.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearLogsConfirm = false
+                        scope.launch {
+                            withContext(Dispatchers.IO) { CrashLogger.clearAll(context) }
+                            refreshDynamicTelemetry()
+                            onClearCacheFeedback("Cleared crash logs")
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_confirm_clear_logs")
+                ) {
+                    Text("Clear All", color = LumenRose)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearLogsConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun CloudAccountStatusRow(
+    providerName: String,
+    accountEmail: String,
+    onDisconnect: (() -> Unit)?,
+    onConnect: (() -> Unit)?,
+    testTagPrefix: String
+) {
+    val connected = accountEmail.isNotBlank()
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = if (connected) Icons.Default.Cloud else Icons.Default.CloudOff,
+            contentDescription = null,
+            tint = if (connected) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = providerName,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = if (connected) accountEmail else "Not connected",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (connected) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (connected && onDisconnect != null) {
+            TextButton(
+                onClick = onDisconnect,
+                modifier = Modifier.testTag("${testTagPrefix}_disconnect")
+            ) {
+                Text("Sign Out", color = LumenRose)
+            }
+        } else if (!connected && onConnect != null) {
+            TextButton(
+                onClick = onConnect,
+                modifier = Modifier.testTag("${testTagPrefix}_connect")
+            ) {
+                Text("Manage")
             }
         }
     }
 }
+
+private fun copyToClipboard(context: Context, label: String, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+}
+
+private data class Quadruple<A, B, C, D>(
+    val first: A,
+    val second: B,
+    val third: C,
+    val fourth: D
+)

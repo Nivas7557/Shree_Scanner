@@ -21,6 +21,7 @@
         tools:ignore="ScopedStorage" />
 
     <application
+        android:name=".LumenScanApp"
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher_lumen"
         android:label="@string/app_name"

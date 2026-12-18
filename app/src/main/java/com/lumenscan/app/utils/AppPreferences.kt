@@ -216,4 +216,26 @@ object AppPreferences {
         prefs.edit().putInt(key, next).apply()
         return next
     }
+
+    /** Resets Quick Start Guide & daily hint timers so tips replay cleanly. */
+    fun resetHintsAndGuide(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+        editor.putBoolean("hasSeenQuickStartGuide", false)
+        editor.putLong("firstInstallMillis", System.currentTimeMillis())
+        editor.remove("lastAutoHintDay")
+        prefs.all.keys.filter { it.startsWith("hint_idx_") }.forEach { editor.remove(it) }
+        editor.apply()
+    }
+
+    /** Resets visual/scan/export preferences to factory defaults while preserving saved documents & groups. */
+    fun resetPreferencesPreservingLibrary(current: AppSettings): AppSettings =
+        AppSettings(
+            customFolders = current.customFolders,
+            linkedFolders = current.linkedFolders,
+            hiddenAutoFolders = current.hiddenAutoFolders,
+            importedSourceKeys = current.importedSourceKeys,
+            savedGoogleDriveEmail = current.savedGoogleDriveEmail,
+            importantLockEnabled = current.importantLockEnabled
+        )
 }

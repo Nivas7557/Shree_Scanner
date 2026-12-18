@@ -532,10 +532,15 @@ object FolderImportUtils {
                             val w = (page.width * scale).toInt().coerceAtLeast(48)
                             val h = (page.height * scale).toInt().coerceAtLeast(48)
                             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                            val canvas = Canvas(bmp)
-                            canvas.drawColor(Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            bmp
+                            try {
+                                val canvas = Canvas(bmp)
+                                canvas.drawColor(Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                bmp
+                            } catch (t: Throwable) {
+                                bmp.recycle()
+                                throw t
+                            }
                         }
                     }
                 }

@@ -922,7 +922,7 @@ fun FilterStudioScreen(
                                 CompactOverlaySlider(
                                     label = "Fine Straighten",
                                     value = fineStraighten,
-                                    valueText = if (kotlin.math.abs(fineStraighten) < 0.05f) "Auto (0.0°)" else String.format("%+.1f°", fineStraighten),
+                                    valueText = if (kotlin.math.abs(fineStraighten) < 0.05f) "Auto (0.0°)" else String.format(java.util.Locale.US, "%+.1f°", fineStraighten),
                                     range = -3.0f..3.0f,
                                     onValueChange = { fineStraighten = it },
                                     onFinished = {

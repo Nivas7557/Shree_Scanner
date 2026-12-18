@@ -47,10 +47,18 @@ object OcrUtils {
                         .addOnFailureListener {
                             if (cont.isActive) cont.resume("")
                         }
+                        .addOnCanceledListener {
+                            if (cont.isActive) cont.cancel()
+                        }
+                        .addOnCompleteListener {
+                            runCatching { recognizer.close() }
+                            if (ocrBmp !== bitmap && !ocrBmp.isRecycled) ocrBmp.recycle()
+                        }
                 }
-            } finally {
-                recognizer.close()
-                if (ocrBmp !== bitmap) ocrBmp.recycle()
+            } catch (t: Throwable) {
+                runCatching { recognizer.close() }
+                if (ocrBmp !== bitmap && !ocrBmp.isRecycled) ocrBmp.recycle()
+                throw t
             }
         }
     }
@@ -147,9 +155,16 @@ object OcrUtils {
                         .addOnFailureListener {
                             if (cont.isActive) cont.resume(emptyList())
                         }
+                        .addOnCanceledListener {
+                            if (cont.isActive) cont.cancel()
+                        }
+                        .addOnCompleteListener {
+                            runCatching { recognizer.close() }
+                        }
                 }
-            } finally {
-                recognizer.close()
+            } catch (t: Throwable) {
+                runCatching { recognizer.close() }
+                throw t
             }
         }.getOrDefault(emptyList())
     }
@@ -187,9 +202,16 @@ object OcrUtils {
                         .addOnFailureListener {
                             if (cont.isActive) cont.resume(0f)
                         }
+                        .addOnCanceledListener {
+                            if (cont.isActive) cont.cancel()
+                        }
+                        .addOnCompleteListener {
+                            runCatching { recognizer.close() }
+                        }
                 }
-            } finally {
-                recognizer.close()
+            } catch (t: Throwable) {
+                runCatching { recognizer.close() }
+                throw t
             }
         }.getOrDefault(0f)
     }
