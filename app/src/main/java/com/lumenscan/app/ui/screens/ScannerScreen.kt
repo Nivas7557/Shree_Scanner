@@ -21,12 +21,14 @@ import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -117,6 +119,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -125,6 +128,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -132,6 +136,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -157,6 +162,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -257,6 +263,9 @@ fun ScannerScreen(
     var mlKitCorners by remember { mutableStateOf<List<NormPoint>>(emptyList()) }
     var mlKitConfidenceActive by remember { mutableStateOf(false) }
     var mlKitBusy by remember { mutableStateOf(false) }
+    var mlKitPulseNonce by remember { mutableIntStateOf(0) }
+    var overlaySize by remember { mutableStateOf(IntSize.Zero) }
+    val mlKitRippleProgress = remember { Animatable(1f) }
 
     var prevStableCorners by remember { mutableStateOf<List<NormPoint>>(emptyList()) }
     var stabilityCount by remember { mutableIntStateOf(0) }
@@ -319,10 +328,22 @@ fun ScannerScreen(
             if (refinedCorners.size == 4) {
                 mlKitCorners = refinedCorners
                 mlKitConfidenceActive = true
+                mlKitPulseNonce++
             } else {
                 mlKitConfidenceActive = false
             }
             mlKitBusy = false
+        }
+    }
+
+    // Plays a soft expanding corner ripple each time the 850ms ML Kit contour pass refines the quad.
+    LaunchedEffect(mlKitPulseNonce) {
+        if (mlKitPulseNonce > 0) {
+            mlKitRippleProgress.snapTo(0f)
+            mlKitRippleProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 560, easing = FastOutSlowInEasing)
+            )
         }
     }
 
@@ -635,17 +656,62 @@ fun ScannerScreen(
     val isSharp = (liveAnalysis?.sharpness ?: 0.35f) >= 0.24f
     val isLocked = hasDoc && isSharp && stabilityCount >= 2
 
-    val cornerSpring = remember {
-        spring<Float>(dampingRatio = 0.80f, stiffness = 250f)
+    // Pre-projects raw contour corners into unified view-space normalized coords (0..1)
+    // before animating, eliminating jumps between resting brackets, YUV frames, and 850ms ML Kit passes.
+    val targetViewCorners = remember(hasDoc, activeDetectedCorners, mlKitConfidenceActive, liveAnalysis, overlaySize) {
+        val defaultRect = listOf(
+            Offset(0.12f, 0.14f),
+            Offset(0.88f, 0.14f),
+            Offset(0.88f, 0.84f),
+            Offset(0.12f, 0.84f)
+        )
+        if (!hasDoc || overlaySize.width <= 0 || overlaySize.height <= 0) {
+            return@remember defaultRect
+        }
+        val boxW = overlaySize.width.toFloat()
+        val boxH = overlaySize.height.toFloat()
+        val boxAspect = boxW / boxH
+        val camAspect = if (mlKitConfidenceActive) {
+            boxAspect
+        } else {
+            (liveAnalysis?.frameAspect ?: boxAspect).coerceIn(0.4f, 2.2f)
+        }
+        val dispW: Float
+        val dispH: Float
+        if (boxAspect < camAspect) {
+            dispH = boxH
+            dispW = dispH * camAspect
+        } else {
+            dispW = boxW
+            dispH = dispW / camAspect
+        }
+        val offX = (boxW - dispW) * 0.5f
+        val offY = (boxH - dispH) * 0.5f
+        activeDetectedCorners.map { pt ->
+            val vx = (offX + pt.x * dispW) / boxW
+            val vy = (offY + pt.y * dispH) / boxH
+            Offset(vx.coerceIn(0.015f, 0.985f), vy.coerceIn(0.015f, 0.985f))
+        }
     }
-    val c0x by animateFloatAsState(activeDetectedCorners.getOrNull(0)?.x ?: 0.12f, cornerSpring, label = "e0x")
-    val c0y by animateFloatAsState(activeDetectedCorners.getOrNull(0)?.y ?: 0.14f, cornerSpring, label = "e0y")
-    val c1x by animateFloatAsState(activeDetectedCorners.getOrNull(1)?.x ?: 0.88f, cornerSpring, label = "e1x")
-    val c1y by animateFloatAsState(activeDetectedCorners.getOrNull(1)?.y ?: 0.14f, cornerSpring, label = "e1y")
-    val c2x by animateFloatAsState(activeDetectedCorners.getOrNull(2)?.x ?: 0.88f, cornerSpring, label = "e2x")
-    val c2y by animateFloatAsState(activeDetectedCorners.getOrNull(2)?.y ?: 0.84f, cornerSpring, label = "e2y")
-    val c3x by animateFloatAsState(activeDetectedCorners.getOrNull(3)?.x ?: 0.12f, cornerSpring, label = "e3x")
-    val c3y by animateFloatAsState(activeDetectedCorners.getOrNull(3)?.y ?: 0.84f, cornerSpring, label = "e3y")
+
+    // Damped spring tuned to glide smoothly across the 850ms ML Kit contour cadence without jitter.
+    val cornerSpring = remember {
+        spring<Offset>(dampingRatio = 0.78f, stiffness = 175f)
+    }
+    val animC0 by animateOffsetAsState(targetViewCorners[0], cornerSpring, label = "polyC0")
+    val animC1 by animateOffsetAsState(targetViewCorners[1], cornerSpring, label = "polyC1")
+    val animC2 by animateOffsetAsState(targetViewCorners[2], cornerSpring, label = "polyC2")
+    val animC3 by animateOffsetAsState(targetViewCorners[3], cornerSpring, label = "polyC3")
+    val overlayFillAlpha by animateFloatAsState(
+        targetValue = when {
+            isLocked -> 0.17f
+            hasDoc && mlKitConfidenceActive -> 0.13f
+            hasDoc -> 0.09f
+            else -> 0f
+        },
+        animationSpec = tween(260, easing = FastOutSlowInEasing),
+        label = "overlayFillAlpha"
+    )
 
     val edgeColor by animateColorAsState(
         targetValue = when {
@@ -720,8 +786,12 @@ fun ScannerScreen(
                     }
             )
 
-            // Smooth animated polygon edge overlay, corner halo beacons, Book spine guide & grid.
-            Canvas(modifier = Modifier.fillMaxSize()) {
+            // Smooth animated polygon edge overlay, ML Kit 850ms corner ripple, edge-aligned braces & alignment grid.
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { overlaySize = it }
+            ) {
                 if (showGrid) {
                     val gridTint = Color.White.copy(alpha = 0.16f)
                     drawLine(gridTint, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), 1.dp.toPx())
@@ -738,37 +808,11 @@ fun ScannerScreen(
                     )
                 }
 
-                val boxAspect = if (size.height > 0f) size.width / size.height else 0.56f
-                val camAspect = if (mlKitConfidenceActive) {
-                    boxAspect
-                } else {
-                    (liveAnalysis?.frameAspect ?: boxAspect).coerceIn(0.4f, 2.2f)
-                }
-                val dispW: Float
-                val dispH: Float
-                if (boxAspect < camAspect) {
-                    dispH = size.height
-                    dispW = dispH * camAspect
-                } else {
-                    dispW = size.width
-                    dispH = dispW / camAspect
-                }
-                val offX = (size.width - dispW) * 0.5f
-                val offY = (size.height - dispH) * 0.5f
-
-                fun mapPt(nx: Float, ny: Float): Offset = if (hasDoc) {
-                    Offset(
-                        x = (offX + nx * dispW).coerceIn(10f, size.width - 10f),
-                        y = (offY + ny * dispH).coerceIn(10f, size.height - 10f)
-                    )
-                } else {
-                    Offset(nx * size.width, ny * size.height)
-                }
-
-                val p0 = mapPt(c0x, c0y)
-                val p1 = mapPt(c1x, c1y)
-                val p2 = mapPt(c2x, c2y)
-                val p3 = mapPt(c3x, c3y)
+                val p0 = Offset(animC0.x * size.width, animC0.y * size.height)
+                val p1 = Offset(animC1.x * size.width, animC1.y * size.height)
+                val p2 = Offset(animC2.x * size.width, animC2.y * size.height)
+                val p3 = Offset(animC3.x * size.width, animC3.y * size.height)
+                val corners = listOf(p0, p1, p2, p3)
 
                 val quadPath = Path().apply {
                     moveTo(p0.x, p0.y)
@@ -777,28 +821,92 @@ fun ScannerScreen(
                     lineTo(p3.x, p3.y)
                     close()
                 }
+                val roundedEffect = PathEffect.cornerPathEffect(14.dp.toPx())
 
                 if (hasDoc) {
-                    drawPath(quadPath, color = edgeColor.copy(alpha = if (isLocked) 0.16f else 0.10f))
+                    drawPath(quadPath, color = edgeColor.copy(alpha = overlayFillAlpha))
+
+                    // Subtle bilinear perspective guide inside the detected quad when locked.
+                    if (isLocked || mlKitConfidenceActive) {
+                        val sheenColor = edgeColor.copy(alpha = if (isLocked) 0.28f else 0.16f)
+                        val strokeW = 1.dp.toPx()
+                        listOf(1f / 3f, 2f / 3f).forEach { t ->
+                            val top = Offset(p0.x + (p1.x - p0.x) * t, p0.y + (p1.y - p0.y) * t)
+                            val bot = Offset(p3.x + (p2.x - p3.x) * t, p3.y + (p2.y - p3.y) * t)
+                            val left = Offset(p0.x + (p3.x - p0.x) * t, p0.y + (p3.y - p0.y) * t)
+                            val right = Offset(p1.x + (p2.x - p1.x) * t, p1.y + (p2.y - p1.y) * t)
+                            drawLine(sheenColor, top, bot, strokeWidth = strokeW)
+                            drawLine(sheenColor, left, right, strokeWidth = strokeW)
+                        }
+                    }
+
+                    // Soft outer glow + crisp corner-smoothed polygon stroke.
                     drawPath(
                         quadPath,
-                        color = edgeColor.copy(alpha = 0.28f),
-                        style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        color = edgeColor.copy(alpha = 0.26f),
+                        style = Stroke(
+                            width = 7.5.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                            pathEffect = roundedEffect
+                        )
                     )
                     drawPath(
                         quadPath,
                         color = edgeColor,
-                        style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        style = Stroke(
+                            width = 2.6.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                            pathEffect = roundedEffect
+                        )
                     )
-                    val pulseR = if (isLocked) 11.dp.toPx() * cornerPulse else 8.5.dp.toPx()
-                    listOf(p0, p1, p2, p3).forEach { corner ->
+
+                    // Edge-aligned corner L-braces that follow the true perspective tilt of the document.
+                    val braceLen = 22.dp.toPx()
+                    val braceStroke = Stroke(width = 3.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    fun drawEdgeBrace(origin: Offset, prev: Offset, next: Offset) {
+                        val dPrev = hypot(prev.x - origin.x, prev.y - origin.y).coerceAtLeast(1f)
+                        val dNext = hypot(next.x - origin.x, next.y - origin.y).coerceAtLeast(1f)
+                        val lenPrev = min(braceLen, dPrev * 0.30f)
+                        val lenNext = min(braceLen, dNext * 0.30f)
+                        val armA = Offset(origin.x + (prev.x - origin.x) / dPrev * lenPrev, origin.y + (prev.y - origin.y) / dPrev * lenPrev)
+                        val armB = Offset(origin.x + (next.x - origin.x) / dNext * lenNext, origin.y + (next.y - origin.y) / dNext * lenNext)
+                        drawPath(
+                            Path().apply {
+                                moveTo(armA.x, armA.y)
+                                lineTo(origin.x, origin.y)
+                                lineTo(armB.x, armB.y)
+                            },
+                            color = Color.White.copy(alpha = 0.92f),
+                            style = braceStroke
+                        )
+                    }
+                    for (i in 0 until 4) {
+                        drawEdgeBrace(corners[i], corners[(i + 3) % 4], corners[(i + 1) % 4])
+                    }
+
+                    // Corner beacons plus expanding ML Kit confirmation ripple triggered every 850ms refresh.
+                    val pulseR = if (isLocked) 11.5.dp.toPx() * cornerPulse else 8.5.dp.toPx()
+                    val rippleT = mlKitRippleProgress.value
+                    corners.forEach { corner ->
+                        if (mlKitConfidenceActive && rippleT < 1f) {
+                            val rippleRadius = (10.dp.toPx() + 24.dp.toPx() * rippleT)
+                            val rippleAlpha = (1f - rippleT) * 0.55f
+                            drawCircle(
+                                color = edgeColor.copy(alpha = rippleAlpha),
+                                radius = rippleRadius,
+                                center = corner,
+                                style = Stroke(width = 2.dp.toPx())
+                            )
+                        }
                         drawCircle(
                             color = edgeColor.copy(alpha = if (isLocked) 0.28f else 0.18f),
                             radius = pulseR,
                             center = corner
                         )
                         drawCircle(color = edgeColor, radius = 6.dp.toPx(), center = corner)
-                        drawCircle(color = Color.White, radius = 2.6.dp.toPx(), center = corner)
+                        drawCircle(color = Color.White, radius = 2.5.dp.toPx(), center = corner)
                     }
                 } else {
                     val bracketLen = min(size.width, size.height) * 0.085f

@@ -114,7 +114,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -144,6 +143,7 @@ import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
 import com.lumenscan.app.utils.DocumentAutoProfile
+import com.lumenscan.app.utils.RealtimeFilterMatrices
 import com.lumenscan.app.utils.ScanStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -294,83 +294,22 @@ fun FilterStudioScreen(
     var flatbedDewarp by remember(activePage.id, activePage.flatbedDewarp) { mutableStateOf(activePage.flatbedDewarp) }
     var fineStraighten by remember(activePage.id, activePage.fineStraightenDeg) { mutableFloatStateOf(activePage.fineStraightenDeg) }
 
-    // Per-filter realtime intensity slider state (0f..1f) driven directly via GPU ColorMatrix for zero-lag preview.
+    // Per-filter realtime intensity slider state (0f..1f) driven directly via shared GPU ColorMatrix helper.
     var filterIntensity by remember(activePage.id, activePage.filter) {
         mutableFloatStateOf(
-            when (activePage.filter) {
-                FilterMode.MAGIC, FilterMode.BW, FilterMode.GRAYSCALE ->
-                    ((activePage.contrast + 20f) / 48f).coerceIn(0.1f, 1f)
-                else -> 0.65f
-            }
+            RealtimeFilterMatrices.initialIntensityFor(activePage.filter, activePage.contrast)
         )
     }
     var intensityDragging by remember { mutableStateOf(false) }
 
-    val supportsIntensitySlider = activePage.filter == FilterMode.MAGIC ||
-        activePage.filter == FilterMode.BW ||
-        activePage.filter == FilterMode.GRAYSCALE
+    val supportsIntensitySlider = RealtimeFilterMatrices.supportsIntensity(activePage.filter)
 
     // Builds an instant GPU ColorFilter preview matching the selected filter's live intensity slider.
     val liveIntensityColorFilter = remember(activePage.filter, filterIntensity, intensityDragging) {
         if (!supportsIntensitySlider || !intensityDragging) {
             null
         } else {
-            val delta = filterIntensity - 0.5f // -0.5..+0.5 relative to balanced midpoint
-            when (activePage.filter) {
-                FilterMode.MAGIC -> {
-                    val sat = (1f + delta * 0.9f).coerceIn(0.55f, 1.5f)
-                    val c = (1f + delta * 0.42f).coerceIn(0.8f, 1.3f)
-                    val t = (-0.5f * c + 0.5f) * 255f + delta * 18f
-                    val satMatrix = ColorMatrix().apply { setToSaturation(sat) }
-                    val contrastMatrix = ColorMatrix(
-                        floatArrayOf(
-                            c, 0f, 0f, 0f, t,
-                            0f, c, 0f, 0f, t,
-                            0f, 0f, c, 0f, t,
-                            0f, 0f, 0f, 1f, 0f
-                        )
-                    )
-                    satMatrix.timesAssign(contrastMatrix)
-                    ColorFilter.colorMatrix(satMatrix)
-                }
-                FilterMode.BW -> {
-                    val c = (1f + delta * 1.1f).coerceIn(0.65f, 1.75f)
-                    val t = (-0.5f * c + 0.5f) * 255f + delta * 26f
-                    val matrix = ColorMatrix().apply {
-                        setToSaturation(0f)
-                        timesAssign(
-                            ColorMatrix(
-                                floatArrayOf(
-                                    c, 0f, 0f, 0f, t,
-                                    0f, c, 0f, 0f, t,
-                                    0f, 0f, c, 0f, t,
-                                    0f, 0f, 0f, 1f, 0f
-                                )
-                            )
-                        )
-                    }
-                    ColorFilter.colorMatrix(matrix)
-                }
-                FilterMode.GRAYSCALE -> {
-                    val c = (1f + delta * 0.65f).coerceIn(0.72f, 1.4f)
-                    val t = (-0.5f * c + 0.5f) * 255f + delta * 14f
-                    val matrix = ColorMatrix().apply {
-                        setToSaturation((1f - filterIntensity).coerceIn(0f, 0.35f))
-                        timesAssign(
-                            ColorMatrix(
-                                floatArrayOf(
-                                    c, 0f, 0f, 0f, t,
-                                    0f, c, 0f, 0f, t,
-                                    0f, 0f, c, 0f, t,
-                                    0f, 0f, 0f, 1f, 0f
-                                )
-                            )
-                        )
-                    }
-                    ColorFilter.colorMatrix(matrix)
-                }
-                else -> null
-            }
+            RealtimeFilterMatrices.buildColorFilter(activePage.filter, filterIntensity)
         }
     }
 
@@ -1046,14 +985,8 @@ fun FilterStudioScreen(
                                     enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 3 },
                                     exit = fadeOut(tween(120))
                                 ) {
-                                    val sliderLabel = when (activePage.filter) {
-                                        FilterMode.MAGIC -> "Magic Color Intensity"
-                                        FilterMode.BW -> "B&W Crisp Intensity"
-                                        FilterMode.GRAYSCALE -> "Grayscale Intensity"
-                                        else -> "Filter Intensity"
-                                    }
                                     CompactOverlaySlider(
-                                        label = sliderLabel,
+                                        label = RealtimeFilterMatrices.sliderLabelFor(activePage.filter),
                                         value = filterIntensity,
                                         valueText = "${(filterIntensity * 100f).roundToInt()}%",
                                         range = 0f..1f,
@@ -1064,28 +997,20 @@ fun FilterStudioScreen(
                                         onFinished = {
                                             intensityDragging = false
                                             // Map intensity (0..1) into native contrast, brightness, and sharpness targets.
-                                            val delta = filterIntensity - 0.5f
-                                            val nextContrast = when (activePage.filter) {
-                                                FilterMode.MAGIC -> (delta * 38f).coerceIn(-30f, 35f)
-                                                FilterMode.BW -> (delta * 56f).coerceIn(-30f, 35f)
-                                                FilterMode.GRAYSCALE -> (delta * 42f).coerceIn(-30f, 35f)
-                                                else -> contrast
-                                            }
-                                            val nextBrightness = when (activePage.filter) {
-                                                FilterMode.MAGIC -> (delta * 16f).coerceIn(-25f, 25f)
-                                                FilterMode.BW -> (delta * 20f).coerceIn(-25f, 25f)
-                                                FilterMode.GRAYSCALE -> (delta * 10f).coerceIn(-25f, 25f)
-                                                else -> brightness
-                                            }
-                                            val nextSharpness = (15f + filterIntensity * 65f).coerceIn(0f, 100f)
-                                            contrast = nextContrast
-                                            brightness = nextBrightness
-                                            sharpness = nextSharpness
+                                            val params = RealtimeFilterMatrices.toNativeParams(
+                                                mode = activePage.filter,
+                                                intensity = filterIntensity,
+                                                fallbackBrightness = brightness,
+                                                fallbackContrast = contrast
+                                            )
+                                            contrast = params.contrast
+                                            brightness = params.brightness
+                                            sharpness = params.sharpness
                                             onApplyFilter(
                                                 activePage.filter,
-                                                nextBrightness,
-                                                nextContrast,
-                                                nextSharpness,
+                                                params.brightness,
+                                                params.contrast,
+                                                params.sharpness,
                                                 flatbedDewarp,
                                                 fineStraighten
                                             )
