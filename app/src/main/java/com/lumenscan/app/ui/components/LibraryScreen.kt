@@ -75,6 +75,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Outbox
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -201,7 +202,11 @@ fun LibraryScreen(
     importantUnlocked: Boolean = true,
     onRequestUnlockImportant: () -> Unit = {},
     onRelockImportant: () -> Unit = {},
-    onToggleImportantLock: (Boolean) -> Unit = {}
+    onToggleImportantLock: (Boolean) -> Unit = {},
+    hasConnectedCloud: Boolean = false,
+    onUploadPendingDocs: () -> Unit = {},
+    expiryRemindersEnabled: Boolean = false,
+    onToggleExpiryReminders: (Boolean) -> Unit = {}
 ) {
     val glossPalette = LocalGlossPalette.current
     val isImportantLockedNow = importantLockEnabled && !importantUnlocked
@@ -521,6 +526,37 @@ fun LibraryScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                        } else if (isShortTermTab) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (expiryRemindersEnabled) glossPalette.accent.copy(alpha = 0.18f)
+                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (expiryRemindersEnabled) glossPalette.accent.copy(alpha = 0.6f)
+                                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { onToggleExpiryReminders(!expiryRemindersEnabled) }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Notifications,
+                                    contentDescription = "Expiry alerts",
+                                    tint = if (expiryRemindersEnabled) glossPalette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = if (expiryRemindersEnabled) "Alerts ON" else "Alerts OFF",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (expiryRemindersEnabled) glossPalette.accent else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         } else if (isCustomTab) {
                             Row(
                                 modifier = Modifier
@@ -539,6 +575,46 @@ fun LibraryScreen(
                                 )
                             }
                         }
+                    }
+                }
+
+                // 1-tap "Upload Pending" banner when cloud is connected and unsynced documents exist.
+                val pendingCloudCount = remember(pageDocs, hasConnectedCloud) {
+                    if (!hasConnectedCloud) 0 else pageDocs.count { it.driveFileId.isNullOrBlank() }
+                }
+                if (hasConnectedCloud && pendingCloudCount > 0 && !isImportantLockedNow && groupName == DocumentFolders.ALL) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(glossPalette.accent.copy(alpha = 0.12f))
+                            .border(1.dp, glossPalette.accent.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                            .clickable(onClick = onUploadPendingDocs)
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(LumenAmber)
+                            )
+                            Text(
+                                text = "$pendingCloudCount scan(s) pending cloud backup",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Text(
+                            text = "Upload Pending",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = glossPalette.accent
+                        )
                     }
                 }
 
@@ -779,6 +855,7 @@ fun LibraryScreen(
                                             cardBg = cardBg,
                                             cardBorder = cardBorder,
                                             subtleFill = subtleFill,
+                                            showCloudDot = hasConnectedCloud,
                                             onCardClick = {
                                                 if (selectionMode) {
                                                     if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
@@ -881,6 +958,7 @@ fun LibraryScreen(
                                     cardBg = cardBg,
                                     cardBorder = cardBorder,
                                     subtleFill = subtleFill,
+                                    showCloudDot = hasConnectedCloud,
                                     onCardClick = {
                                         if (selectionMode) {
                                             if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
@@ -2465,6 +2543,7 @@ private fun LibraryDocCard(
     onCompressClick: () -> Unit,
     onDeleteClick: () -> Unit,
     enableSharedElement: Boolean = false,
+    showCloudDot: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val coverPath = doc.pages.firstOrNull()?.processedPath
@@ -2593,6 +2672,16 @@ private fun LibraryDocCard(
                             .weight(1f)
                             .lumenSharedBounds("doc-title-${doc.id}", enabled = enableSharedElement)
                     )
+                    if (showCloudDot) {
+                        val isSynced = !doc.driveFileId.isNullOrBlank()
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 4.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (isSynced) LumenEmerald else LumenAmber)
+                        )
+                    }
                     Spacer(Modifier.width(4.dp))
                     // Animated ⭐ Important Star toggle right on every card!
                     Icon(

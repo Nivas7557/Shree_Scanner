@@ -68,6 +68,7 @@ import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Crop
@@ -112,6 +113,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -123,6 +126,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -139,6 +143,7 @@ import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
+import com.lumenscan.app.utils.DocumentAutoProfile
 import com.lumenscan.app.utils.ScanStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -189,6 +194,9 @@ fun FilterStudioScreen(
     onApplyFilterToAll: (FilterMode, Float, Float, Float, Boolean, Float) -> Unit,
     onAutoSmartFilter: () -> Unit = {},
     onRetakeCurrentPage: (Int) -> Unit = {},
+    suggestedProfile: DocumentAutoProfile? = null,
+    onApplySuggestedProfile: (DocumentAutoProfile) -> Unit = {},
+    onDismissSuggestedProfile: () -> Unit = {},
     onBack: () -> Unit = {},
     onFinishToExportHub: () -> Unit
 ) {
@@ -285,6 +293,86 @@ fun FilterStudioScreen(
     var sharpness by remember(activePage.id, activePage.sharpness) { mutableFloatStateOf(activePage.sharpness) }
     var flatbedDewarp by remember(activePage.id, activePage.flatbedDewarp) { mutableStateOf(activePage.flatbedDewarp) }
     var fineStraighten by remember(activePage.id, activePage.fineStraightenDeg) { mutableFloatStateOf(activePage.fineStraightenDeg) }
+
+    // Per-filter realtime intensity slider state (0f..1f) driven directly via GPU ColorMatrix for zero-lag preview.
+    var filterIntensity by remember(activePage.id, activePage.filter) {
+        mutableFloatStateOf(
+            when (activePage.filter) {
+                FilterMode.MAGIC, FilterMode.BW, FilterMode.GRAYSCALE ->
+                    ((activePage.contrast + 20f) / 48f).coerceIn(0.1f, 1f)
+                else -> 0.65f
+            }
+        )
+    }
+    var intensityDragging by remember { mutableStateOf(false) }
+
+    val supportsIntensitySlider = activePage.filter == FilterMode.MAGIC ||
+        activePage.filter == FilterMode.BW ||
+        activePage.filter == FilterMode.GRAYSCALE
+
+    // Builds an instant GPU ColorFilter preview matching the selected filter's live intensity slider.
+    val liveIntensityColorFilter = remember(activePage.filter, filterIntensity, intensityDragging) {
+        if (!supportsIntensitySlider || !intensityDragging) {
+            null
+        } else {
+            val delta = filterIntensity - 0.5f // -0.5..+0.5 relative to balanced midpoint
+            when (activePage.filter) {
+                FilterMode.MAGIC -> {
+                    val sat = (1f + delta * 0.9f).coerceIn(0.55f, 1.5f)
+                    val c = (1f + delta * 0.42f).coerceIn(0.8f, 1.3f)
+                    val t = (-0.5f * c + 0.5f) * 255f + delta * 18f
+                    val satMatrix = ColorMatrix().apply { setToSaturation(sat) }
+                    val contrastMatrix = ColorMatrix(
+                        floatArrayOf(
+                            c, 0f, 0f, 0f, t,
+                            0f, c, 0f, 0f, t,
+                            0f, 0f, c, 0f, t,
+                            0f, 0f, 0f, 1f, 0f
+                        )
+                    )
+                    satMatrix.timesAssign(contrastMatrix)
+                    ColorFilter.colorMatrix(satMatrix)
+                }
+                FilterMode.BW -> {
+                    val c = (1f + delta * 1.1f).coerceIn(0.65f, 1.75f)
+                    val t = (-0.5f * c + 0.5f) * 255f + delta * 26f
+                    val matrix = ColorMatrix().apply {
+                        setToSaturation(0f)
+                        timesAssign(
+                            ColorMatrix(
+                                floatArrayOf(
+                                    c, 0f, 0f, 0f, t,
+                                    0f, c, 0f, 0f, t,
+                                    0f, 0f, c, 0f, t,
+                                    0f, 0f, 0f, 1f, 0f
+                                )
+                            )
+                        )
+                    }
+                    ColorFilter.colorMatrix(matrix)
+                }
+                FilterMode.GRAYSCALE -> {
+                    val c = (1f + delta * 0.65f).coerceIn(0.72f, 1.4f)
+                    val t = (-0.5f * c + 0.5f) * 255f + delta * 14f
+                    val matrix = ColorMatrix().apply {
+                        setToSaturation((1f - filterIntensity).coerceIn(0f, 0.35f))
+                        timesAssign(
+                            ColorMatrix(
+                                floatArrayOf(
+                                    c, 0f, 0f, 0f, t,
+                                    0f, c, 0f, 0f, t,
+                                    0f, 0f, c, 0f, t,
+                                    0f, 0f, 0f, 1f, 0f
+                                )
+                            )
+                        )
+                    }
+                    ColorFilter.colorMatrix(matrix)
+                }
+                else -> null
+            }
+        }
+    }
 
     val overlayBg = if (darkTheme) Color(0xC8090D16) else Color(0xDCF8FAFC)
     val dockBg = if (darkTheme) Color(0xF00D1320) else Color(0xF5FFFFFF)
@@ -410,11 +498,12 @@ fun FilterStudioScreen(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        // Right side: Enhanced
+                        // Right side: Enhanced (applies live GPU intensity filter during slider drags)
                         Image(
                             bitmap = afterBmp.asImageBitmap(),
                             contentDescription = "Enhanced",
                             contentScale = ContentScale.Fit,
+                            colorFilter = liveIntensityColorFilter,
                             modifier = Modifier.fillMaxSize()
                         )
                         // Left side: Pixel-aligned Original clipped to splitRatio
@@ -547,6 +636,7 @@ fun FilterStudioScreen(
                                     bitmap = bmpToDraw.asImageBitmap(),
                                     contentDescription = documentTitle,
                                     contentScale = ContentScale.Fit,
+                                    colorFilter = if (pageIdx == activeIndex) liveIntensityColorFilter else null,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -617,6 +707,62 @@ fun FilterStudioScreen(
                             color = Color.White,
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
                         )
+                    }
+                }
+            }
+
+            // 1-tap Smart Auto-Profile suggestion chip (never silently overwrites user preferences).
+            val activeSuggestion = suggestedProfile
+            androidx.compose.animation.AnimatedVisibility(
+                visible = activeSuggestion != null && !processingFilter && !splitCompareMode && shreddingPage == null,
+                enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 2 },
+                exit = fadeOut(tween(140)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 52.dp, start = 12.dp, end = 64.dp)
+            ) {
+                if (activeSuggestion != null) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color(0xE80A1222),
+                        border = BorderStroke(1.dp, glossPalette.accent.copy(alpha = 0.65f)),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.testTag("smart_profile_chip")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = glossPalette.accent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "Apply ${activeSuggestion.profileLabel} · ${activeSuggestion.suggestedFilter.label}",
+                                color = Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clickable { onApplySuggestedProfile(activeSuggestion) }
+                                    .padding(vertical = 6.dp)
+                            )
+                            IconButton(
+                                onClick = onDismissSuggestedProfile,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Dismiss suggestion",
+                                    tint = Color.White.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -892,6 +1038,59 @@ fun FilterStudioScreen(
                                             )
                                         }
                                     }
+                                }
+
+                                // Realtime filter intensity slider shown for Magic Color, B&W Crisp, and Grayscale.
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = supportsIntensitySlider,
+                                    enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 3 },
+                                    exit = fadeOut(tween(120))
+                                ) {
+                                    val sliderLabel = when (activePage.filter) {
+                                        FilterMode.MAGIC -> "Magic Color Intensity"
+                                        FilterMode.BW -> "B&W Crisp Intensity"
+                                        FilterMode.GRAYSCALE -> "Grayscale Intensity"
+                                        else -> "Filter Intensity"
+                                    }
+                                    CompactOverlaySlider(
+                                        label = sliderLabel,
+                                        value = filterIntensity,
+                                        valueText = "${(filterIntensity * 100f).roundToInt()}%",
+                                        range = 0f..1f,
+                                        onValueChange = { next ->
+                                            intensityDragging = true
+                                            filterIntensity = next
+                                        },
+                                        onFinished = {
+                                            intensityDragging = false
+                                            // Map intensity (0..1) into native contrast, brightness, and sharpness targets.
+                                            val delta = filterIntensity - 0.5f
+                                            val nextContrast = when (activePage.filter) {
+                                                FilterMode.MAGIC -> (delta * 38f).coerceIn(-30f, 35f)
+                                                FilterMode.BW -> (delta * 56f).coerceIn(-30f, 35f)
+                                                FilterMode.GRAYSCALE -> (delta * 42f).coerceIn(-30f, 35f)
+                                                else -> contrast
+                                            }
+                                            val nextBrightness = when (activePage.filter) {
+                                                FilterMode.MAGIC -> (delta * 16f).coerceIn(-25f, 25f)
+                                                FilterMode.BW -> (delta * 20f).coerceIn(-25f, 25f)
+                                                FilterMode.GRAYSCALE -> (delta * 10f).coerceIn(-25f, 25f)
+                                                else -> brightness
+                                            }
+                                            val nextSharpness = (15f + filterIntensity * 65f).coerceIn(0f, 100f)
+                                            contrast = nextContrast
+                                            brightness = nextBrightness
+                                            sharpness = nextSharpness
+                                            onApplyFilter(
+                                                activePage.filter,
+                                                nextBrightness,
+                                                nextContrast,
+                                                nextSharpness,
+                                                flatbedDewarp,
+                                                fineStraighten
+                                            )
+                                        }
+                                    )
                                 }
                             }
 

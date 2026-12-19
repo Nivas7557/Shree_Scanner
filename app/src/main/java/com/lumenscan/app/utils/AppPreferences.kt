@@ -107,7 +107,8 @@ object AppPreferences {
             captureResolutionId = prefs.getString("captureResolutionId", "") ?: "",
             savedGoogleDriveEmail = prefs.getString("savedGoogleDriveEmail", "") ?: "",
             customSaveTreeUri = prefs.getString("customSaveTreeUri", "") ?: "",
-            customSaveFolderLabel = prefs.getString("customSaveFolderLabel", "") ?: ""
+            customSaveFolderLabel = prefs.getString("customSaveFolderLabel", "") ?: "",
+            expiryRemindersEnabled = prefs.getBoolean("expiryRemindersEnabled", false)
         )
     }
 
@@ -158,6 +159,7 @@ object AppPreferences {
             .putString("savedGoogleDriveEmail", settings.savedGoogleDriveEmail)
             .putString("customSaveTreeUri", settings.customSaveTreeUri)
             .putString("customSaveFolderLabel", settings.customSaveFolderLabel)
+            .putBoolean("expiryRemindersEnabled", settings.expiryRemindersEnabled)
             .apply()
     }
 

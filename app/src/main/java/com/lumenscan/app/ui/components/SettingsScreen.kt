@@ -1,9 +1,13 @@
 package com.lumenscan.app.ui.components
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -44,6 +48,7 @@ import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
@@ -152,6 +157,18 @@ fun SettingsScreen(
     var autoHintsActive by remember { mutableStateOf(true) }
     var showResetConfirm by remember { mutableStateOf(false) }
     var showClearLogsConfirm by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onSettingsChange(settings.copy(expiryRemindersEnabled = true))
+            onClearCacheFeedback("Expiry reminder notifications enabled")
+        } else {
+            onSettingsChange(settings.copy(expiryRemindersEnabled = false))
+            onClearCacheFeedback("Notification permission denied — reminders kept off")
+        }
+    }
 
     fun refreshDynamicTelemetry() {
         scope.launch {
@@ -712,6 +729,25 @@ fun SettingsScreen(
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        SettingsToggleRow(
+                            title = "Expiry Reminder Alerts",
+                            description = "Notify 24h before Short-Term scans move to Expiry Bin",
+                            checked = settings.expiryRemindersEnabled,
+                            icon = Icons.Default.Notifications,
+                            onCheckedChange = { enable ->
+                                if (!enable) {
+                                    onSettingsChange(settings.copy(expiryRemindersEnabled = false))
+                                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !com.lumenscan.app.utils.ExpiryReminderScheduler.hasNotificationPermission(context)
+                                ) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    onSettingsChange(settings.copy(expiryRemindersEnabled = true))
+                                }
+                            },
+                            testTag = "settings_expiry_reminders_toggle"
                         )
 
                         Row(

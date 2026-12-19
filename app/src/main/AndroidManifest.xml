@@ -9,6 +9,7 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
@@ -83,5 +84,35 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Local AlarmManager receiver for opt-in Short-Term document expiry reminders -->
+        <receiver
+            android:name=".utils.ExpiryReminderReceiver"
+            android:exported="false" />
+
+        <!-- Home Screen Widget: 1-tap Quick Scan & Batch Scan -->
+        <receiver
+            android:name=".widget.QuickScanWidgetProvider"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_quick_scan_info" />
+        </receiver>
+
+        <!-- Quick Settings Tile: 1-tap Quick Scan launch from notification shade -->
+        <service
+            android:name=".widget.QuickScanTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_shortcut_scan"
+            android:label="Quick Scan"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

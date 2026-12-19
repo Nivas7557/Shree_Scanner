@@ -812,6 +812,24 @@ fun CropMeshCanvas(
                     path = polyPath,
                     color = animatedBorderColor.copy(alpha = if (applying) 0.22f else 0.11f)
                 )
+                // Bilinear perspective alignment grid (3x3) helps level skewed text rows inside the quad.
+                if (mesh.corners.size == 4 && !applying) {
+                    val tl = toScreen(mesh.corners[0])
+                    val tr = toScreen(mesh.corners[1])
+                    val br = toScreen(mesh.corners[2])
+                    val bl = toScreen(mesh.corners[3])
+                    val gridColor = Color.White.copy(alpha = if (activeHandle != null) 0.42f else 0.20f)
+                    val fractions = listOf(1f / 3f, 2f / 3f)
+                    for (t in fractions) {
+                        val topPt = Offset(tl.x + (tr.x - tl.x) * t, tl.y + (tr.y - tl.y) * t)
+                        val botPt = Offset(bl.x + (br.x - bl.x) * t, bl.y + (br.y - bl.y) * t)
+                        drawLine(color = gridColor, start = topPt, end = botPt, strokeWidth = 1.2f)
+
+                        val leftPt = Offset(tl.x + (bl.x - tl.x) * t, tl.y + (bl.y - tl.y) * t)
+                        val rightPt = Offset(tr.x + (br.x - tr.x) * t, tr.y + (br.y - tr.y) * t)
+                        drawLine(color = gridColor, start = leftPt, end = rightPt, strokeWidth = 1.2f)
+                    }
+                }
                 drawPath(
                     path = polyPath,
                     color = animatedBorderColor,

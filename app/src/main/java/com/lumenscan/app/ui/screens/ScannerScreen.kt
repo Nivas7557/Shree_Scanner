@@ -1,0 +1,1473 @@
+package com.lumenscan.app.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FlashAuto
+import androidx.compose.material.icons.filled.FlashOff
+import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.GridOff
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.lumenscan.app.model.NormPoint
+import com.lumenscan.app.nativebridge.LiveFrameAnalysis
+import com.lumenscan.app.nativebridge.NativeScannerEngine
+import com.lumenscan.app.nativebridge.NeuralDocumentSegmenter
+import com.lumenscan.app.ui.theme.LocalGlossPalette
+import com.lumenscan.app.ui.theme.LumenEmerald
+import com.lumenscan.app.ui.theme.LumenRose
+import com.lumenscan.app.utils.CameraResolutionCatalog
+import com.lumenscan.app.utils.ScanStorage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+private enum class UnifiedFlashMode { OFF, AUTO, TORCH }
+
+private enum class UnifiedCaptureMode(val label: String) {
+    SINGLE("Single"),
+    BATCH("Batch"),
+    ID_CARD("ID Card"),
+    BOOK_SPLIT("Book 2-in-1")
+}
+
+private data class BatchQueueEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val filePath: String,
+    val thumbnail: Bitmap,
+    val detectedCorners: List<NormPoint>
+)
+
+/**
+ * Unified CameraX scanner viewfinder combining all capture workflows into a single lightweight screen:
+ * - Single, Batch (with thumbnail queue, tap-to-preview & reorder), ID Card (Front+Back), and Book 2-in-1 Split.
+ * - Balanced ML Kit Subject Segmentation (every 850ms) fused with zero-allocation YUV edge analysis.
+ * - Smooth spring-animated polygon corners, manual capture default, dynamic Camera2 MP picker, and safe memory cleanup.
+ */
+@Composable
+fun ScannerScreen(
+    darkTheme: Boolean = true,
+    selectedResolutionId: String = "",
+    initialBatchMode: Boolean = false,
+    onSelectResolution: (String) -> Unit = {},
+    onDocumentCaptured: (Bitmap, List<NormPoint>) -> Unit = { _, _ -> },
+    onBatchCapturedPaths: (List<String>) -> Unit = {},
+    onIdCardCaptured: (Bitmap, Bitmap) -> Unit = { _, _ -> },
+    onBookSpreadCaptured: (List<Bitmap>) -> Unit = {},
+    onImportGalleryClick: () -> Unit = {},
+    onLaunchAiQuickScan: (() -> Unit)? = null,
+    onCloseClick: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val glossPalette = LocalGlossPalette.current
+    val scope = rememberCoroutineScope()
+
+    val resolutionOptions = remember(context) {
+        CameraResolutionCatalog.queryBackCameraOptions(context)
+    }
+    val activeResolution = remember(resolutionOptions, selectedResolutionId) {
+        CameraResolutionCatalog.resolveSelectedOption(resolutionOptions, selectedResolutionId)
+    }
+    var showResolutionMenu by remember { mutableStateOf(false) }
+
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCameraPermission = granted
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hasCameraPermission) {
+            permissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
+    var flashMode by remember { mutableStateOf(UnifiedFlashMode.OFF) }
+    var captureMode by remember(initialBatchMode) {
+        mutableStateOf(if (initialBatchMode) UnifiedCaptureMode.BATCH else UnifiedCaptureMode.SINGLE)
+    }
+    var showGrid by remember { mutableStateOf(true) }
+    // Manual default keeps framing under explicit user control; users can toggle Auto ON anytime.
+    var autoCaptureEnabled by remember { mutableStateOf(false) }
+    var focusPoint by remember { mutableStateOf<Offset?>(null) }
+
+    var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    val previewView = remember { PreviewView(context) }
+    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+
+    // Batch mode state with low-RAM thumbnail queue + tap-to-preview dialog.
+    val batchQueue = remember { mutableStateListOf<BatchQueueEntry>() }
+    val queueListState = rememberLazyListState()
+    var previewingBatchIndex by remember { mutableStateOf<Int?>(null) }
+    var idFrontBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    // Live contour state from native YUV detector refined by balanced 850ms ML Kit passes.
+    var liveAnalysis by remember { mutableStateOf<LiveFrameAnalysis?>(null) }
+    var mlKitCorners by remember { mutableStateOf<List<NormPoint>>(emptyList()) }
+    var mlKitConfidenceActive by remember { mutableStateOf(false) }
+    var mlKitBusy by remember { mutableStateOf(false) }
+
+    var prevStableCorners by remember { mutableStateOf<List<NormPoint>>(emptyList()) }
+    var stabilityCount by remember { mutableIntStateOf(0) }
+    var isCapturing by remember { mutableStateOf(false) }
+    var lastAutoTriggerMs by remember { mutableLongStateOf(0L) }
+    var showShutterPulse by remember { mutableStateOf(false) }
+    var shutterNonce by remember { mutableIntStateOf(0) }
+
+    // Triggers a brief optical shutter flash when a capture completes.
+    LaunchedEffect(shutterNonce) {
+        if (shutterNonce > 0) {
+            showShutterPulse = true
+            delay(105L)
+            showShutterPulse = false
+        }
+    }
+
+    // Auto-scrolls the batch queue strip to reveal newly snapped pages.
+    LaunchedEffect(batchQueue.size) {
+        if (batchQueue.isNotEmpty()) {
+            queueListState.animateScrollToItem(batchQueue.lastIndex)
+        }
+    }
+
+    // Automatically hides the tap-to-focus ring after metering settles.
+    LaunchedEffect(focusPoint) {
+        if (focusPoint != null) {
+            delay(1100L)
+            focusPoint = null
+        }
+    }
+
+    // Balanced ML Kit Subject Segmentation every 850ms refines live polygon corners without heavy battery drain.
+    LaunchedEffect(hasCameraPermission, lensFacing, isCapturing) {
+        if (!hasCameraPermission || lensFacing != CameraSelector.LENS_FACING_BACK) {
+            mlKitCorners = emptyList()
+            mlKitConfidenceActive = false
+            return@LaunchedEffect
+        }
+        while (true) {
+            delay(850L)
+            if (isCapturing || mlKitBusy) continue
+            val frameBmp = runCatching { previewView.bitmap }.getOrNull() ?: continue
+            mlKitBusy = true
+            val refinedCorners = withContext(Dispatchers.Default) {
+                try {
+                    val mask = NeuralDocumentSegmenter.segmentDocumentMask(frameBmp)
+                    if (mask != null) {
+                        val mesh = NativeScannerEngine.detectEdges(frameBmp, mask)
+                        if (mesh.corners.size == 4) mesh.corners else emptyList()
+                    } else {
+                        emptyList()
+                    }
+                } catch (_: Exception) {
+                    emptyList()
+                } finally {
+                    if (!frameBmp.isRecycled) frameBmp.recycle()
+                }
+            }
+            if (refinedCorners.size == 4) {
+                mlKitCorners = refinedCorners
+                mlKitConfidenceActive = true
+            } else {
+                mlKitConfidenceActive = false
+            }
+            mlKitBusy = false
+        }
+    }
+
+    val activeDetectedCorners = remember(mlKitConfidenceActive, mlKitCorners, liveAnalysis) {
+        when {
+            mlKitConfidenceActive && mlKitCorners.size == 4 -> mlKitCorners
+            liveAnalysis?.hasDocument == true -> liveAnalysis?.corners.orEmpty()
+            else -> emptyList()
+        }
+    }
+
+    fun selectCaptureMode(next: UnifiedCaptureMode) {
+        if (captureMode == next) return
+        captureMode = next
+        if (next != UnifiedCaptureMode.ID_CARD) {
+            idFrontBitmap?.let { if (!it.isRecycled) it.recycle() }
+            idFrontBitmap = null
+        }
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+
+    // Captures a full-resolution JPEG, caps size to user's selected MP tier, and routes by capture mode.
+    fun captureFrame() {
+        val cap = imageCapture ?: return
+        if (isCapturing) return
+        isCapturing = true
+        val lockedCorners = activeDetectedCorners
+        cap.takePicture(
+            ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageCapturedCallback() {
+                override fun onCaptureSuccess(image: ImageProxy) {
+                    val decodedBitmap = try {
+                        val buffer = image.planes.firstOrNull()?.buffer ?: return
+                        val bytes = ByteArray(buffer.remaining())
+                        buffer.get(bytes)
+                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        if (decoded != null) {
+                            val rotated = NativeScannerEngine.rotateBitmap(
+                                decoded,
+                                image.imageInfo.rotationDegrees
+                            )
+                            if (rotated !== decoded) decoded.recycle()
+                            rotated
+                        } else {
+                            null
+                        }
+                    } finally {
+                        image.close()
+                    }
+                    isCapturing = false
+                    if (decodedBitmap == null) return
+
+                    // Memory guard: cap decoded capture dimension to user-selected MP ceiling.
+                    val targetCap = activeResolution.maxProcessingDim.coerceIn(1600, 3800)
+                    val maxDim = max(decodedBitmap.width, decodedBitmap.height)
+                    val finalBmp = if (maxDim > targetCap) {
+                        val scale = targetCap.toFloat() / maxDim.toFloat()
+                        val scaled = Bitmap.createScaledBitmap(
+                            decodedBitmap,
+                            max(1, (decodedBitmap.width * scale).roundToInt()),
+                            max(1, (decodedBitmap.height * scale).roundToInt()),
+                            true
+                        )
+                        decodedBitmap.recycle()
+                        scaled
+                    } else {
+                        decodedBitmap
+                    }
+
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    shutterNonce++
+
+                    when (captureMode) {
+                        UnifiedCaptureMode.SINGLE -> onDocumentCaptured(finalBmp, lockedCorners)
+                        UnifiedCaptureMode.BATCH -> {
+                            scope.launch {
+                                val queued = withContext(Dispatchers.IO) {
+                                    val savedPath = ScanStorage.saveBitmapFile(context, "src", finalBmp, 94)
+                                    val scale = 160f / max(1, max(finalBmp.width, finalBmp.height)).toFloat()
+                                    val thumb = Bitmap.createScaledBitmap(
+                                        finalBmp,
+                                        max(48, (finalBmp.width * scale).roundToInt()),
+                                        max(48, (finalBmp.height * scale).roundToInt()),
+                                        true
+                                    )
+                                    finalBmp.recycle()
+                                    BatchQueueEntry(
+                                        filePath = savedPath,
+                                        thumbnail = thumb,
+                                        detectedCorners = lockedCorners
+                                    )
+                                }
+                                batchQueue.add(queued)
+                            }
+                        }
+                        UnifiedCaptureMode.ID_CARD -> {
+                            val front = idFrontBitmap
+                            if (front == null) {
+                                idFrontBitmap = finalBmp
+                            } else {
+                                idFrontBitmap = null
+                                onIdCardCaptured(front, finalBmp)
+                            }
+                        }
+                        UnifiedCaptureMode.BOOK_SPLIT -> {
+                            val splitPages = NativeScannerEngine.splitBookSpreadBitmap(finalBmp)
+                            finalBmp.recycle()
+                            onBookSpreadCaptured(splitPages)
+                        }
+                    }
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    isCapturing = false
+                }
+            }
+        )
+    }
+
+    fun removeBatchItemAt(index: Int) {
+        if (index !in batchQueue.indices) return
+        val removed = batchQueue.removeAt(index)
+        if (!removed.thumbnail.isRecycled) removed.thumbnail.recycle()
+        scope.launch(Dispatchers.IO) {
+            runCatching { File(removed.filePath).delete() }
+        }
+        val curPreview = previewingBatchIndex
+        if (curPreview != null) {
+            previewingBatchIndex = when {
+                batchQueue.isEmpty() -> null
+                curPreview >= batchQueue.size -> batchQueue.lastIndex
+                else -> curPreview
+            }
+        }
+    }
+
+    fun swapBatchItems(fromIdx: Int, toIdx: Int) {
+        if (fromIdx !in batchQueue.indices || toIdx !in batchQueue.indices || fromIdx == toIdx) return
+        val item = batchQueue.removeAt(fromIdx)
+        batchQueue.add(toIdx, item)
+        previewingBatchIndex = toIdx
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
+
+    // Binds CameraX preview, resolution-synced capture, and reusable-buffer YUV analyzer.
+    LaunchedEffect(hasCameraPermission, lensFacing, lifecycleOwner, activeResolution.id) {
+        if (!hasCameraPermission) return@LaunchedEffect
+        val providerFuture = ProcessCameraProvider.getInstance(context)
+        val mainExecutor = ContextCompat.getMainExecutor(context)
+        providerFuture.addListener({
+            val provider = runCatching { providerFuture.get() }.getOrNull() ?: return@addListener
+            cameraProviderRef = provider
+
+            val preview = Preview.Builder().build().also {
+                it.surfaceProvider = previewView.surfaceProvider
+            }
+            val resolutionSelector = ResolutionSelector.Builder()
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        activeResolution.size,
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                    )
+                )
+                .build()
+            val capture = ImageCapture.Builder()
+                .setCaptureMode(
+                    if (activeResolution.megapixels >= 7.0) {
+                        ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+                    } else {
+                        ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+                    }
+                )
+                .setResolutionSelector(resolutionSelector)
+                .build()
+            imageCapture = capture
+
+            val analyzer = ImageAnalysis.Builder()
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+
+            var lastFrameMs = 0L
+            // Single reusable byte buffer eliminates per-frame GC churn on low-RAM devices.
+            var reusableYBuf = ByteArray(0)
+            analyzer.setAnalyzer(analysisExecutor) { proxy ->
+                try {
+                    val now = System.currentTimeMillis()
+                    if (lensFacing != CameraSelector.LENS_FACING_BACK || now - lastFrameMs < 95L) {
+                        if (lensFacing != CameraSelector.LENS_FACING_BACK) {
+                            mainExecutor.execute { liveAnalysis = null }
+                        }
+                        return@setAnalyzer
+                    }
+                    lastFrameMs = now
+                    val yPlane = proxy.planes.firstOrNull() ?: return@setAnalyzer
+                    val buf = yPlane.buffer
+                    val needed = buf.remaining()
+                    if (reusableYBuf.size < needed) reusableYBuf = ByteArray(needed)
+                    buf.rewind()
+                    buf.get(reusableYBuf, 0, needed)
+
+                    val result = NativeScannerEngine.analyzeLiveYuv(
+                        yPlane = reusableYBuf,
+                        width = proxy.width,
+                        height = proxy.height,
+                        rowStride = yPlane.rowStride,
+                        rotationDeg = proxy.imageInfo.rotationDegrees
+                    )
+                    mainExecutor.execute { liveAnalysis = result }
+                } finally {
+                    proxy.close()
+                }
+            }
+
+            val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
+            runCatching {
+                provider.unbindAll()
+                cameraRef = provider.bindToLifecycle(
+                    lifecycleOwner,
+                    selector,
+                    preview,
+                    capture,
+                    analyzer
+                )
+            }
+        }, mainExecutor)
+    }
+
+    // Evaluates document quad stability and sharpness for optional Auto-Capture.
+    LaunchedEffect(activeDetectedCorners, liveAnalysis, autoCaptureEnabled, isCapturing) {
+        val sharpness = liveAnalysis?.sharpness ?: 0.35f
+        if (activeDetectedCorners.size != 4 || isCapturing ||
+            lensFacing != CameraSelector.LENS_FACING_BACK
+        ) {
+            stabilityCount = 0
+            prevStableCorners = emptyList()
+            return@LaunchedEffect
+        }
+        if (sharpness < 0.24f) {
+            stabilityCount = 0
+            prevStableCorners = activeDetectedCorners
+            return@LaunchedEffect
+        }
+        val prev = prevStableCorners
+        if (prev.size == 4) {
+            val maxDrift = (0 until 4).maxOf { i ->
+                max(
+                    abs(activeDetectedCorners[i].x - prev[i].x),
+                    abs(activeDetectedCorners[i].y - prev[i].y)
+                )
+            }
+            stabilityCount = if (maxDrift <= 0.028f) {
+                (stabilityCount + 1).coerceAtMost(6)
+            } else {
+                0
+            }
+        } else {
+            stabilityCount = 1
+        }
+        prevStableCorners = activeDetectedCorners
+
+        val now = System.currentTimeMillis()
+        if (autoCaptureEnabled && stabilityCount >= 5 && now - lastAutoTriggerMs > 2800L) {
+            lastAutoTriggerMs = now
+            stabilityCount = 0
+            captureFrame()
+        }
+    }
+
+    // Applies flash and torch mode immediately to the bound camera controller.
+    LaunchedEffect(flashMode, cameraRef, imageCapture) {
+        val cam = cameraRef ?: return@LaunchedEffect
+        val cap = imageCapture
+        runCatching {
+            when (flashMode) {
+                UnifiedFlashMode.OFF -> {
+                    cam.cameraControl.enableTorch(false)
+                    cap?.flashMode = ImageCapture.FLASH_MODE_OFF
+                }
+                UnifiedFlashMode.AUTO -> {
+                    cam.cameraControl.enableTorch(false)
+                    cap?.flashMode = ImageCapture.FLASH_MODE_AUTO
+                }
+                UnifiedFlashMode.TORCH -> {
+                    cam.cameraControl.enableTorch(true)
+                    cap?.flashMode = ImageCapture.FLASH_MODE_ON
+                }
+            }
+        }
+    }
+
+    // Cleans up CameraX bindings, executor, ID front bitmap, and any abandoned batch temp files.
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                cameraRef?.cameraControl?.enableTorch(false)
+                cameraProviderRef?.unbindAll()
+                cameraProviderRef = null
+                analysisExecutor.shutdown()
+            }
+            idFrontBitmap?.let { if (!it.isRecycled) it.recycle() }
+            batchQueue.forEach { item ->
+                if (!item.thumbnail.isRecycled) item.thumbnail.recycle()
+                runCatching { File(item.filePath).delete() }
+            }
+            batchQueue.clear()
+        }
+    }
+
+    val hasDoc = activeDetectedCorners.size == 4
+    val isSharp = (liveAnalysis?.sharpness ?: 0.35f) >= 0.24f
+    val isLocked = hasDoc && isSharp && stabilityCount >= 2
+
+    val cornerSpring = remember {
+        spring<Float>(dampingRatio = 0.80f, stiffness = 250f)
+    }
+    val c0x by animateFloatAsState(activeDetectedCorners.getOrNull(0)?.x ?: 0.12f, cornerSpring, label = "e0x")
+    val c0y by animateFloatAsState(activeDetectedCorners.getOrNull(0)?.y ?: 0.14f, cornerSpring, label = "e0y")
+    val c1x by animateFloatAsState(activeDetectedCorners.getOrNull(1)?.x ?: 0.88f, cornerSpring, label = "e1x")
+    val c1y by animateFloatAsState(activeDetectedCorners.getOrNull(1)?.y ?: 0.14f, cornerSpring, label = "e1y")
+    val c2x by animateFloatAsState(activeDetectedCorners.getOrNull(2)?.x ?: 0.88f, cornerSpring, label = "e2x")
+    val c2y by animateFloatAsState(activeDetectedCorners.getOrNull(2)?.y ?: 0.84f, cornerSpring, label = "e2y")
+    val c3x by animateFloatAsState(activeDetectedCorners.getOrNull(3)?.x ?: 0.12f, cornerSpring, label = "e3x")
+    val c3y by animateFloatAsState(activeDetectedCorners.getOrNull(3)?.y ?: 0.84f, cornerSpring, label = "e3y")
+
+    val edgeColor by animateColorAsState(
+        targetValue = when {
+            isLocked -> LumenEmerald
+            hasDoc -> glossPalette.accent
+            captureMode == UnifiedCaptureMode.ID_CARD -> LumenEmerald.copy(alpha = 0.72f)
+            else -> Color.White.copy(alpha = 0.55f)
+        },
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "edgeColor"
+    )
+
+    val infiniteTransition = rememberInfiniteTransition(label = "scannerOverlayFX")
+    val sweepProgress by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2200, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "sweepProgress"
+    )
+    val cornerPulse by infiniteTransition.animateFloat(
+        initialValue = 0.86f,
+        targetValue = 1.24f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "cornerPulse"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .testTag("scanner_viewfinder_screen")
+    ) {
+        if (hasCameraPermission) {
+            AndroidView(
+                factory = { previewView },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(cameraRef) {
+                        detectTapGestures { offset ->
+                            val cam = cameraRef ?: return@detectTapGestures
+                            focusPoint = offset
+                            val point = previewView.meteringPointFactory.createPoint(offset.x, offset.y)
+                            val action = FocusMeteringAction.Builder(
+                                point,
+                                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                            ).setAutoCancelDuration(3, TimeUnit.SECONDS).build()
+                            runCatching { cam.cameraControl.startFocusAndMetering(action) }
+                        }
+                    }
+                    .pointerInput(captureMode) {
+                        var swipeDx = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { swipeDx = 0f },
+                            onHorizontalDrag = { _, dragAmount -> swipeDx += dragAmount },
+                            onDragEnd = {
+                                val modes = UnifiedCaptureMode.entries
+                                val idx = modes.indexOf(captureMode)
+                                if (swipeDx < -72f && idx < modes.lastIndex) {
+                                    selectCaptureMode(modes[idx + 1])
+                                } else if (swipeDx > 72f && idx > 0) {
+                                    selectCaptureMode(modes[idx - 1])
+                                }
+                                swipeDx = 0f
+                            }
+                        )
+                    }
+            )
+
+            // Smooth animated polygon edge overlay, corner halo beacons, Book spine guide & grid.
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                if (showGrid) {
+                    val gridTint = Color.White.copy(alpha = 0.16f)
+                    drawLine(gridTint, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), 1.dp.toPx())
+                    drawLine(gridTint, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), 1.dp.toPx())
+                    drawLine(gridTint, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), 1.dp.toPx())
+                    drawLine(gridTint, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), 1.dp.toPx())
+                }
+                if (captureMode == UnifiedCaptureMode.BOOK_SPLIT) {
+                    drawLine(
+                        color = glossPalette.accent,
+                        start = Offset(0f, size.height * 0.5f),
+                        end = Offset(size.width, size.height * 0.5f),
+                        strokeWidth = 2.5.dp.toPx()
+                    )
+                }
+
+                val boxAspect = if (size.height > 0f) size.width / size.height else 0.56f
+                val camAspect = if (mlKitConfidenceActive) {
+                    boxAspect
+                } else {
+                    (liveAnalysis?.frameAspect ?: boxAspect).coerceIn(0.4f, 2.2f)
+                }
+                val dispW: Float
+                val dispH: Float
+                if (boxAspect < camAspect) {
+                    dispH = size.height
+                    dispW = dispH * camAspect
+                } else {
+                    dispW = size.width
+                    dispH = dispW / camAspect
+                }
+                val offX = (size.width - dispW) * 0.5f
+                val offY = (size.height - dispH) * 0.5f
+
+                fun mapPt(nx: Float, ny: Float): Offset = if (hasDoc) {
+                    Offset(
+                        x = (offX + nx * dispW).coerceIn(10f, size.width - 10f),
+                        y = (offY + ny * dispH).coerceIn(10f, size.height - 10f)
+                    )
+                } else {
+                    Offset(nx * size.width, ny * size.height)
+                }
+
+                val p0 = mapPt(c0x, c0y)
+                val p1 = mapPt(c1x, c1y)
+                val p2 = mapPt(c2x, c2y)
+                val p3 = mapPt(c3x, c3y)
+
+                val quadPath = Path().apply {
+                    moveTo(p0.x, p0.y)
+                    lineTo(p1.x, p1.y)
+                    lineTo(p2.x, p2.y)
+                    lineTo(p3.x, p3.y)
+                    close()
+                }
+
+                if (hasDoc) {
+                    drawPath(quadPath, color = edgeColor.copy(alpha = if (isLocked) 0.16f else 0.10f))
+                    drawPath(
+                        quadPath,
+                        color = edgeColor.copy(alpha = 0.28f),
+                        style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                    drawPath(
+                        quadPath,
+                        color = edgeColor,
+                        style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                    val pulseR = if (isLocked) 11.dp.toPx() * cornerPulse else 8.5.dp.toPx()
+                    listOf(p0, p1, p2, p3).forEach { corner ->
+                        drawCircle(
+                            color = edgeColor.copy(alpha = if (isLocked) 0.28f else 0.18f),
+                            radius = pulseR,
+                            center = corner
+                        )
+                        drawCircle(color = edgeColor, radius = 6.dp.toPx(), center = corner)
+                        drawCircle(color = Color.White, radius = 2.6.dp.toPx(), center = corner)
+                    }
+                } else {
+                    val bracketLen = min(size.width, size.height) * 0.085f
+                    val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                    drawPath(
+                        Path().apply {
+                            moveTo(p0.x, p0.y + bracketLen)
+                            lineTo(p0.x, p0.y)
+                            lineTo(p0.x + bracketLen, p0.y)
+                            moveTo(p1.x - bracketLen, p1.y)
+                            lineTo(p1.x, p1.y)
+                            lineTo(p1.x, p1.y + bracketLen)
+                            moveTo(p2.x, p2.y - bracketLen)
+                            lineTo(p2.x, p2.y)
+                            lineTo(p2.x - bracketLen, p2.y)
+                            moveTo(p3.x + bracketLen, p3.y)
+                            lineTo(p3.x, p3.y)
+                            lineTo(p3.x, p3.y - bracketLen)
+                        },
+                        color = edgeColor,
+                        style = stroke
+                    )
+                    val beamY = p0.y + (p3.y - p0.y) * sweepProgress
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                glossPalette.accent.copy(alpha = 0.65f),
+                                Color.Transparent
+                            ),
+                            startX = p0.x,
+                            endX = p1.x
+                        ),
+                        start = Offset(p0.x, beamY),
+                        end = Offset(p1.x, beamY),
+                        strokeWidth = 2.dp.toPx()
+                    )
+                }
+            }
+
+            // ID Card Front mini-preview while capturing Back side.
+            val capturedFront = idFrontBitmap
+            if (captureMode == UnifiedCaptureMode.ID_CARD && capturedFront != null && !capturedFront.isRecycled) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Black.copy(alpha = 0.78f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .statusBarsPadding()
+                        .padding(top = 64.dp, start = 14.dp)
+                        .border(1.dp, LumenEmerald.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Image(
+                            bitmap = capturedFront.asImageBitmap(),
+                            contentDescription = "ID Front captured",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(width = 48.dp, height = 30.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+                        Column {
+                            Text("Front Saved", color = LumenEmerald, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("Scan Back side", color = Color.White.copy(alpha = 0.85f), fontSize = 10.sp)
+                        }
+                        IconButton(
+                            onClick = {
+                                if (!capturedFront.isRecycled) capturedFront.recycle()
+                                idFrontBitmap = null
+                            },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Retake front", tint = Color.White, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
+            // Optical shutter pulse.
+            AnimatedVisibility(
+                visible = showShutterPulse,
+                enter = fadeIn(tween(40)),
+                exit = fadeOut(tween(140))
+            ) {
+                Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.42f)))
+            }
+
+            // Tap-to-focus metering ring.
+            val fp = focusPoint
+            if (fp != null) {
+                val ringSizePx = with(density) { 62.dp.toPx() }
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                (fp.x - ringSizePx * 0.5f).roundToInt(),
+                                (fp.y - ringSizePx * 0.5f).roundToInt()
+                            )
+                        }
+                        .size(62.dp)
+                        .border(2.dp, glossPalette.accent, CircleShape)
+                )
+            }
+        } else {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                tonalElevation = 6.dp,
+                modifier = Modifier.align(Alignment.Center).padding(24.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CameraAlt,
+                        contentDescription = "Camera required",
+                        tint = glossPalette.accent,
+                        modifier = Modifier.size(40.dp)
+                    )
+                    Text("Camera Access Needed", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "Allow camera permission to detect document edges and capture crisp scans.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Button(
+                        onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                        colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accent),
+                        modifier = Modifier.testTag("scanner_grant_camera_button")
+                    ) {
+                        Text("Allow Camera")
+                    }
+                }
+            }
+        }
+
+        // Top translucent bar: Back, Live Status Pill, MP Picker & Grid toggle.
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent)))
+                .statusBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            IconButton(
+                onClick = onCloseClick,
+                modifier = Modifier.minimumInteractiveComponentSize().testTag("scanner_back_button")
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White, modifier = Modifier.size(24.dp))
+            }
+
+            val statusLabel = when {
+                isCapturing -> "Capturing ${activeResolution.mpShortLabel}…"
+                hasDoc && !isSharp -> "Focusing… hold steady"
+                isLocked && autoCaptureEnabled -> "Locked · Capturing"
+                captureMode == UnifiedCaptureMode.ID_CARD -> if (idFrontBitmap == null) "ID 1/2: Front" else "ID 2/2: Back"
+                captureMode == UnifiedCaptureMode.BOOK_SPLIT -> "Align book spine"
+                hasDoc && mlKitConfidenceActive -> "ML Kit contour ready"
+                hasDoc -> "Document ready"
+                captureMode == UnifiedCaptureMode.BATCH -> "Batch: ${batchQueue.size} queued"
+                else -> "Align document"
+            }
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = Color.Black.copy(alpha = 0.58f),
+                modifier = Modifier.border(1.dp, edgeColor.copy(alpha = 0.65f), RoundedCornerShape(50))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isCapturing || (isLocked && autoCaptureEnabled)) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, color = LumenEmerald, modifier = Modifier.size(12.dp))
+                    } else {
+                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(edgeColor))
+                    }
+                    AnimatedContent(
+                        targetState = statusLabel,
+                        transitionSpec = {
+                            (fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.96f)) togetherWith
+                                (fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.96f))
+                        },
+                        label = "scannerStatusLabel"
+                    ) { label ->
+                        Text(label, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.Black.copy(alpha = 0.52f),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(50))
+                            .clickable { showResolutionMenu = true }
+                            .testTag("scanner_resolution_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Default.HighQuality, contentDescription = "Resolution", tint = Color.White, modifier = Modifier.size(16.dp))
+                            Text(activeResolution.mpShortLabel, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = showResolutionMenu,
+                        onDismissRequest = { showResolutionMenu = false }
+                    ) {
+                        resolutionOptions.forEach { opt ->
+                            val picked = opt.id == activeResolution.id
+                            DropdownMenuItem(
+                                text = { Text("${opt.tierLabel} · ${opt.mpShortLabel}") },
+                                leadingIcon = if (picked) {
+                                    { Icon(Icons.Default.Check, contentDescription = null, tint = LumenEmerald) }
+                                } else null,
+                                onClick = {
+                                    showResolutionMenu = false
+                                    onSelectResolution(opt.id)
+                                }
+                            )
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = { showGrid = !showGrid },
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("scanner_grid_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (showGrid) Icons.Default.GridOn else Icons.Default.GridOff,
+                        contentDescription = if (showGrid) "Hide grid" else "Show grid",
+                        tint = if (showGrid) glossPalette.accent else Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
+        // Bottom ergonomic thumb-zone deck: Batch Queue, Capture Modes, Flash/Auto, Shutter.
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f))))
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Animated Batch Queue Thumbnail Preview Strip with tap-to-preview & reorder/remove.
+            AnimatedVisibility(
+                visible = captureMode == UnifiedCaptureMode.BATCH && batchQueue.isNotEmpty(),
+                enter = fadeIn(tween(180)) + slideInVertically(spring(dampingRatio = 0.84f, stiffness = 360f)) { it / 2 },
+                exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 }
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color.Black.copy(alpha = 0.74f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
+                        .testTag("scanner_batch_queue_strip")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        LazyRow(
+                            state = queueListState,
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            contentPadding = PaddingValues(end = 4.dp)
+                        ) {
+                            itemsIndexed(batchQueue, key = { _, item -> item.id }) { index, item ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 50.dp, height = 64.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .border(
+                                            width = if (index == batchQueue.lastIndex) 1.8.dp else 1.dp,
+                                            color = if (index == batchQueue.lastIndex) LumenEmerald else Color.White.copy(alpha = 0.42f),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        .clickable { previewingBatchIndex = index }
+                                        .animateItem()
+                                        .testTag("batch_thumb_$index")
+                                ) {
+                                    if (!item.thumbnail.isRecycled) {
+                                        Image(
+                                            bitmap = item.thumbnail.asImageBitmap(),
+                                            contentDescription = "Preview page ${index + 1}",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .background(Color.Black.copy(alpha = 0.75f))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    ) {
+                                        Text("${index + 1}", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .minimumInteractiveComponentSize()
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.72f))
+                                            .clickable { removeBatchItemAt(index) }
+                                            .testTag("batch_remove_item_$index")
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "Remove page ${index + 1}", tint = Color.White, modifier = Modifier.size(12.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { if (batchQueue.isNotEmpty()) removeBatchItemAt(batchQueue.lastIndex) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.14f))
+                                .testTag("scanner_batch_undo_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo last page", tint = Color.White, modifier = Modifier.size(20.dp))
+                        }
+
+                        Button(
+                            onClick = {
+                                val paths = batchQueue.map { it.filePath }
+                                batchQueue.forEach { if (!it.thumbnail.isRecycled) it.thumbnail.recycle() }
+                                batchQueue.clear()
+                                onBatchCapturedPaths(paths)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = LumenEmerald),
+                            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 10.dp),
+                            modifier = Modifier.testTag("scanner_batch_done_button")
+                        ) {
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Done (${batchQueue.size})", color = Color.Black, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                }
+            }
+
+            // Capture mode selector strip (swipe or tap): Single, Batch, ID Card, Book 2-in-1.
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                itemsIndexed(UnifiedCaptureMode.entries) { _, mode ->
+                    val selected = captureMode == mode
+                    val bg by animateColorAsState(
+                        targetValue = if (selected) glossPalette.accent else Color.White.copy(alpha = 0.12f),
+                        animationSpec = tween(180),
+                        label = "modeBg_${mode.name}"
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = bg,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(50))
+                            .clickable { selectCaptureMode(mode) }
+                            .testTag("scanner_mode_${mode.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = mode.label,
+                            color = if (selected) Color.Black else Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+
+            // Quick utility pills: Flash, Auto-Capture (OFF default), optional AI Quick Scan.
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (flashMode != UnifiedFlashMode.OFF) glossPalette.accent.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(50))
+                        .clickable {
+                            flashMode = when (flashMode) {
+                                UnifiedFlashMode.OFF -> UnifiedFlashMode.AUTO
+                                UnifiedFlashMode.AUTO -> UnifiedFlashMode.TORCH
+                                UnifiedFlashMode.TORCH -> UnifiedFlashMode.OFF
+                            }
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        .testTag("scanner_flash_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = when (flashMode) {
+                                UnifiedFlashMode.OFF -> Icons.Default.FlashOff
+                                UnifiedFlashMode.AUTO -> Icons.Default.FlashAuto
+                                UnifiedFlashMode.TORCH -> Icons.Default.FlashOn
+                            },
+                            contentDescription = "Flash mode",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(flashMode.name, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (autoCaptureEnabled) LumenEmerald.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(50))
+                        .clickable {
+                            autoCaptureEnabled = !autoCaptureEnabled
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        .testTag("scanner_auto_capture_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (autoCaptureEnabled) Icons.Default.AutoAwesome else Icons.Default.CenterFocusStrong,
+                            contentDescription = "Auto capture toggle",
+                            tint = if (autoCaptureEnabled) LumenEmerald else Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(if (autoCaptureEnabled) "Auto ON" else "Manual", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+
+                if (onLaunchAiQuickScan != null) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = glossPalette.accent.copy(alpha = 0.22f),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onLaunchAiQuickScan)
+                            .testTag("scanner_ai_quick_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = "AI Quick Scan", tint = glossPalette.accent, modifier = Modifier.size(15.dp))
+                            Text("AI Scan", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            // Shutter row: Gallery import, Shutter button, Lens switch.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onImportGalleryClick,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.16f))
+                        .testTag("scanner_gallery_button")
+                ) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = "Import files", tint = Color.White, modifier = Modifier.size(23.dp))
+                }
+
+                val shutterInteraction = remember { MutableInteractionSource() }
+                val shutterPressed by shutterInteraction.collectIsPressedAsState()
+                val ringScale by animateFloatAsState(
+                    targetValue = when {
+                        shutterPressed -> 0.9f
+                        isLocked -> 1.06f
+                        else -> 1f
+                    },
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                    label = "shutterScale"
+                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(74.dp)
+                        .graphicsLayer {
+                            scaleX = ringScale
+                            scaleY = ringScale
+                        }
+                        .clip(CircleShape)
+                        .border(3.dp, if (isLocked) LumenEmerald else Color.White, CircleShape)
+                        .padding(6.dp)
+                        .clip(CircleShape)
+                        .background(if (isLocked) LumenEmerald else Color.White)
+                        .clickable(
+                            interactionSource = shutterInteraction,
+                            indication = null,
+                            enabled = hasCameraPermission && !isCapturing,
+                            onClick = { captureFrame() }
+                        )
+                        .testTag("scanner_shutter_button")
+                ) {
+                    if (isCapturing) {
+                        CircularProgressIndicator(strokeWidth = 3.dp, color = Color.Black, modifier = Modifier.size(24.dp))
+                    } else if (captureMode == UnifiedCaptureMode.BATCH && batchQueue.isNotEmpty()) {
+                        Text("${batchQueue.size}", color = Color.Black, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+
+                IconButton(
+                    onClick = {
+                        lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+                            CameraSelector.LENS_FACING_FRONT
+                        } else {
+                            CameraSelector.LENS_FACING_BACK
+                        }
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.16f))
+                        .testTag("scanner_switch_camera_button")
+                ) {
+                    Icon(Icons.Default.Cameraswitch, contentDescription = "Switch camera", tint = Color.White, modifier = Modifier.size(23.dp))
+                }
+            }
+            Spacer(modifier = Modifier.height(2.dp))
+        }
+    }
+
+    // Tap-to-Preview modal for inspecting, reordering, or deleting a queued Batch page.
+    val previewIdx = previewingBatchIndex
+    if (previewIdx != null && previewIdx in batchQueue.indices) {
+        val entry = batchQueue[previewIdx]
+        val fullBmp by produceState<Bitmap?>(initialValue = null, entry.filePath) {
+            value = withContext(Dispatchers.IO) {
+                ScanStorage.decodeSampledBitmap(entry.filePath, 1600)
+            }
+        }
+        Dialog(
+            onDismissRequest = { previewingBatchIndex = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                color = if (darkTheme) Color(0xF5070B14) else Color(0xFA111827),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Page ${previewIdx + 1} of ${batchQueue.size}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        IconButton(
+                            onClick = { previewingBatchIndex = null },
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("batch_preview_close")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Close preview", tint = Color.White)
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.Black),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val bmp = fullBmp ?: entry.thumbnail
+                        if (!bmp.isRecycled) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Batch page ${previewIdx + 1}",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { swapBatchItems(previewIdx, previewIdx - 1) },
+                            enabled = previewIdx > 0,
+                            modifier = Modifier.weight(1f).testTag("batch_move_left")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Earlier")
+                        }
+                        OutlinedButton(
+                            onClick = { swapBatchItems(previewIdx, previewIdx + 1) },
+                            enabled = previewIdx < batchQueue.lastIndex,
+                            modifier = Modifier.weight(1f).testTag("batch_move_right")
+                        ) {
+                            Text("Later")
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(
+                            onClick = { removeBatchItemAt(previewIdx) },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(LumenRose.copy(alpha = 0.22f))
+                                .testTag("batch_preview_delete")
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete page", tint = LumenRose)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

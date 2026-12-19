@@ -1,5 +1,6 @@
 package com.lumenscan.app
 
+import android.Manifest
 import android.accounts.AccountManager
 import android.app.Activity
 import android.app.KeyguardManager
@@ -21,8 +22,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -85,8 +88,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -120,7 +126,7 @@ import com.lumenscan.app.ui.components.ActiveDidYouKnowHint
 import com.lumenscan.app.ui.components.BackupBuilderDialog
 import com.lumenscan.app.ui.components.BackupReadyDestinationDialog
 import com.lumenscan.app.ui.components.ReadyBackupFile
-import com.lumenscan.app.ui.components.CameraCaptureScreen
+import com.lumenscan.app.ui.screens.ScannerScreen
 import com.lumenscan.app.ui.components.ContextualHintSheet
 import com.lumenscan.app.ui.components.CropMeshCanvas
 import com.lumenscan.app.ui.components.DidYouKnowBreezeToast
@@ -140,6 +146,7 @@ import com.lumenscan.app.ui.components.ImportEntryDialog
 import com.lumenscan.app.ui.components.LibraryScreen
 import com.lumenscan.app.ui.components.LocalAnimatedVisibilityScope
 import com.lumenscan.app.ui.components.LocalSharedTransitionScope
+import com.lumenscan.app.ui.components.LumenMotionSpecs
 import com.lumenscan.app.ui.components.LumenFloatingSnackbarOverlay
 import com.lumenscan.app.ui.components.MegaConnectPanel
 import com.lumenscan.app.ui.components.OcrTextResultDialog
@@ -165,10 +172,15 @@ import com.lumenscan.app.utils.AppPreferences
 import com.lumenscan.app.utils.BiometricVault
 import com.lumenscan.app.utils.CameraResolutionCatalog
 import com.lumenscan.app.utils.CrashLogger
+import com.lumenscan.app.utils.DocumentAutoProfile
+import com.lumenscan.app.utils.ExpiryReminderScheduler
 import com.lumenscan.app.utils.FolderImportUtils
+import com.lumenscan.app.utils.OcrHelper
+import com.lumenscan.app.utils.OcrLayoutResult
 import com.lumenscan.app.utils.OcrUtils
 import com.lumenscan.app.utils.PdfUtils
 import com.lumenscan.app.utils.ScanStorage
+import com.lumenscan.app.utils.SmartAutoProfile
 import com.lumenscan.app.utils.StructuredWordDocument
 import com.lumenscan.app.utils.WordDocumentConverter
 import com.lumenscan.app.utils.WordPageInput
@@ -183,6 +195,7 @@ import java.util.UUID
 
 private enum class AppTab { LIBRARY, SCANNER, DRIVE, SETTINGS }
 private enum class ScannerStage { HUB, CAPTURE, CROP, ENHANCE, EXPORT_HUB }
+private enum class PendingCloudTarget { DRIVE, MEGA }
 
 class MainActivity : ComponentActivity() {
 
@@ -194,6 +207,7 @@ class MainActivity : ComponentActivity() {
 
     private fun extractShortcutAction(intent: Intent?): String? = when (intent?.action) {
         AppConstants.ACTION_QUICK_SCAN,
+        AppConstants.ACTION_BATCH_SCAN,
         AppConstants.ACTION_OPEN_IMPORTANT,
         AppConstants.ACTION_QUICK_IMPORT -> intent.action
         else -> null
@@ -320,6 +334,62 @@ class MainActivity : ComponentActivity() {
             }
 
             val activeLibraryDocs = remember(libraryDocs) { libraryDocs.filter { !it.isTrashed } }
+            var startCameraInBatchMode by remember { mutableStateOf(false) }
+            var suggestedDocProfile by remember { mutableStateOf<DocumentAutoProfile?>(null) }
+            var dismissedProfileDocId by remember { mutableStateOf<String?>(null) }
+            var showUploadPendingCloudPicker by remember { mutableStateOf(false) }
+            var uploadingPendingBatch by remember { mutableStateOf(false) }
+
+            // Keeps AlarmManager expiry alerts synced with active Short-Term documents and opt-in preference.
+            LaunchedEffect(activeLibraryDocs, appSettings.expiryRemindersEnabled) {
+                ExpiryReminderScheduler.syncReminders(
+                    context = this@MainActivity,
+                    documents = activeLibraryDocs,
+                    enabled = appSettings.expiryRemindersEnabled
+                )
+            }
+
+            // Computes a 1-tap Smart Auto-Profile suggestion in Filter Studio without silently overwriting user edits.
+            LaunchedEffect(scannerStage, activeDocId, documentTitle, idCardPendingMerge) {
+                if (scannerStage != ScannerStage.ENHANCE || dismissedProfileDocId == activeDocId) {
+                    suggestedDocProfile = null
+                    return@LaunchedEffect
+                }
+                val existingOcr = libraryDocs.firstOrNull { it.id == activeDocId }?.ocrSearchText.orEmpty()
+                val direct = SmartAutoProfile.suggest(
+                    ocrText = existingOcr,
+                    titleHint = documentTitle,
+                    isIdCardPair = idCardPendingMerge
+                )
+                if (direct != null) {
+                    suggestedDocProfile = direct
+                    return@LaunchedEffect
+                }
+                if (existingOcr.isBlank()) {
+                    val previewPath = pages.firstOrNull()?.processedPath
+                    if (!previewPath.isNullOrBlank()) {
+                        val extracted = withContext(Dispatchers.Default) {
+                            val bmp = ScanStorage.decodeSampledBitmap(previewPath, 1200) ?: return@withContext ""
+                            try {
+                                OcrUtils.extractText(bmp).getOrNull().orEmpty().take(2000)
+                            } finally {
+                                bmp.recycle()
+                            }
+                        }
+                        if (dismissedProfileDocId != activeDocId && scannerStage == ScannerStage.ENHANCE) {
+                            suggestedDocProfile = SmartAutoProfile.suggest(
+                                ocrText = extracted,
+                                titleHint = documentTitle,
+                                isIdCardPair = idCardPendingMerge
+                            )
+                        }
+                    } else {
+                        suggestedDocProfile = null
+                    }
+                } else {
+                    suggestedDocProfile = null
+                }
+            }
             val trashedLibraryDocs = remember(libraryDocs) { libraryDocs.filter { it.isTrashed } }
             val hasBinExpiringToday = remember(trashedLibraryDocs, appSettings.binValidityDays) {
                 trashedLibraryDocs.any { isBinDocExpiringToday(it, appSettings.binValidityDays) }
@@ -368,6 +438,7 @@ class MainActivity : ComponentActivity() {
             var showOcrDialog by remember { mutableStateOf(false) }
             var ocrLoading by remember { mutableStateOf(false) }
             var ocrResultText by remember { mutableStateOf<String?>(null) }
+            var ocrLayoutResult by remember { mutableStateOf<OcrLayoutResult?>(null) }
             var showWordViewDialog by remember { mutableStateOf(false) }
             var wordViewLoading by remember { mutableStateOf(false) }
             var wordViewProgress by remember { mutableStateOf("") }
@@ -473,6 +544,21 @@ class MainActivity : ComponentActivity() {
 
             fun showToast(msg: String, durationMs: Long = 2000L) {
                 toastController.show(text = msg, durationMs = durationMs)
+            }
+
+            // Requests notification permission on Android 13+ only when user opts in from Short-Term tab.
+            val libraryNotifPermissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                if (granted) {
+                    updateSettings(appSettings.copy(expiryRemindersEnabled = true))
+                    ExpiryReminderScheduler.ensureChannel(this@MainActivity)
+                    ExpiryReminderScheduler.syncReminders(this@MainActivity, activeLibraryDocs, true)
+                    showToast("Expiry reminder alerts turned ON")
+                } else {
+                    updateSettings(appSettings.copy(expiryRemindersEnabled = false))
+                    showToast("Notification permission denied · Alerts stayed OFF")
+                }
             }
 
             fun performEditUndo() {
@@ -1384,7 +1470,8 @@ class MainActivity : ComponentActivity() {
                 val action = shortcutAction ?: return@LaunchedEffect
                 pendingShortcutAction.value = null
                 when (action) {
-                    "com.lumenscan.app.ACTION_QUICK_SCAN" -> {
+                    AppConstants.ACTION_QUICK_SCAN -> {
+                        startCameraInBatchMode = false
                         editState.resetSession(emptyList())
                         activeDocId = UUID.randomUUID().toString()
                         documentTitle = appSettings.defaultDocPrefix.ifBlank { "Scanned Document" }
@@ -1395,11 +1482,23 @@ class MainActivity : ComponentActivity() {
                         activeTab = AppTab.SCANNER
                         scannerStage = ScannerStage.CAPTURE
                     }
-                    "com.lumenscan.app.ACTION_OPEN_IMPORTANT" -> {
+                    AppConstants.ACTION_BATCH_SCAN -> {
+                        startCameraInBatchMode = true
+                        editState.resetSession(emptyList())
+                        activeDocId = UUID.randomUUID().toString()
+                        documentTitle = appSettings.defaultDocPrefix.ifBlank { "Batch Scan" }
+                        documentFolder = DocumentFolders.UNASSIGNED
+                        documentImportant = false
+                        documentExpiresAt = null
+                        openedFromLibrary = false
+                        activeTab = AppTab.SCANNER
+                        scannerStage = ScannerStage.CAPTURE
+                    }
+                    AppConstants.ACTION_OPEN_IMPORTANT -> {
                         activeTab = AppTab.LIBRARY
                         requestedLibraryTab = DocumentFolders.IMPORTANT
                     }
-                    "com.lumenscan.app.ACTION_QUICK_IMPORT" -> {
+                    AppConstants.ACTION_QUICK_IMPORT -> {
                         activeTab = AppTab.LIBRARY
                         showImportEntryDialog = true
                     }
@@ -1820,6 +1919,102 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
+            // Sequentially uploads all unsynced active documents to the chosen connected cloud provider.
+            fun uploadPendingDocsToCloud(target: PendingCloudTarget) {
+                if (uploadingPendingBatch) return
+                val pending = activeLibraryDocs.filter { it.driveFileId.isNullOrBlank() && it.pages.isNotEmpty() }
+                if (pending.isEmpty()) {
+                    showToast("All documents are already synced")
+                    return
+                }
+                val providerLabel = if (target == PendingCloudTarget.DRIVE) "Google Drive" else "MEGA Cloud"
+                scope.launch {
+                    uploadingPendingBatch = true
+                    driveUploading = true
+                    var uploadedCount = 0
+                    try {
+                        val exportOptions = ExportOptions(
+                            qualityPercent = appSettings.defaultQuality.jpegQuality,
+                            watermarkText = appSettings.defaultWatermark
+                        )
+                        var currentDriveToken = driveToken
+                        val currentMegaSession = megaSession
+                        val driveFolderId = if (target == PendingCloudTarget.DRIVE && currentDriveToken != null) {
+                            try {
+                                GoogleDriveService.ensureLumenScanFolder(currentDriveToken)
+                            } catch (_: GoogleDriveService.AuthExpiredException) {
+                                val refreshed = trySilentGoogleDriveRefresh(currentDriveToken)
+                                    ?: throw GoogleDriveService.AuthExpiredException()
+                                currentDriveToken = refreshed
+                                GoogleDriveService.ensureLumenScanFolder(refreshed)
+                            }
+                        } else null
+
+                        for (doc in pending) {
+                            val pdfFile = withContext(Dispatchers.IO) {
+                                PdfUtils.exportPagesToPdfWithOptions(
+                                    context = this@MainActivity,
+                                    pages = doc.pages,
+                                    title = doc.title,
+                                    options = exportOptions,
+                                    pageSetup = appSettings.pageSetup
+                                )
+                            }
+                            val displayName = "${doc.title.trim().ifEmpty { AppConstants.folderName(this@MainActivity) }}.pdf"
+                            val syncedId: String? = when (target) {
+                                PendingCloudTarget.DRIVE -> {
+                                    val tok = currentDriveToken ?: break
+                                    val uploaded = try {
+                                        GoogleDriveService.uploadPdf(tok, pdfFile, displayName, driveFolderId)
+                                    } catch (_: GoogleDriveService.AuthExpiredException) {
+                                        val refreshed = trySilentGoogleDriveRefresh(tok)
+                                            ?: throw GoogleDriveService.AuthExpiredException()
+                                        currentDriveToken = refreshed
+                                        val fId = GoogleDriveService.ensureLumenScanFolder(refreshed)
+                                        GoogleDriveService.uploadPdf(refreshed, pdfFile, displayName, fId)
+                                    }
+                                    uploaded.id
+                                }
+                                PendingCloudTarget.MEGA -> {
+                                    val session = currentMegaSession ?: break
+                                    val uploaded = MegaCloudService.uploadPdf(
+                                        session = session,
+                                        file = pdfFile,
+                                        displayName = displayName
+                                    )
+                                    "mega:${uploaded.id}"
+                                }
+                            }
+                            if (!syncedId.isNullOrBlank()) {
+                                uploadedCount++
+                                val updatedList = ScanStorage.updateDocumentIfPresent(this@MainActivity, doc.id) { match ->
+                                    match.copy(driveFileId = syncedId)
+                                }
+                                if (updatedList != null) {
+                                    libraryDocs = updatedList
+                                }
+                            }
+                        }
+                        showToast("Uploaded $uploadedCount of ${pending.size} pending scan(s) to $providerLabel")
+                    } catch (_: GoogleDriveService.AuthExpiredException) {
+                        driveToken = null
+                        showToast("Google Drive session expired. Please sign in again.")
+                    } catch (_: MegaCloudService.MegaSessionExpiredException) {
+                        MegaCloudService.clearSavedSession(this@MainActivity)
+                        megaSession = null
+                        showToast("MEGA session expired. Please sign in again.")
+                    } catch (e: Exception) {
+                        showToast(
+                            if (uploadedCount > 0) "Uploaded $uploadedCount before error: ${e.message ?: "failed"}"
+                            else e.message ?: "$providerLabel batch upload failed"
+                        )
+                    } finally {
+                        uploadingPendingBatch = false
+                        driveUploading = false
+                    }
+                }
+            }
+
             // Full-screen work stages maximize space during Crop, Filter Studio & Export
             val isFullScreenWork = activeTab == AppTab.SCANNER &&
                 (scannerStage == ScannerStage.CROP ||
@@ -1846,6 +2041,7 @@ class MainActivity : ComponentActivity() {
                 editState.resetSession(emptyList())
                 cornerAdjustedPageIds = emptySet()
                 idCardPendingMerge = false
+                startCameraInBatchMode = false
                 retakingPageIndex = null
                 openedFromLibrary = false
                 scannerStage = ScannerStage.HUB
@@ -2033,14 +2229,42 @@ class MainActivity : ComponentActivity() {
                                             activeTab = AppTab.SETTINGS
                                         }
                                     )
+                                    val haptics = LocalHapticFeedback.current
                                     navTabs.forEach { (tabInfo, onTabClick) ->
                                         val (label, icon, selected) = tabInfo
-                                        val tint = if (selected) glossPalette.accent else navUnselectedColor
+                                        val tint by animateColorAsState(
+                                            targetValue = if (selected) glossPalette.accent else navUnselectedColor,
+                                            animationSpec = tween(durationMillis = 190),
+                                            label = "navTint_$label"
+                                        )
+                                        val pillColor by animateColorAsState(
+                                            targetValue = if (selected) glossPalette.navPillFill else Color.Transparent,
+                                            animationSpec = tween(durationMillis = 200),
+                                            label = "navPill_$label"
+                                        )
+                                        val iconScale by animateFloatAsState(
+                                            targetValue = if (selected) 1.09f else 0.96f,
+                                            animationSpec = LumenMotionSpecs.pillPopSpring,
+                                            label = "navIconScale_$label"
+                                        )
+                                        val pillPadH by animateDpAsState(
+                                            targetValue = if (selected) 18.dp else 10.dp,
+                                            animationSpec = spring(
+                                                dampingRatio = 0.82f,
+                                                stiffness = 400f
+                                            ),
+                                            label = "navPillPad_$label"
+                                        )
                                         Column(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .clip(RoundedCornerShape(14.dp))
-                                                .clickable(onClick = onTabClick)
+                                                .clickable {
+                                                    if (!selected) {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                    onTabClick()
+                                                }
                                                 .padding(vertical = 4.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.Center
@@ -2048,15 +2272,20 @@ class MainActivity : ComponentActivity() {
                                             Box(
                                                 modifier = Modifier
                                                     .clip(RoundedCornerShape(14.dp))
-                                                    .background(if (selected) glossPalette.navPillFill else Color.Transparent)
-                                                    .padding(horizontal = 16.dp, vertical = 3.dp),
+                                                    .background(pillColor)
+                                                    .padding(horizontal = pillPadH, vertical = 3.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Icon(
                                                     imageVector = icon,
                                                     contentDescription = label,
                                                     tint = tint,
-                                                    modifier = Modifier.size(dynamicNavIconSize)
+                                                    modifier = Modifier
+                                                        .size(dynamicNavIconSize)
+                                                        .graphicsLayer {
+                                                            scaleX = iconScale
+                                                            scaleY = iconScale
+                                                        }
                                                 )
                                             }
                                             Text(
@@ -2095,50 +2324,13 @@ class MainActivity : ComponentActivity() {
                                     (fromStage == ScannerStage.ENHANCE || fromStage == ScannerStage.EXPORT_HUB)
 
                                 when {
-                                    openingEditorFromLibrary -> {
-                                        (fadeIn(tween(240)) + scaleIn(
-                                            initialScale = 0.96f,
-                                            animationSpec = spring(
-                                                dampingRatio = 0.88f,
-                                                stiffness = Spring.StiffnessMediumLow
-                                            )
-                                        )) togetherWith (fadeOut(tween(180)) + scaleOut(
-                                            targetScale = 0.985f,
-                                            animationSpec = tween(180)
-                                        ))
-                                    }
-                                    returningToLibraryFromEditor -> {
-                                        (fadeIn(tween(220)) + scaleIn(
-                                            initialScale = 0.985f,
-                                            animationSpec = tween(220)
-                                        )) togetherWith (fadeOut(tween(170)) + scaleOut(
-                                            targetScale = 0.96f,
-                                            animationSpec = tween(170)
-                                        ))
-                                    }
+                                    openingEditorFromLibrary -> LumenMotionSpecs.editorReveal(opening = true)
+                                    returningToLibraryFromEditor -> LumenMotionSpecs.editorReveal(opening = false)
                                     fromTab == AppTab.SCANNER && toTab == AppTab.SCANNER -> {
-                                        val forward = toStage.ordinal >= fromStage.ordinal
-                                        val slideSpec = spring<androidx.compose.ui.unit.IntOffset>(
-                                            dampingRatio = 0.9f,
-                                            stiffness = 420f
-                                        )
-                                        if (forward) {
-                                            (fadeIn(tween(200)) + slideInHorizontally(slideSpec) { it / 10 }) togetherWith
-                                                (fadeOut(tween(150)) + slideOutHorizontally(tween(180)) { -it / 14 })
-                                        } else {
-                                            (fadeIn(tween(200)) + slideInHorizontally(slideSpec) { -it / 10 }) togetherWith
-                                                (fadeOut(tween(150)) + slideOutHorizontally(tween(180)) { it / 14 })
-                                        }
+                                        LumenMotionSpecs.stageTransition(forward = toStage.ordinal >= fromStage.ordinal)
                                     }
                                     else -> {
-                                        val forward = toTab.ordinal >= fromTab.ordinal
-                                        if (forward) {
-                                            (fadeIn(tween(190)) + slideInHorizontally(tween(210)) { it / 14 }) togetherWith
-                                                (fadeOut(tween(140)) + slideOutHorizontally(tween(170)) { -it / 16 })
-                                        } else {
-                                            (fadeIn(tween(190)) + slideInHorizontally(tween(210)) { -it / 14 }) togetherWith
-                                                (fadeOut(tween(140)) + slideOutHorizontally(tween(170)) { it / 16 })
-                                        }
+                                        LumenMotionSpecs.tabTransition(forward = toTab.ordinal >= fromTab.ordinal)
                                     }
                                 }
                             },
@@ -2220,13 +2412,15 @@ class MainActivity : ComponentActivity() {
                                             )
                                         }
 
-                                        ScannerStage.CAPTURE -> CameraCaptureScreen(
+                                        ScannerStage.CAPTURE -> ScannerScreen(
                                         darkTheme = appSettings.darkTheme,
                                         selectedResolutionId = appSettings.captureResolutionId,
+                                        initialBatchMode = startCameraInBatchMode,
                                         onSelectResolution = { resId ->
                                             updateSettings(appSettings.copy(captureResolutionId = resId))
                                         },
-                                        onCapturedBitmap = { bmp ->
+                                        onDocumentCaptured = { bmp, _ ->
+                                            startCameraInBatchMode = false
                                             val retakeIdx = retakingPageIndex
                                             if (retakeIdx != null) {
                                                 scope.launch { replaceRetakenPage(retakeIdx, bmp) }
@@ -2234,7 +2428,8 @@ class MainActivity : ComponentActivity() {
                                                 scope.launch { ingestBitmaps(listOf(bmp), null, openCrop = true) }
                                             }
                                         },
-                                        onBatchFinishedPaths = { queuedPaths ->
+                                        onBatchCapturedPaths = { queuedPaths ->
+                                            startCameraInBatchMode = false
                                             val retakeIdx = retakingPageIndex
                                             if (retakeIdx != null && queuedPaths.isNotEmpty()) {
                                                 scope.launch {
@@ -2260,6 +2455,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         onIdCardCaptured = { frontBmp, backBmp ->
+                                            startCameraInBatchMode = false
                                             scope.launch {
                                                 ingestBitmaps(
                                                     bitmaps = listOf(frontBmp, backBmp),
@@ -2270,6 +2466,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         },
                                         onBookSpreadCaptured = { splitPages ->
+                                            startCameraInBatchMode = false
                                             scope.launch {
                                                 ingestBitmaps(
                                                     bitmaps = splitPages,
@@ -2278,10 +2475,14 @@ class MainActivity : ComponentActivity() {
                                                 )
                                             }
                                         },
-                                        onPickFilesClick = {
+                                        onImportGalleryClick = {
                                             filePickerLauncher.launch(arrayOf("image/*", "application/pdf"))
                                         },
-                                        onLaunchAiQuickScan = { launchAiQuickScan() }
+                                        onLaunchAiQuickScan = { launchAiQuickScan() },
+                                        onCloseClick = {
+                                            startCameraInBatchMode = false
+                                            scannerStage = ScannerStage.HUB
+                                        }
                                     )
 
                                     ScannerStage.CROP -> {
@@ -2706,10 +2907,11 @@ class MainActivity : ComponentActivity() {
                                             showOcrDialog = true
                                             ocrLoading = true
                                             ocrResultText = null
+                                            ocrLayoutResult = null
                                             scope.launch {
                                                 // Render a dedicated high-res natural-stroke grayscale image from original source
-                                                // so ML Kit reads fine printed & cursive text with maximum accuracy!
-                                                val text = withContext(Dispatchers.Default) {
+                                                // so ML Kit reconstructs exact pad layout, columns, and fine text.
+                                                val result = withContext(Dispatchers.Default) {
                                                     val raw = ScanStorage.decodeSampledBitmap(target.sourcePath, 2600)
                                                     if (raw != null) {
                                                         val rotated = NativeScannerEngine.rotateBitmap(raw, target.rotation)
@@ -2721,18 +2923,23 @@ class MainActivity : ComponentActivity() {
                                                         )
                                                         if (rotated !== raw) rotated.recycle()
                                                         raw.recycle()
-                                                        val res = OcrUtils.extractText(ocrBmp).getOrDefault("")
-                                                        ocrBmp.recycle()
-                                                        res
+                                                        try {
+                                                            OcrHelper.extractWithLayout(ocrBmp).getOrNull()
+                                                        } finally {
+                                                            ocrBmp.recycle()
+                                                        }
                                                     } else {
                                                         val fallback = ScanStorage.decodeSampledBitmap(target.processedPath, 2400)
-                                                            ?: return@withContext ""
-                                                        val res = OcrUtils.extractText(fallback).getOrDefault("")
-                                                        fallback.recycle()
-                                                        res
+                                                            ?: return@withContext null
+                                                        try {
+                                                            OcrHelper.extractWithLayout(fallback).getOrNull()
+                                                        } finally {
+                                                            fallback.recycle()
+                                                        }
                                                     }
                                                 }
-                                                ocrResultText = text
+                                                ocrLayoutResult = result
+                                                ocrResultText = result?.layoutText.orEmpty()
                                                 ocrLoading = false
                                             }
                                         },
@@ -2907,6 +3114,76 @@ class MainActivity : ComponentActivity() {
                                                     processing = false
                                                 }
                                             }
+                                        },
+                                        suggestedProfile = suggestedDocProfile,
+                                        onApplySuggestedProfile = { profile ->
+                                            dismissedProfileDocId = activeDocId
+                                            suggestedDocProfile = null
+                                            val folderName = profile.suggestedFolder.trim()
+                                            if (folderName.isNotEmpty()) {
+                                                val known = DocumentFolders.allFilterGroups(appSettings.customFolders)
+                                                if (known.none { it.equals(folderName, ignoreCase = true) } &&
+                                                    !DocumentFolders.isSystemTab(folderName)
+                                                ) {
+                                                    updateSettings(
+                                                        appSettings.copy(customFolders = appSettings.customFolders + folderName)
+                                                    )
+                                                }
+                                                documentFolder = folderName
+                                            }
+                                            if (profile.recommendImportant) {
+                                                documentImportant = true
+                                            }
+                                            val targetIdx = editState.activePageIndex
+                                            val target = editState.pages.getOrNull(targetIdx)
+                                            if (target != null) {
+                                                scope.launch {
+                                                    processing = true
+                                                    try {
+                                                        val raw = withContext(Dispatchers.IO) {
+                                                            ScanStorage.decodeSampledBitmap(target.sourcePath, activeMaxDim)
+                                                        } ?: return@launch
+                                                        val rotated = NativeScannerEngine.rotateBitmap(raw, target.rotation)
+                                                        val outBmp = processPageBitmap(
+                                                            source = rotated,
+                                                            mesh = target.mesh,
+                                                            filter = profile.suggestedFilter,
+                                                            brightness = 0f,
+                                                            contrast = 0f,
+                                                            sharpness = 26f,
+                                                            flatbedDewarp = target.flatbedDewarp,
+                                                            fineStraightenDeg = target.fineStraightenDeg
+                                                        )
+                                                        val outPath = withContext(Dispatchers.IO) {
+                                                            ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
+                                                        }
+                                                        outBmp.recycle()
+                                                        if (rotated !== raw) rotated.recycle()
+                                                        raw.recycle()
+                                                        editState.commitTransformation(
+                                                            actionLabel = "Profile: ${profile.profileLabel}",
+                                                            nextPages = editState.pages.mapIndexed { idx, p ->
+                                                                if (idx == targetIdx) {
+                                                                    p.copy(
+                                                                        filter = profile.suggestedFilter,
+                                                                        brightness = 0f,
+                                                                        contrast = 0f,
+                                                                        sharpness = 26f,
+                                                                        processedPath = outPath
+                                                                    )
+                                                                } else p
+                                                            }
+                                                        )
+                                                    } finally {
+                                                        processing = false
+                                                    }
+                                                }
+                                            }
+                                            showToast("Applied ${profile.profileLabel} (${profile.suggestedFilter.label} · ${profile.suggestedFolder})")
+                                        },
+                                        onDismissSuggestedProfile = {
+                                            dismissedProfileDocId = activeDocId
+                                            suggestedDocProfile = null
                                         },
                                         onFinishToExportHub = {
                                             // Auto-save document into Library on Done (with Permanent/Short-Term/Important + OCR index)
@@ -3677,6 +3954,30 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onFailure = { err -> showToast(err) }
                                     )
+                                },
+                                hasConnectedCloud = driveToken != null || megaSession != null,
+                                onUploadPendingDocs = {
+                                    when {
+                                        driveToken != null && megaSession != null -> showUploadPendingCloudPicker = true
+                                        driveToken != null -> uploadPendingDocsToCloud(PendingCloudTarget.DRIVE)
+                                        megaSession != null -> uploadPendingDocsToCloud(PendingCloudTarget.MEGA)
+                                        else -> showToast("Connect Google Drive or MEGA in Cloud tab first")
+                                    }
+                                },
+                                expiryRemindersEnabled = appSettings.expiryRemindersEnabled,
+                                onToggleExpiryReminders = { enable ->
+                                    if (!enable) {
+                                        updateSettings(appSettings.copy(expiryRemindersEnabled = false))
+                                        ExpiryReminderScheduler.syncReminders(this@MainActivity, activeLibraryDocs, false)
+                                        showToast("Expiry reminder alerts turned OFF")
+                                    } else if (ExpiryReminderScheduler.hasNotificationPermission(this@MainActivity)) {
+                                        updateSettings(appSettings.copy(expiryRemindersEnabled = true))
+                                        ExpiryReminderScheduler.ensureChannel(this@MainActivity)
+                                        ExpiryReminderScheduler.syncReminders(this@MainActivity, activeLibraryDocs, true)
+                                        showToast("Expiry reminder alerts turned ON")
+                                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        libraryNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
                                 }
                             )
 
@@ -4142,6 +4443,7 @@ class MainActivity : ComponentActivity() {
                     OcrTextResultDialog(
                         loading = ocrLoading,
                         extractedText = ocrResultText,
+                        layoutResult = ocrLayoutResult,
                         onDismiss = { showOcrDialog = false },
                         onCopiedFeedback = { msg -> showToast(msg) }
                     )
@@ -4543,6 +4845,43 @@ class MainActivity : ComponentActivity() {
                         onFinish = {
                             AppPreferences.setQuickStartGuideSeen(this@MainActivity, true)
                             showQuickStartGuide = false
+                        }
+                    )
+                }
+
+                // Cloud destination picker shown when both Google Drive and MEGA are connected.
+                if (showUploadPendingCloudPicker) {
+                    val pendingCount = activeLibraryDocs.count { it.driveFileId.isNullOrBlank() && it.pages.isNotEmpty() }
+                    AlertDialog(
+                        onDismissRequest = { showUploadPendingCloudPicker = false },
+                        title = { Text("Upload $pendingCount Pending Scan(s)") },
+                        text = {
+                            Text("Both Google Drive and MEGA Cloud are connected. Choose where to upload your unsynced PDFs.")
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    showUploadPendingCloudPicker = false
+                                    uploadPendingDocsToCloud(PendingCloudTarget.DRIVE)
+                                }
+                            ) {
+                                Text("Google Drive")
+                            }
+                        },
+                        dismissButton = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(
+                                    onClick = {
+                                        showUploadPendingCloudPicker = false
+                                        uploadPendingDocsToCloud(PendingCloudTarget.MEGA)
+                                    }
+                                ) {
+                                    Text("MEGA Cloud")
+                                }
+                                TextButton(onClick = { showUploadPendingCloudPicker = false }) {
+                                    Text("Cancel")
+                                }
+                            }
                         }
                     )
                 }

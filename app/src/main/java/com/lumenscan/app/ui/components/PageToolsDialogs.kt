@@ -10,11 +10,17 @@ import android.graphics.Color as AndroidColor
 import android.graphics.Paint as AndroidPaint
 import android.graphics.Path as AndroidPath
 import android.graphics.RectF
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -74,14 +80,20 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
+import com.lumenscan.app.utils.OcrHelper
+import com.lumenscan.app.utils.OcrLayoutResult
+import com.lumenscan.app.utils.OcrOutputFormat
 import com.lumenscan.app.utils.ScanStorage
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -619,20 +631,42 @@ fun WhiteoutRedactDialog(
     }
 }
 
-// OCR Text Result Dialog: lets user inspect, edit, copy, or share recognized text from a scanned page
+// OCR Text Result Dialog: displays extracted text preserving original pad layout, plain, or structured modes.
 @Composable
 fun OcrTextResultDialog(
     loading: Boolean,
     extractedText: String?,
+    layoutResult: OcrLayoutResult? = null,
     onDismiss: () -> Unit,
     onCopiedFeedback: (String) -> Unit
 ) {
     val context = LocalContext.current
-    var editableText by remember(extractedText) { mutableStateOf(extractedText.orEmpty()) }
+    var selectedFormat by remember { mutableStateOf(OcrOutputFormat.LAYOUT) }
+    val activeSourceText = remember(layoutResult, extractedText, selectedFormat) {
+        layoutResult?.textFor(selectedFormat) ?: extractedText.orEmpty()
+    }
+    var editableText by remember(activeSourceText) { mutableStateOf(activeSourceText) }
+    val horizontalScroll = rememberScrollState()
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Recognized Text (OCR)") },
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Recognized Text (OCR)")
+                if (!loading && layoutResult != null && !layoutResult.isEmpty) {
+                    val colText = if (layoutResult.detectedColumns > 1) {
+                        " · ${layoutResult.detectedColumns} columns preserved"
+                    } else {
+                        ""
+                    }
+                    Text(
+                        text = "${layoutResult.lineCount} lines$colText",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
         text = {
             if (loading) {
                 Column(
@@ -641,44 +675,89 @@ fun OcrTextResultDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     CircularProgressIndicator(color = LumenSky)
-                    Text("Running high-clarity OCR…", style = MaterialTheme.typography.bodySmall)
+                    Text("Preserving original page layout…", style = MaterialTheme.typography.bodySmall)
                 }
-            } else if (extractedText.isNullOrBlank()) {
+            } else if (activeSourceText.isBlank() && extractedText.isNullOrBlank()) {
                 Text(
                     text = "No printed text detected on this page (or on-device OCR model is still initializing).",
                     style = MaterialTheme.typography.bodyMedium
                 )
             } else {
-                androidx.compose.material3.OutlinedTextField(
-                    value = editableText,
-                    onValueChange = { editableText = it },
-                    textStyle = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 180.dp, max = 360.dp)
-                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (layoutResult != null && !layoutResult.isEmpty) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OcrOutputFormat.entries.forEach { fmt ->
+                                FilterChip(
+                                    selected = selectedFormat == fmt,
+                                    onClick = { selectedFormat = fmt },
+                                    label = { Text(fmt.label, maxLines = 1) },
+                                    modifier = Modifier.testTag("ocr_format_${fmt.name.lowercase()}")
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedContent(
+                        targetState = selectedFormat,
+                        transitionSpec = {
+                            fadeIn(tween(150)) togetherWith fadeOut(tween(120))
+                        },
+                        label = "ocrFormatSwitch"
+                    ) { format ->
+                        val isMonospace = format == OcrOutputFormat.LAYOUT
+                        val fieldModifier = if (isMonospace) {
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(horizontalScroll)
+                                .heightIn(min = 180.dp, max = 360.dp)
+                        } else {
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 180.dp, max = 360.dp)
+                        }
+                        androidx.compose.material3.OutlinedTextField(
+                            value = editableText,
+                            onValueChange = { editableText = it },
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = if (isMonospace) FontFamily.Monospace else FontFamily.Default,
+                                fontSize = if (isMonospace) 11.5.sp else 13.sp,
+                                lineHeight = if (isMonospace) 16.sp else 19.sp
+                            ),
+                            modifier = fieldModifier.testTag("ocr_result_text_field")
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
             if (!loading && editableText.isNotBlank()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("LumenScan OCR", editableText))
-                        onCopiedFeedback("Copied recognized text")
-                    }) {
+                    OutlinedButton(
+                        onClick = {
+                            val copied = OcrHelper.copyTextToClipboard(context, editableText)
+                            onCopiedFeedback(
+                                if (copied) "Copied ${selectedFormat.label} text" else "Could not copy text"
+                            )
+                        },
+                        modifier = Modifier.testTag("ocr_copy_button")
+                    ) {
                         Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
                         Text(" Copy")
                     }
                     Button(
                         onClick = {
-                            val share = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, editableText)
-                            }
-                            context.startActivity(Intent.createChooser(share, "Share Extracted Text"))
+                            OcrHelper.shareText(context, editableText)
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep)
+                        colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
+                        modifier = Modifier.testTag("ocr_share_button")
                     ) {
                         Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
                         Text(" Share", color = Color.White)
@@ -687,7 +766,12 @@ fun OcrTextResultDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("ocr_close_button")
+            ) {
+                Text("Close")
+            }
         }
     )
 }

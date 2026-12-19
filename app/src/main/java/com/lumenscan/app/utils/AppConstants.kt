@@ -14,6 +14,7 @@ object AppConstants {
     const val DEFAULT_FALLBACK_NAME = "LumenScan"
     const val DEFAULT_DOC_PREFIX = "Scanned Document"
     const val ACTION_QUICK_SCAN = "com.lumenscan.app.ACTION_QUICK_SCAN"
+    const val ACTION_BATCH_SCAN = "com.lumenscan.app.ACTION_BATCH_SCAN"
     const val ACTION_OPEN_IMPORTANT = "com.lumenscan.app.ACTION_OPEN_IMPORTANT"
     const val ACTION_QUICK_IMPORT = "com.lumenscan.app.ACTION_QUICK_IMPORT"
 

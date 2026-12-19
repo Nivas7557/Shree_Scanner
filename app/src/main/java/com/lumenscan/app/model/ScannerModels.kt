@@ -354,7 +354,9 @@ data class AppSettings(
     val savedGoogleDriveEmail: String = "",
     // Optional user-picked Android SAF tree URI for default PDF/JPG/ZIP export location
     val customSaveTreeUri: String = "",
-    val customSaveFolderLabel: String = ""
+    val customSaveFolderLabel: String = "",
+    // Opt-in local reminder notification fired 24h before Short-Term scans expire
+    val expiryRemindersEnabled: Boolean = false
 )
 
 data class ScanPage(
