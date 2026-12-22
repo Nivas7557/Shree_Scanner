@@ -68,11 +68,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumenscan.app.model.SavedDocument
+import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenAmber
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
+import com.lumenscan.app.ui.theme.embeddedWell
+import com.lumenscan.app.ui.theme.raisedBevel
 import com.lumenscan.app.utils.ScanStorage
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -500,6 +503,7 @@ fun LibraryDocGridCard(
     cardBg: Color,
     cardBorder: Color,
     subtleFill: Color,
+    darkTheme: Boolean = true,
     onCardClick: () -> Unit,
     onCardLongClick: () -> Unit,
     onStarClick: () -> Unit,
@@ -538,30 +542,41 @@ fun LibraryDocGridCard(
     val now = remember(doc.expiresAt) { System.currentTimeMillis() }
     val expDaysLeft = doc.expiresAt?.let { (((it - now) + 86_399_999L) / 86_400_000L).toInt().coerceAtLeast(0) }
 
-    Surface(
-        shape = RoundedCornerShape(13.dp),
-        color = if (isPicked) LumenSky.copy(alpha = 0.11f) else cardBg,
+    val gridPalette = LocalGlossPalette.current
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .border(
-                width = if (isPicked) 1.5.dp else 1.dp,
-                color = animatedBorder,
-                shape = RoundedCornerShape(13.dp)
+            .raisedBevel(
+                darkTheme = darkTheme,
+                cornerRadius = 15.dp,
+                topColor = if (isPicked) LumenSky.copy(alpha = if (darkTheme) 0.24f else 0.14f) else gridPalette.panelTop,
+                bottomColor = if (isPicked) LumenSky.copy(alpha = if (darkTheme) 0.12f else 0.08f) else gridPalette.panelBottom,
+                accentRim = when {
+                    isPicked -> LumenSky
+                    doc.isImportant -> LumenAmber.copy(alpha = 0.68f)
+                    else -> gridPalette.rimTop
+                },
+                borderWidth = if (isPicked || doc.isImportant) 1.25.dp else 0.9.dp,
+                lipDepth = 1.8.dp
             )
-            .clip(RoundedCornerShape(13.dp))
             .combinedClickable(
                 onClick = onCardClick,
                 onLongClick = onCardLongClick
             )
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Document Page Thumbnail with overlay badges
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(5.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            // Document Page Thumbnail recessed inside 3D well with overlay badges
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(0.84f)
                     .lumenSharedElement("doc-cover-${doc.id}", enabled = enableSharedElement)
-                    .background(Color.White)
+                    .embeddedWell(darkTheme = darkTheme, cornerRadius = 10.dp)
             ) {
                 val thumbBmp = thumb
                 if (thumbBmp != null) {

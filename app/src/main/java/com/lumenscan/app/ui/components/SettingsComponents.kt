@@ -66,6 +66,8 @@ import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenAmber
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
+import com.lumenscan.app.ui.theme.embeddedWell
+import com.lumenscan.app.ui.theme.raisedBevel
 import com.lumenscan.app.utils.CrashLogEntry
 import com.lumenscan.app.utils.CrashSeverity
 import com.lumenscan.app.utils.DeviceDiagnostics
@@ -167,13 +169,12 @@ fun SettingsHeroBanner(
                 }
             }
 
-            // Segmented Storage Gauge
-            Surface(
-                onClick = onJumpToStorage,
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (darkTheme) 0.45f else 0.72f),
+            // Recessed 3D Segmented Storage Gauge
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .embeddedWell(darkTheme = darkTheme, cornerRadius = 14.dp)
+                    .clickable(onClick = onJumpToStorage)
                     .testTag("settings_storage_summary")
             ) {
                 Column(
@@ -205,9 +206,8 @@ fun SettingsHeroBanner(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                            .height(9.dp)
+                            .embeddedWell(darkTheme = darkTheme, cornerRadius = 5.dp)
                     ) {
                         if (scansFrac > 0.01f) {
                             Box(
@@ -302,15 +302,12 @@ fun SettingsSectionCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    palette.accent.copy(alpha = 0.22f),
-                                    palette.secondaryGlow.copy(alpha = 0.14f)
-                                )
-                            )
+                        .size(36.dp)
+                        .embeddedWell(
+                            darkTheme = darkTheme,
+                            cornerRadius = 11.dp,
+                            tint = palette.accent,
+                            accentBorder = palette.accent.copy(alpha = 0.42f)
                         ),
                     contentAlignment = Alignment.Center
                 ) {
@@ -445,10 +442,10 @@ fun DiagnosticsInfoGrid(diagnostics: DeviceDiagnostics, darkTheme: Boolean) {
         "App Heap" to "${PdfUtils.formatBytes(diagnostics.ramUsedBytes)} / ${PdfUtils.formatBytes(diagnostics.ramMaxBytes)}",
         "Disk Free" to "${PdfUtils.formatBytes(diagnostics.freeStorageBytes)} / ${PdfUtils.formatBytes(diagnostics.totalStorageBytes)}"
     )
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (darkTheme) 0.42f else 0.7f),
-        modifier = Modifier.fillMaxWidth()
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .embeddedWell(darkTheme = darkTheme, cornerRadius = 14.dp)
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -497,12 +494,19 @@ fun CrashLogEntryCard(
         CrashSeverity.INFO -> MaterialTheme.colorScheme.primary to Icons.Default.Info
     }
 
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (darkTheme) 0.48f else 0.78f),
-        border = BorderStroke(1.dp, severityColor.copy(alpha = 0.38f)),
+    val logPalette = LocalGlossPalette.current
+    Box(
         modifier = Modifier
             .fillMaxWidth()
+            .raisedBevel(
+                darkTheme = darkTheme,
+                cornerRadius = 14.dp,
+                topColor = logPalette.panelTop,
+                bottomColor = logPalette.panelBottom,
+                accentRim = severityColor.copy(alpha = 0.50f),
+                borderWidth = 0.95.dp,
+                lipDepth = 1.6.dp
+            )
             .testTag("crash_log_entry_${entry.id}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -590,10 +594,10 @@ fun CrashLogEntryCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
-                        modifier = Modifier.fillMaxWidth()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .embeddedWell(darkTheme = darkTheme, cornerRadius = 10.dp)
                     ) {
                         Text(
                             text = entry.stackTrace.take(3500),
@@ -651,12 +655,15 @@ fun CrashLogEntryCard(
 
 @Composable
 fun EmptyCrashLogBanner(darkTheme: Boolean) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = LumenEmerald.copy(alpha = if (darkTheme) 0.12f else 0.10f),
-        border = BorderStroke(1.dp, LumenEmerald.copy(alpha = 0.35f)),
+    Box(
         modifier = Modifier
             .fillMaxWidth()
+            .embeddedWell(
+                darkTheme = darkTheme,
+                cornerRadius = 14.dp,
+                tint = LumenEmerald,
+                accentBorder = LumenEmerald.copy(alpha = 0.45f)
+            )
             .testTag("crash_log_empty_banner")
     ) {
         Row(

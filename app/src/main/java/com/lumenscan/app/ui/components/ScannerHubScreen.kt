@@ -62,6 +62,8 @@ import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
+import com.lumenscan.app.ui.theme.embeddedWell
+import com.lumenscan.app.ui.theme.raisedAccentButton
 import com.lumenscan.app.utils.CameraResolutionCatalog
 import com.lumenscan.app.utils.ScanStorage
 import kotlinx.coroutines.Dispatchers
@@ -182,13 +184,15 @@ fun ScannerHubScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        // Thumbnail preview
+                        // Recessed 3D thumbnail preview well
                         Box(
                             modifier = Modifier
                                 .size(width = 62.dp, height = 82.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(gloss.surfaceVariant)
-                                .border(1.dp, accent.copy(alpha = 0.32f), RoundedCornerShape(12.dp)),
+                                .embeddedWell(
+                                    darkTheme = darkTheme,
+                                    cornerRadius = 12.dp,
+                                    accentBorder = accent.copy(alpha = 0.55f)
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
                             val bmp = thumbBmp
@@ -234,9 +238,12 @@ fun ScannerHubScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(accentDeep)
-                                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                                        .raisedAccentButton(
+                                            accentDeep = accentDeep,
+                                            accentBright = accent,
+                                            cornerRadius = 9.dp
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -258,20 +265,28 @@ fun ScannerHubScreen(
                             }
                         }
 
-                        // Discard active draft button
+                        // Discard active draft button (48dp accessible touch target, recessed well visual)
                         IconButton(
-                            onClick = { showDiscardConfirm = true },
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(LumenRose.copy(alpha = 0.12f))
+                            onClick = { showDiscardConfirm = true }
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Discard in-progress scan",
-                                tint = LumenRose,
-                                modifier = Modifier.size(17.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .embeddedWell(
+                                        darkTheme = darkTheme,
+                                        cornerRadius = 18.dp,
+                                        tint = LumenRose,
+                                        accentBorder = LumenRose.copy(alpha = 0.45f)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Discard in-progress scan",
+                                    tint = LumenRose,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -290,9 +305,13 @@ fun ScannerHubScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(accent.copy(alpha = 0.12f)),
+                                .size(42.dp)
+                                .embeddedWell(
+                                    darkTheme = darkTheme,
+                                    cornerRadius = 12.dp,
+                                    tint = accent,
+                                    accentBorder = accent.copy(alpha = 0.45f)
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -347,18 +366,16 @@ fun ScannerHubScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Primary Scan Card
+                // Primary 3D Raised Scan Card
                 Box(
                     modifier = Modifier
                         .weight(1.1f)
-                        .height(128.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(accentDeep, accent)
-                            )
+                        .height(130.dp)
+                        .raisedAccentButton(
+                            accentDeep = accentDeep,
+                            accentBright = accent,
+                            cornerRadius = 18.dp
                         )
-                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(18.dp))
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (inProgressPages.isNotEmpty()) {
@@ -427,10 +444,13 @@ fun ScannerHubScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(13.dp))
-                                .background(accent.copy(alpha = 0.14f))
-                                .border(0.75.dp, accent.copy(alpha = 0.30f), RoundedCornerShape(13.dp)),
+                                .size(44.dp)
+                                .embeddedWell(
+                                    darkTheme = darkTheme,
+                                    cornerRadius = 13.dp,
+                                    tint = accent,
+                                    accentBorder = accent.copy(alpha = 0.45f)
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(

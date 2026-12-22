@@ -150,6 +150,9 @@ import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
+import com.lumenscan.app.ui.theme.embeddedWell
+import com.lumenscan.app.ui.theme.raisedAccentButton
+import com.lumenscan.app.ui.theme.raisedBevel
 import com.lumenscan.app.utils.PdfUtils
 import com.lumenscan.app.utils.ScanStorage
 import kotlinx.coroutines.launch
@@ -810,6 +813,7 @@ fun LibraryScreen(
                                                     cardBg = cardBg,
                                                     cardBorder = cardBorder,
                                                     subtleFill = subtleFill,
+                                                    darkTheme = darkTheme,
                                                     onCardClick = {
                                                         if (selectionMode) {
                                                             if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
@@ -913,6 +917,7 @@ fun LibraryScreen(
                                             cardBg = cardBg,
                                             cardBorder = cardBorder,
                                             subtleFill = subtleFill,
+                                            darkTheme = darkTheme,
                                             onCardClick = {
                                                 if (selectionMode) {
                                                     if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
@@ -1194,11 +1199,14 @@ fun LibraryScreen(
             }
         }
 
-        // Thumb-Zone Group Filter Strip: [ ⭐ Important ] | [ All ] | [ ⏳ Short-Term ] | [ Custom Groups... ] + [ + Group ]
+        // Thumb-Zone Group Filter Strip inside recessed 3D embedded track
         LazyRow(
             state = groupStripState,
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .embeddedWell(darkTheme = darkTheme, cornerRadius = 13.dp)
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             itemsIndexed(allGroups) { idx, group ->
@@ -1212,33 +1220,33 @@ fun LibraryScreen(
                     isShortTermTab -> LumenSky
                     else -> LumenSky
                 }
-                val tabBg by animateColorAsState(
-                    targetValue = if (isSelected) tabAccent.copy(alpha = if (darkTheme) 0.24f else 0.16f) else subtleFill,
-                    animationSpec = tween(180),
-                    label = "groupPillBg"
-                )
-                val tabBorder by animateColorAsState(
-                    targetValue = if (isSelected) tabAccent.copy(alpha = 0.78f) else cardBorder,
-                    animationSpec = tween(180),
-                    label = "groupPillBorder"
-                )
+                val pillModifier = if (isSelected) {
+                    Modifier.raisedBevel(
+                        darkTheme = darkTheme,
+                        cornerRadius = 9.dp,
+                        topColor = tabAccent.copy(alpha = if (darkTheme) 0.30f else 0.22f),
+                        bottomColor = tabAccent.copy(alpha = if (darkTheme) 0.14f else 0.10f),
+                        accentRim = tabAccent,
+                        borderWidth = 0.9.dp,
+                        lipDepth = 1.5.dp
+                    )
+                } else {
+                    Modifier.clip(RoundedCornerShape(9.dp))
+                }
 
                 Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(tabBg)
-                        .border(width = 1.dp, color = tabBorder, shape = RoundedCornerShape(10.dp))
+                    modifier = pillModifier
                         .clickable {
                             scope.launch { pagerState.animateScrollToPage(idx) }
                         }
-                        .padding(horizontal = 11.dp, vertical = 5.dp),
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Text(
                         text = group,
                         style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                             fontSize = 12.sp
                         ),
                         color = if (isSelected) tabAccent else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1270,21 +1278,27 @@ fun LibraryScreen(
             item {
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(LumenEmerald.copy(alpha = if (darkTheme) 0.16f else 0.12f))
-                        .border(1.dp, LumenEmerald.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                        .raisedBevel(
+                            darkTheme = darkTheme,
+                            cornerRadius = 9.dp,
+                            topColor = LumenEmerald.copy(alpha = if (darkTheme) 0.24f else 0.18f),
+                            bottomColor = LumenEmerald.copy(alpha = if (darkTheme) 0.12f else 0.08f),
+                            accentRim = LumenEmerald.copy(alpha = 0.72f),
+                            borderWidth = 0.85.dp,
+                            lipDepth = 1.4.dp
+                        )
                         .clickable {
                             newGroupName = ""
                             showCreateGroupDialog = true
                         }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, tint = LumenEmerald, modifier = Modifier.size(14.dp))
                     Text(
                         text = "Group",
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                         color = LumenEmerald,
                         maxLines = 1
                     )
@@ -1309,12 +1323,19 @@ fun LibraryScreen(
                 val hasSelection = selectedIds.isNotEmpty()
                 val canMerge = selectedIds.size >= 2
 
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = cardBg,
+                val dockPalette = LocalGlossPalette.current
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.2.dp, LumenSky.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                        .raisedBevel(
+                            darkTheme = darkTheme,
+                            cornerRadius = 16.dp,
+                            topColor = dockPalette.panelTop,
+                            bottomColor = dockPalette.panelBottom,
+                            accentRim = LumenSky.copy(alpha = 0.72f),
+                            borderWidth = 1.1.dp,
+                            lipDepth = 2.dp
+                        )
                 ) {
                     Column(
                         modifier = Modifier
@@ -1518,30 +1539,35 @@ fun LibraryScreen(
                     }
                 }
             } else {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = cardBg,
+                val dockPalette = LocalGlossPalette.current
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, cardBorder, RoundedCornerShape(14.dp))
+                        .raisedBevel(
+                            darkTheme = darkTheme,
+                            cornerRadius = 16.dp,
+                            topColor = dockPalette.panelTop,
+                            bottomColor = dockPalette.panelBottom,
+                            accentRim = dockPalette.rimTop,
+                            borderWidth = 0.95.dp,
+                            lipDepth = 2.dp
+                        )
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
-                        // Compact 36dp Search field (searches Titles + Inside-Document OCR Text) + Filter/Date Icon
+                        // Recessed 3D Search field (searches Titles + Inside-Document OCR Text) + Filter/Date Icon
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(subtleFill)
-                                .border(
-                                    width = if (filterState.hasNonDefaultState) 1.dp else 0.75.dp,
-                                    color = if (filterState.hasNonDefaultState) LumenSky.copy(alpha = 0.6f) else cardBorder,
-                                    shape = RoundedCornerShape(10.dp)
+                                .height(39.dp)
+                                .embeddedWell(
+                                    darkTheme = darkTheme,
+                                    cornerRadius = 11.dp,
+                                    accentBorder = if (filterState.hasNonDefaultState) LumenSky else null
                                 )
                                 .padding(start = 10.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1657,9 +1683,12 @@ fun LibraryScreen(
                             Row(
                                 modifier = Modifier
                                     .weight(1.1f)
-                                    .height(37.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(LumenSkyDeep)
+                                    .height(40.dp)
+                                    .raisedAccentButton(
+                                        accentDeep = LumenSkyDeep,
+                                        accentBright = LumenSky,
+                                        cornerRadius = 11.dp
+                                    )
                                     .clickable { onStartNewScan(activeTargetFolder) },
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
@@ -1685,10 +1714,16 @@ fun LibraryScreen(
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(37.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(subtleFill)
-                                    .border(1.dp, cardBorder, RoundedCornerShape(10.dp))
+                                    .height(40.dp)
+                                    .raisedBevel(
+                                        darkTheme = darkTheme,
+                                        cornerRadius = 11.dp,
+                                        topColor = dockPalette.panelTop,
+                                        bottomColor = dockPalette.panelBottom,
+                                        accentRim = LumenSky.copy(alpha = 0.35f),
+                                        borderWidth = 0.85.dp,
+                                        lipDepth = 1.6.dp
+                                    )
                                     .clickable { onImportFiles(activeTargetFolder) },
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
@@ -1714,10 +1749,16 @@ fun LibraryScreen(
                             if (documents.isNotEmpty()) {
                                 Box(
                                     modifier = Modifier
-                                        .size(37.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(subtleFill)
-                                        .border(1.dp, cardBorder, RoundedCornerShape(10.dp))
+                                        .size(40.dp)
+                                        .raisedBevel(
+                                            darkTheme = darkTheme,
+                                            cornerRadius = 11.dp,
+                                            topColor = dockPalette.panelTop,
+                                            bottomColor = dockPalette.panelBottom,
+                                            accentRim = LumenSky.copy(alpha = 0.35f),
+                                            borderWidth = 0.85.dp,
+                                            lipDepth = 1.6.dp
+                                        )
                                         .clickable {
                                             selectionMode = true
                                             selectedIds.clear()
@@ -2584,17 +2625,23 @@ private fun LibraryDocCard(
         label = "docCardBorder"
     )
 
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (isPicked) LumenSky.copy(alpha = if (darkTheme) 0.14f else 0.08f) else cardBg,
+    val docPalette = LocalGlossPalette.current
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .border(
-                width = if (isPicked || doc.isImportant) 1.35.dp else 1.dp,
-                color = animatedBorder,
-                shape = RoundedCornerShape(14.dp)
+            .raisedBevel(
+                darkTheme = darkTheme,
+                cornerRadius = 15.dp,
+                topColor = if (isPicked) LumenSky.copy(alpha = if (darkTheme) 0.24f else 0.14f) else docPalette.panelTop,
+                bottomColor = if (isPicked) LumenSky.copy(alpha = if (darkTheme) 0.12f else 0.08f) else docPalette.panelBottom,
+                accentRim = when {
+                    isPicked -> LumenSky
+                    doc.isImportant -> LumenAmber.copy(alpha = 0.70f)
+                    else -> docPalette.rimTop
+                },
+                borderWidth = if (isPicked || doc.isImportant) 1.2.dp else 0.9.dp,
+                lipDepth = 1.8.dp
             )
-            .clip(RoundedCornerShape(14.dp))
             .combinedClickable(
                 onClick = onCardClick,
                 onLongClick = onCardLongClick
@@ -2621,9 +2668,11 @@ private fun LibraryDocCard(
                     .width(56.dp)
                     .aspectRatio(0.75f)
                     .lumenSharedElement("doc-cover-${doc.id}", enabled = enableSharedElement)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (darkTheme) Color(0xFF0A0F1A) else Color(0xFFE2E8F0))
-                    .border(0.75.dp, cardBorder, RoundedCornerShape(8.dp))
+                    .embeddedWell(
+                        darkTheme = darkTheme,
+                        cornerRadius = 9.dp,
+                        accentBorder = if (doc.isImportant) LumenAmber.copy(alpha = 0.5f) else null
+                    )
             ) {
                 val coverBmp = cover
                 if (coverBmp != null) {

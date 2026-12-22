@@ -10,6 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -104,10 +105,15 @@ import com.lumenscan.app.drive.ParsedCloudDocumentPreview
 import com.lumenscan.app.drive.SupportedCloudFiles
 import com.lumenscan.app.model.CloudProvider
 import com.lumenscan.app.model.DriveFileItem
+import com.lumenscan.app.ui.theme.EmbeddedGrooveDivider
+import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
+import com.lumenscan.app.ui.theme.embeddedWell
+import com.lumenscan.app.ui.theme.raisedAccentButton
+import com.lumenscan.app.ui.theme.raisedBevel
 import com.lumenscan.app.utils.PdfUtils
 import com.lumenscan.app.utils.ScanStorage
 import kotlinx.coroutines.CancellationException
@@ -167,13 +173,20 @@ fun DriveConnectPanel(
             msg.contains("Setup Required", ignoreCase = true)
     }
     val needsOAuthRegistrationHelp = showManualSetupGuide || isConfigErrorDetected
-    val panelSurface = if (darkTheme) Color.White.copy(alpha = 0.045f) else Color.White.copy(alpha = 0.85f)
+    val palette = LocalGlossPalette.current
 
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = panelSurface,
-        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f))
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .raisedBevel(
+                darkTheme = darkTheme,
+                cornerRadius = 20.dp,
+                topColor = palette.panelTop,
+                bottomColor = palette.panelBottom,
+                accentRim = palette.rimTop,
+                borderWidth = 1.dp,
+                lipDepth = 2.2.dp
+            )
     ) {
         Column(
             modifier = Modifier
@@ -185,9 +198,8 @@ fun DriveConnectPanel(
         ) {
             Box(
                 modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(LumenSky.copy(alpha = 0.14f)),
+                    .size(48.dp)
+                    .embeddedWell(darkTheme = darkTheme, cornerRadius = 14.dp, tint = LumenSky, accentBorder = LumenSky.copy(alpha = 0.5f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -244,14 +256,20 @@ fun DriveConnectPanel(
             }
 
             if (mode == DriveAuthMode.AUTOMATIC) {
-                Button(
-                    enabled = !authBusy,
-                    onClick = onConnectAutomatic,
-                    colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
-                    shape = RoundedCornerShape(12.dp),
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
+                        .raisedAccentButton(
+                            accentDeep = if (authBusy) LumenSkyDeep.copy(alpha = 0.55f) else LumenSkyDeep,
+                            accentBright = if (authBusy) LumenSky.copy(alpha = 0.55f) else LumenSky,
+                            cornerRadius = 12.dp
+                        )
+                        .let { mod ->
+                            if (!authBusy) mod.clickable(onClick = onConnectAutomatic) else mod
+                        },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (authBusy) {
                         CircularProgressIndicator(
@@ -339,10 +357,7 @@ fun DriveConnectPanel(
                     }
                 }
 
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f)
-                )
+                EmbeddedGrooveDivider(darkTheme = darkTheme)
 
                 OutlinedTextField(
                     value = manualToken,
@@ -407,8 +422,7 @@ fun DriveConnectPanel(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(LumenSky.copy(alpha = 0.08f))
+                        .embeddedWell(darkTheme = darkTheme, cornerRadius = 13.dp, tint = LumenSky)
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -420,6 +434,7 @@ fun DriveConnectPanel(
                     KeyCopyRow(
                         label = "Package Name",
                         value = context.packageName,
+                        darkTheme = darkTheme,
                         onCopy = {
                             copyToClipboard(context, "Package Name", context.packageName)
                             onCopyFeedback("Copied package name: ${context.packageName}")
@@ -428,6 +443,7 @@ fun DriveConnectPanel(
                     KeyCopyRow(
                         label = "APK SHA-1 Fingerprint",
                         value = appSha1,
+                        darkTheme = darkTheme,
                         onCopy = {
                             copyToClipboard(context, "LumenScan SHA-1", appSha1)
                             onCopyFeedback("Copied APK SHA-1 fingerprint")
@@ -470,10 +486,7 @@ fun DriveConnectPanel(
                 }
             }
 
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-            )
+            EmbeddedGrooveDivider(darkTheme = darkTheme)
 
             TextButton(onClick = onOpenSystemDrivePicker) {
                 Icon(
@@ -492,13 +505,13 @@ fun DriveConnectPanel(
 private fun KeyCopyRow(
     label: String,
     value: String,
+    darkTheme: Boolean,
     onCopy: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+            .embeddedWell(darkTheme = darkTheme, cornerRadius = 9.dp)
             .padding(start = 10.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -543,13 +556,20 @@ fun MegaConnectPanel(
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var mfaCode by remember { mutableStateOf("") }
-    val panelSurface = if (darkTheme) Color.White.copy(alpha = 0.045f) else Color.White.copy(alpha = 0.85f)
+    val palette = LocalGlossPalette.current
 
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = panelSurface,
-        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f))
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .raisedBevel(
+                darkTheme = darkTheme,
+                cornerRadius = 20.dp,
+                topColor = palette.panelTop,
+                bottomColor = palette.panelBottom,
+                accentRim = MegaCrimson.copy(alpha = 0.45f),
+                borderWidth = 1.dp,
+                lipDepth = 2.2.dp
+            )
     ) {
         Column(
             modifier = Modifier
@@ -561,9 +581,8 @@ fun MegaConnectPanel(
         ) {
             Box(
                 modifier = Modifier
-                    .size(46.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(MegaCrimson.copy(alpha = 0.14f)),
+                    .size(48.dp)
+                    .embeddedWell(darkTheme = darkTheme, cornerRadius = 14.dp, tint = MegaCrimson, accentBorder = MegaCrimson.copy(alpha = 0.55f)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -660,16 +679,24 @@ fun MegaConnectPanel(
                 )
             }
 
-            Button(
-                enabled = canConnect,
-                onClick = {
-                    onConnectMega(email.trim(), password, mfaCode.takeIf { it.isNotBlank() })
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = MegaCrimson),
-                shape = RoundedCornerShape(12.dp),
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
+                    .raisedAccentButton(
+                        accentDeep = if (canConnect) MegaCrimson else MegaCrimson.copy(alpha = 0.42f),
+                        accentBright = if (canConnect) Color(0xFFEF4444) else MegaCrimson.copy(alpha = 0.35f),
+                        cornerRadius = 12.dp
+                    )
+                    .let { mod ->
+                        if (canConnect) {
+                            mod.clickable {
+                                onConnectMega(email.trim(), password, mfaCode.takeIf { it.isNotBlank() })
+                            }
+                        } else mod
+                    },
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 if (authBusy) {
                     CircularProgressIndicator(
@@ -682,7 +709,7 @@ fun MegaConnectPanel(
                 } else {
                     Text(
                         text = if (mfaRequired) "Verify 2FA & Sign In" else "Sign In to MEGA",
-                        color = Color.White,
+                        color = Color.White.copy(alpha = if (canConnect) 1f else 0.7f),
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -1107,6 +1134,8 @@ fun DriveBrowserScreen(
         folders + files
     }
 
+    val glossPalette = LocalGlossPalette.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1114,16 +1143,6 @@ fun DriveBrowserScreen(
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Sleek top segmented provider switcher (Google Drive | MEGA Cloud)
-        CloudProviderSegmentedBar(
-            selectedProvider = selectedProvider,
-            driveConnected = accessToken != null,
-            megaConnected = megaSession != null,
-            megaAccent = MegaCrimson,
-            darkTheme = darkTheme,
-            onSelect = { selectedProvider = it }
-        )
-
         if (selectedProvider == CloudProvider.GOOGLE_DRIVE) {
             if (accessToken == null) {
                 Box(
@@ -1146,22 +1165,11 @@ fun DriveBrowserScreen(
                     )
                 }
             } else {
+                // Passive status strip at top; all interactive controls live in the bottom thumb zone
                 CloudAccountStrip(
                     email = accountInfo?.email ?: "Google Drive",
                     accent = LumenSky,
                     onSignOut = onSignOut
-                )
-                CloudSearchHeaderBar(
-                    query = gSearchQuery,
-                    placeholder = "Search Google Drive docs…",
-                    isGridView = isGridView,
-                    loading = gLoading,
-                    accent = LumenSky,
-                    darkTheme = darkTheme,
-                    onQueryChange = { gSearchQuery = it },
-                    onSearchSubmit = { refreshGoogleDrive() },
-                    onRefresh = { refreshGoogleDrive() },
-                    onToggleView = { isGridView = !isGridView }
                 )
                 if (gLoading) {
                     LinearProgressIndicator(
@@ -1172,29 +1180,6 @@ fun DriveBrowserScreen(
                         trackColor = Color.Transparent
                     )
                 }
-                CloudScopeAndBreadcrumbsBar(
-                    folderOnly = gFolderOnly,
-                    accent = LumenSky,
-                    darkTheme = darkTheme,
-                    accessConfig = gAccessConfig,
-                    breadcrumbs = gBreadcrumbs,
-                    summaryText = formatEntrySummary(visibleDriveEntries),
-                    onSelectScope = { onlyLumen ->
-                        gFolderOnly = onlyLumen
-                        if (!onlyLumen) {
-                            gBreadcrumbs = listOf(CloudBreadcrumb(null, "Supported Docs"))
-                        }
-                    },
-                    onOpenAccessControls = {
-                        accessDialogProvider = CloudProvider.GOOGLE_DRIVE
-                        if (gTopFolders.isEmpty() && !gFoldersLoading) {
-                            loadGoogleTopFolders()
-                        }
-                    },
-                    onBreadcrumbClick = { idx ->
-                        gBreadcrumbs = gBreadcrumbs.take(idx + 1)
-                    }
-                )
                 if (!gErrorMsg.isNullOrBlank()) {
                     Text(
                         text = gErrorMsg.orEmpty(),
@@ -1312,23 +1297,12 @@ fun DriveBrowserScreen(
                     )
                 }
             } else {
+                // Passive status strip at top; all interactive controls live in the bottom thumb zone
                 CloudAccountStrip(
                     email = megaSession.email,
                     accent = MegaCrimson,
                     quota = mQuota,
                     onSignOut = onSignOutMega
-                )
-                CloudSearchHeaderBar(
-                    query = mSearchQuery,
-                    placeholder = "Search MEGA docs & folders…",
-                    isGridView = isGridView,
-                    loading = mLoading,
-                    accent = MegaCrimson,
-                    darkTheme = darkTheme,
-                    onQueryChange = { mSearchQuery = it },
-                    onSearchSubmit = { /* live local filter */ },
-                    onRefresh = { refreshMegaCloud() },
-                    onToggleView = { isGridView = !isGridView }
                 )
                 if (mLoading) {
                     LinearProgressIndicator(
@@ -1339,26 +1313,6 @@ fun DriveBrowserScreen(
                         trackColor = Color.Transparent
                     )
                 }
-                CloudScopeAndBreadcrumbsBar(
-                    folderOnly = mFolderOnly,
-                    accent = MegaCrimson,
-                    darkTheme = darkTheme,
-                    accessConfig = mAccessConfig,
-                    breadcrumbs = mBreadcrumbs,
-                    summaryText = formatEntrySummary(visibleMegaEntries),
-                    onSelectScope = { onlyLumen ->
-                        mFolderOnly = onlyLumen
-                        if (!onlyLumen && mSnapshot?.rootHandle != null) {
-                            mBreadcrumbs = listOf(CloudBreadcrumb(mSnapshot?.rootHandle, "Supported Docs"))
-                        }
-                    },
-                    onOpenAccessControls = {
-                        accessDialogProvider = CloudProvider.MEGA
-                    },
-                    onBreadcrumbClick = { idx ->
-                        mBreadcrumbs = mBreadcrumbs.take(idx + 1)
-                    }
-                )
                 if (!mErrorMsg.isNullOrBlank()) {
                     Text(
                         text = mErrorMsg.orEmpty(),
@@ -1462,6 +1416,115 @@ fun DriveBrowserScreen(
                     modifier = Modifier.weight(1f)
                 )
             }
+        }
+
+        // Bottom Thumb-Zone Dock: Scope/Breadcrumbs + Search + Provider Switcher within one-handed reach
+        val isActiveSignedIn = (selectedProvider == CloudProvider.GOOGLE_DRIVE && accessToken != null) ||
+            (selectedProvider == CloudProvider.MEGA && megaSession != null)
+        if (isActiveSignedIn) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .raisedBevel(
+                        darkTheme = darkTheme,
+                        cornerRadius = 18.dp,
+                        topColor = glossPalette.panelTop,
+                        bottomColor = glossPalette.panelBottom,
+                        accentRim = if (selectedProvider == CloudProvider.MEGA) MegaCrimson.copy(alpha = 0.4f) else glossPalette.rimTop,
+                        borderWidth = 0.95.dp,
+                        lipDepth = 2.dp
+                    )
+                    .padding(horizontal = 9.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (selectedProvider == CloudProvider.GOOGLE_DRIVE) {
+                    CloudScopeAndBreadcrumbsBar(
+                        folderOnly = gFolderOnly,
+                        accent = LumenSky,
+                        darkTheme = darkTheme,
+                        accessConfig = gAccessConfig,
+                        breadcrumbs = gBreadcrumbs,
+                        summaryText = formatEntrySummary(visibleDriveEntries),
+                        onSelectScope = { onlyLumen ->
+                            gFolderOnly = onlyLumen
+                            if (!onlyLumen) {
+                                gBreadcrumbs = listOf(CloudBreadcrumb(null, "Supported Docs"))
+                            }
+                        },
+                        onOpenAccessControls = {
+                            accessDialogProvider = CloudProvider.GOOGLE_DRIVE
+                            if (gTopFolders.isEmpty() && !gFoldersLoading) {
+                                loadGoogleTopFolders()
+                            }
+                        },
+                        onBreadcrumbClick = { idx ->
+                            gBreadcrumbs = gBreadcrumbs.take(idx + 1)
+                        }
+                    )
+                    CloudSearchHeaderBar(
+                        query = gSearchQuery,
+                        placeholder = "Search Google Drive docs…",
+                        isGridView = isGridView,
+                        loading = gLoading,
+                        accent = LumenSky,
+                        darkTheme = darkTheme,
+                        onQueryChange = { gSearchQuery = it },
+                        onSearchSubmit = { refreshGoogleDrive() },
+                        onRefresh = { refreshGoogleDrive() },
+                        onToggleView = { isGridView = !isGridView }
+                    )
+                } else {
+                    CloudScopeAndBreadcrumbsBar(
+                        folderOnly = mFolderOnly,
+                        accent = MegaCrimson,
+                        darkTheme = darkTheme,
+                        accessConfig = mAccessConfig,
+                        breadcrumbs = mBreadcrumbs,
+                        summaryText = formatEntrySummary(visibleMegaEntries),
+                        onSelectScope = { onlyLumen ->
+                            mFolderOnly = onlyLumen
+                            if (!onlyLumen && mSnapshot?.rootHandle != null) {
+                                mBreadcrumbs = listOf(CloudBreadcrumb(mSnapshot?.rootHandle, "Supported Docs"))
+                            }
+                        },
+                        onOpenAccessControls = {
+                            accessDialogProvider = CloudProvider.MEGA
+                        },
+                        onBreadcrumbClick = { idx ->
+                            mBreadcrumbs = mBreadcrumbs.take(idx + 1)
+                        }
+                    )
+                    CloudSearchHeaderBar(
+                        query = mSearchQuery,
+                        placeholder = "Search MEGA docs & folders…",
+                        isGridView = isGridView,
+                        loading = mLoading,
+                        accent = MegaCrimson,
+                        darkTheme = darkTheme,
+                        onQueryChange = { mSearchQuery = it },
+                        onSearchSubmit = { /* live local filter */ },
+                        onRefresh = { refreshMegaCloud() },
+                        onToggleView = { isGridView = !isGridView }
+                    )
+                }
+                CloudProviderSegmentedBar(
+                    selectedProvider = selectedProvider,
+                    driveConnected = accessToken != null,
+                    megaConnected = megaSession != null,
+                    megaAccent = MegaCrimson,
+                    darkTheme = darkTheme,
+                    onSelect = { selectedProvider = it }
+                )
+            }
+        } else {
+            CloudProviderSegmentedBar(
+                selectedProvider = selectedProvider,
+                driveConnected = accessToken != null,
+                megaConnected = megaSession != null,
+                megaAccent = MegaCrimson,
+                darkTheme = darkTheme,
+                onSelect = { selectedProvider = it }
+            )
         }
     }
 
@@ -1984,11 +2047,13 @@ private fun CloudBrowserContentList(
                     when (entry) {
                         is CloudEntry.Folder -> CompactCloudFolderRow(
                             folder = entry,
+                            darkTheme = darkTheme,
                             onClick = { onOpenFolder(entry) }
                         )
                         is CloudEntry.FileItem -> CompactCloudFileRow(
                             file = entry.item,
                             accent = accent,
+                            darkTheme = darkTheme,
                             restoreBusy = restoreBusy,
                             onView = { onViewFile(entry.item) },
                             onImport = { onImportFile(entry.item) },

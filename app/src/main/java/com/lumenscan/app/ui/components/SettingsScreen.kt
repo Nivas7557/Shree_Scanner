@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,6 +31,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AutoFixHigh
@@ -71,6 +73,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,6 +87,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -101,6 +105,8 @@ import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenAmber
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
+import com.lumenscan.app.ui.theme.embeddedWell
+import com.lumenscan.app.ui.theme.raisedBevel
 import com.lumenscan.app.ui.theme.resolveGlossPalette
 import com.lumenscan.app.utils.AppConstants
 import com.lumenscan.app.utils.AppPreferences
@@ -231,14 +237,17 @@ fun SettingsScreen(
 
     val fatalCount = remember(crashLogs) { crashLogs.count { it.severity == CrashSeverity.FATAL } }
 
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         LazyColumn(
             state = listState,
             modifier = Modifier
-                .fillMaxSize()
+                .weight(1f)
+                .fillMaxWidth()
                 .widthIn(max = 720.dp)
                 .testTag("settings_list"),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
@@ -264,57 +273,7 @@ fun SettingsScreen(
                 )
             }
 
-            // Search Bar + Category Filter Pills
-            item(key = "search_filters") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search settings, camera, vault, logs…") },
-                        leadingIcon = {
-                            Icon(Icons.Default.Search, contentDescription = "Search settings")
-                        },
-                        trailingIcon = {
-                            if (searchQuery.isNotEmpty()) {
-                                IconButton(
-                                    onClick = { searchQuery = "" },
-                                    modifier = Modifier.testTag("settings_search_clear")
-                                ) {
-                                    Icon(Icons.Default.Close, contentDescription = "Clear search")
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_search_input")
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SettingsCategory.entries.forEach { cat ->
-                            FilterChip(
-                                selected = selectedCategory == cat,
-                                onClick = { selectedCategory = cat },
-                                label = {
-                                    val label = if (cat == SettingsCategory.DIAGNOSTICS && crashLogs.isNotEmpty()) {
-                                        "${cat.label} (${crashLogs.size})"
-                                    } else {
-                                        cat.label
-                                    }
-                                    Text(label, maxLines = 1)
-                                },
-                                modifier = Modifier.testTag("settings_category_${cat.name.lowercase()}")
-                            )
-                        }
-                    }
-                }
-            }
+            // Search & Category Filters live in the bottom thumb-zone dock below the list
 
             // 1. Scan & Camera Engine
             if (showScan) {
@@ -457,12 +416,10 @@ fun SettingsScreen(
                         )
 
                         val hasCustomSave = settings.customSaveTreeUri.isNotBlank()
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(
-                                alpha = if (settings.darkTheme) 0.44f else 0.72f
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .embeddedWell(darkTheme = settings.darkTheme, cornerRadius = 14.dp)
                         ) {
                             Column(
                                 modifier = Modifier.padding(12.dp),
@@ -547,37 +504,24 @@ fun SettingsScreen(
                                 GlossThemeStyle.entries.forEach { style ->
                                     val preview = resolveGlossPalette(style, settings.darkTheme)
                                     val isSelected = settings.glossThemeStyle == style
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = Color.Transparent,
-                                        border = BorderStroke(
-                                            width = if (isSelected) 1.8.dp else 1.dp,
-                                            color = if (isSelected) preview.accent else preview.rimTop.copy(alpha = 0.5f)
-                                        ),
+                                    Box(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .clip(RoundedCornerShape(14.dp))
+                                            .raisedBevel(
+                                                darkTheme = settings.darkTheme,
+                                                cornerRadius = 14.dp,
+                                                topColor = preview.panelTop,
+                                                bottomColor = preview.panelBottom,
+                                                accentRim = if (isSelected) preview.accent else preview.rimTop.copy(alpha = 0.55f),
+                                                borderWidth = if (isSelected) 1.6.dp else 0.9.dp,
+                                                lipDepth = if (isSelected) 2.dp else 1.4.dp
+                                            )
                                             .clickable {
                                                 onSettingsChange(settings.copy(glossThemeStyle = style))
                                             }
                                             .testTag("settings_theme_${style.name.lowercase()}")
                                     ) {
-                                        Box(
-                                            modifier = Modifier.background(
-                                                Brush.linearGradient(listOf(preview.panelTop, preview.panelBottom))
-                                            )
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.TopCenter)
-                                                    .fillMaxWidth()
-                                                    .height(14.dp)
-                                                    .background(
-                                                        Brush.verticalGradient(
-                                                            listOf(preview.specularTop, Color.Transparent)
-                                                        )
-                                                    )
-                                            )
+                                        Box(modifier = Modifier.fillMaxWidth()) {
                                             Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -672,12 +616,10 @@ fun SettingsScreen(
                             testTag = "settings_toggle_vault_lock"
                         )
 
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(
-                                alpha = if (settings.darkTheme) 0.44f else 0.72f
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .embeddedWell(darkTheme = settings.darkTheme, cornerRadius = 14.dp)
                         ) {
                             Column(
                                 modifier = Modifier.padding(12.dp),
@@ -1058,7 +1000,141 @@ fun SettingsScreen(
             }
 
             item(key = "bottom_spacer") {
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+        }
+
+        // Bottom Thumb-Zone Settings Dock: Category Filter Track + Recessed 3D Search Bar
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 720.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .raisedBevel(
+                    darkTheme = settings.darkTheme,
+                    cornerRadius = 18.dp,
+                    topColor = glossPalette.panelTop,
+                    bottomColor = glossPalette.panelBottom,
+                    accentRim = glossPalette.rimTop,
+                    borderWidth = 0.95.dp,
+                    lipDepth = 2.dp
+                )
+                .padding(horizontal = 9.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .embeddedWell(darkTheme = settings.darkTheme, cornerRadius = 12.dp)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SettingsCategory.entries.forEach { cat ->
+                    val isSelected = selectedCategory == cat
+                    val label = if (cat == SettingsCategory.DIAGNOSTICS && crashLogs.isNotEmpty()) {
+                        "${cat.label} (${crashLogs.size})"
+                    } else {
+                        cat.label
+                    }
+                    val pillMod = if (isSelected) {
+                        Modifier.raisedBevel(
+                            darkTheme = settings.darkTheme,
+                            cornerRadius = 9.dp,
+                            topColor = glossPalette.accent.copy(alpha = if (settings.darkTheme) 0.30f else 0.22f),
+                            bottomColor = glossPalette.accent.copy(alpha = if (settings.darkTheme) 0.14f else 0.10f),
+                            accentRim = glossPalette.accent,
+                            borderWidth = 0.85.dp,
+                            lipDepth = 1.4.dp
+                        )
+                    } else {
+                        Modifier.clip(RoundedCornerShape(9.dp))
+                    }
+                    Box(
+                        modifier = pillMod
+                            .minimumInteractiveComponentSize()
+                            .clickable { selectedCategory = cat }
+                            .testTag("settings_category_${cat.name.lowercase()}")
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                fontSize = 12.sp
+                            ),
+                            color = if (isSelected) {
+                                if (settings.darkTheme) Color.White else glossPalette.accentDeep
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .embeddedWell(
+                        darkTheme = settings.darkTheme,
+                        cornerRadius = 13.dp,
+                        accentBorder = if (searchQuery.isNotEmpty()) glossPalette.accent else null
+                    )
+                    .padding(start = 12.dp, end = 0.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = "Search settings",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Search settings, camera, vault, logs…",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(glossPalette.accent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_search_input")
+                    )
+                }
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(
+                        onClick = { searchQuery = "" },
+                        modifier = Modifier.testTag("settings_search_clear")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Clear search",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
         }
     }

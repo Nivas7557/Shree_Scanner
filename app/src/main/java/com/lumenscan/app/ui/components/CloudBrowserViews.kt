@@ -73,10 +73,14 @@ import com.lumenscan.app.drive.MegaQuotaInfo
 import com.lumenscan.app.drive.SupportedCloudFiles
 import com.lumenscan.app.model.CloudProvider
 import com.lumenscan.app.model.DriveFileItem
+import com.lumenscan.app.ui.theme.EmbeddedGrooveDivider
+import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenAmber
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
+import com.lumenscan.app.ui.theme.embeddedWell
+import com.lumenscan.app.ui.theme.raisedBevel
 import com.lumenscan.app.utils.PdfUtils
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -111,14 +115,12 @@ internal fun CloudProviderSegmentedBar(
     onSelect: (CloudProvider) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val trackBg = if (darkTheme) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.05f)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(trackBg)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+            .embeddedWell(darkTheme = darkTheme, cornerRadius = 14.dp)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         ProviderSegmentItem(
             label = "Google Drive",
@@ -154,13 +156,28 @@ private fun ProviderSegmentItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val activeBg = if (darkTheme) accent.copy(alpha = 0.18f) else Color.White
-    Row(
-        modifier = modifier
+    val palette = LocalGlossPalette.current
+    val baseModifier = if (selected) {
+        modifier
             .minimumInteractiveComponentSize()
-            .height(40.dp)
-            .clip(RoundedCornerShape(11.dp))
-            .background(if (selected) activeBg else Color.Transparent)
+            .height(38.dp)
+            .raisedBevel(
+                darkTheme = darkTheme,
+                cornerRadius = 10.dp,
+                topColor = if (darkTheme) accent.copy(alpha = 0.28f) else palette.panelTop,
+                bottomColor = if (darkTheme) accent.copy(alpha = 0.14f) else palette.panelBottom,
+                accentRim = accent,
+                borderWidth = 0.9.dp,
+                lipDepth = 1.6.dp
+            )
+    } else {
+        modifier
+            .minimumInteractiveComponentSize()
+            .height(38.dp)
+            .clip(RoundedCornerShape(10.dp))
+    }
+    Row(
+        modifier = baseModifier
             .clickable(onClick = onClick)
             .testTag(tag)
             .padding(horizontal = 10.dp),
@@ -184,7 +201,7 @@ private fun ProviderSegmentItem(
             text = label,
             style = MaterialTheme.typography.labelLarge.copy(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                fontSize = 13.sp
+                fontSize = 12.5.sp
             ),
             color = if (selected) {
                 if (darkTheme) Color.White else accent
@@ -211,14 +228,16 @@ internal fun CloudSearchHeaderBar(
     onToggleView: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val pillBg = if (darkTheme) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.055f)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(48.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(pillBg)
-            .padding(start = 14.dp, end = 2.dp),
+            .height(44.dp)
+            .embeddedWell(
+                darkTheme = darkTheme,
+                cornerRadius = 13.dp,
+                accentBorder = if (query.isNotEmpty()) accent else null
+            )
+            .padding(start = 12.dp, end = 0.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
@@ -396,72 +415,8 @@ internal fun CloudScopeAndBreadcrumbsBar(
     val hasCustomRules = accessConfig.restrictToSelectedFolders || !accessConfig.allTypesSelected
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            CompactScopePill(
-                label = "LumenScan",
-                selected = folderOnly,
-                accent = accent,
-                darkTheme = darkTheme,
-                onClick = { onSelectScope(true) }
-            )
-            CompactScopePill(
-                label = "Supported Docs",
-                selected = !folderOnly,
-                accent = accent,
-                darkTheme = darkTheme,
-                onClick = { onSelectScope(false) }
-            )
-            Spacer(modifier = Modifier.weight(1f))
-            if (!folderOnly) {
-                Row(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(
-                            if (hasCustomRules) accent.copy(alpha = if (darkTheme) 0.22f else 0.14f)
-                            else if (darkTheme) Color.White.copy(alpha = 0.06f)
-                            else Color.Black.copy(alpha = 0.05f)
-                        )
-                        .clickable(onClick = onOpenAccessControls)
-                        .testTag("cloud_access_controls_button")
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = "Folder and file type access",
-                        tint = if (hasCustomRules) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = if (hasCustomRules) "Access*" else "Access",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp
-                        ),
-                        color = if (hasCustomRules) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                }
-            } else if (summaryText.isNotEmpty()) {
-                Text(
-                    text = summaryText,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-            }
-        }
-
         if (!folderOnly) {
             Row(
                 modifier = Modifier
@@ -473,7 +428,7 @@ internal fun CloudScopeAndBreadcrumbsBar(
                 Text(
                     text = "${accessConfig.folderSummaryLabel()} · ${accessConfig.typesSummaryLabel()}",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                    color = accent.copy(alpha = 0.9f),
+                    color = accent.copy(alpha = 0.92f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
@@ -505,7 +460,7 @@ internal fun CloudScopeAndBreadcrumbsBar(
                             text = crumb.label,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
-                                fontSize = 12.5.sp
+                                fontSize = 12.sp
                             ),
                             color = if (isLast) {
                                 MaterialTheme.colorScheme.onSurface
@@ -524,11 +479,88 @@ internal fun CloudScopeAndBreadcrumbsBar(
                                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                         }
                     }
                 }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .embeddedWell(darkTheme = darkTheme, cornerRadius = 12.dp)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CompactScopePill(
+                    label = "LumenScan",
+                    selected = folderOnly,
+                    accent = accent,
+                    darkTheme = darkTheme,
+                    onClick = { onSelectScope(true) },
+                    modifier = Modifier.weight(1f)
+                )
+                CompactScopePill(
+                    label = "Supported Docs",
+                    selected = !folderOnly,
+                    accent = accent,
+                    darkTheme = darkTheme,
+                    onClick = { onSelectScope(false) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (!folderOnly) {
+                Row(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .height(38.dp)
+                        .raisedBevel(
+                            darkTheme = darkTheme,
+                            cornerRadius = 11.dp,
+                            topColor = if (hasCustomRules) accent.copy(alpha = 0.28f) else null,
+                            bottomColor = if (hasCustomRules) accent.copy(alpha = 0.14f) else null,
+                            accentRim = if (hasCustomRules) accent else null,
+                            borderWidth = 0.9.dp,
+                            lipDepth = 1.6.dp
+                        )
+                        .clickable(onClick = onOpenAccessControls)
+                        .testTag("cloud_access_controls_button")
+                        .padding(horizontal = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = "Folder and file type access",
+                        tint = if (hasCustomRules) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = if (hasCustomRules) "Access*" else "Access",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp
+                        ),
+                        color = if (hasCustomRules) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            } else if (summaryText.isNotEmpty()) {
+                Text(
+                    text = summaryText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier.padding(end = 4.dp)
+                )
             }
         }
     }
@@ -540,20 +572,33 @@ private fun CompactScopePill(
     selected: Boolean,
     accent: Color,
     darkTheme: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val bg = when {
-        selected -> accent.copy(alpha = if (darkTheme) 0.22f else 0.14f)
-        darkTheme -> Color.White.copy(alpha = 0.06f)
-        else -> Color.Black.copy(alpha = 0.05f)
+    val palette = LocalGlossPalette.current
+    val pillModifier = if (selected) {
+        modifier
+            .minimumInteractiveComponentSize()
+            .height(34.dp)
+            .raisedBevel(
+                darkTheme = darkTheme,
+                cornerRadius = 9.dp,
+                topColor = if (darkTheme) accent.copy(alpha = 0.28f) else palette.panelTop,
+                bottomColor = if (darkTheme) accent.copy(alpha = 0.14f) else palette.panelBottom,
+                accentRim = accent,
+                borderWidth = 0.85.dp,
+                lipDepth = 1.4.dp
+            )
+    } else {
+        modifier
+            .minimumInteractiveComponentSize()
+            .height(34.dp)
+            .clip(RoundedCornerShape(9.dp))
     }
     Box(
-        modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(10.dp))
-            .background(bg)
+        modifier = pillModifier
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -562,7 +607,7 @@ private fun CompactScopePill(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 fontSize = 12.sp
             ),
-            color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (selected) (if (darkTheme) Color.White else accent) else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1
         )
     }
@@ -571,6 +616,7 @@ private fun CompactScopePill(
 @Composable
 internal fun CompactCloudFolderRow(
     folder: CloudEntry.Folder,
+    darkTheme: Boolean = true,
     onClick: () -> Unit
 ) {
     val subtitle = buildFolderSubtitle(folder.childFolderCount, folder.childFileCount)
@@ -578,22 +624,21 @@ internal fun CompactCloudFolderRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(start = 6.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+            .padding(start = 6.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(
             modifier = Modifier
                 .size(40.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(LumenAmber.copy(alpha = 0.15f)),
+                .embeddedWell(darkTheme = darkTheme, cornerRadius = 11.dp, tint = LumenAmber),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Default.Folder,
                 contentDescription = "Folder",
                 tint = LumenAmber,
-                modifier = Modifier.size(23.dp)
+                modifier = Modifier.size(22.dp)
             )
         }
         Column(modifier = Modifier.weight(1f)) {
@@ -621,9 +666,8 @@ internal fun CompactCloudFolderRow(
             modifier = Modifier.size(20.dp)
         )
     }
-    HorizontalDivider(
-        thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+    EmbeddedGrooveDivider(
+        darkTheme = darkTheme,
         modifier = Modifier.padding(start = 58.dp)
     )
 }
@@ -632,6 +676,7 @@ internal fun CompactCloudFolderRow(
 internal fun CompactCloudFileRow(
     file: DriveFileItem,
     accent: Color,
+    darkTheme: Boolean = true,
     restoreBusy: Boolean,
     onView: () -> Unit,
     onImport: () -> Unit,
@@ -677,8 +722,7 @@ internal fun CompactCloudFileRow(
         Box(
             modifier = Modifier
                 .size(40.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(iconColor.copy(alpha = 0.14f)),
+                .embeddedWell(darkTheme = darkTheme, cornerRadius = 11.dp, tint = iconColor),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -691,7 +735,7 @@ internal fun CompactCloudFileRow(
                 },
                 contentDescription = typeLabel,
                 tint = iconColor,
-                modifier = Modifier.size(21.dp)
+                modifier = Modifier.size(20.dp)
             )
         }
         Column(modifier = Modifier.weight(1f)) {
@@ -764,9 +808,8 @@ internal fun CompactCloudFileRow(
             }
         }
     }
-    HorizontalDivider(
-        thickness = 0.5.dp,
-        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+    EmbeddedGrooveDivider(
+        darkTheme = darkTheme,
         modifier = Modifier.padding(start = 58.dp)
     )
 }
@@ -778,23 +821,28 @@ internal fun CompactCloudFolderGridTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val bg = if (darkTheme) Color.White.copy(alpha = 0.065f) else Color.Black.copy(alpha = 0.04f)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(bg)
+            .raisedBevel(darkTheme = darkTheme, cornerRadius = 13.dp, lipDepth = 1.6.dp)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Icon(
-            imageVector = Icons.Default.Folder,
-            contentDescription = "Folder",
-            tint = LumenAmber,
-            modifier = Modifier.size(22.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .embeddedWell(darkTheme = darkTheme, cornerRadius = 9.dp, tint = LumenAmber),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Folder,
+                contentDescription = "Folder",
+                tint = LumenAmber,
+                modifier = Modifier.size(20.dp)
+            )
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = folder.name,
@@ -839,13 +887,11 @@ internal fun CompactCloudFileGridTile(
         CloudFileCategory.IMAGE, null -> accent
     }
     val typeLabel = remember(file.name, file.mimeType) { SupportedCloudFiles.extensionBadge(file) }
-    val tileBg = if (darkTheme) Color.White.copy(alpha = 0.055f) else Color.Black.copy(alpha = 0.035f)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(tileBg)
+            .raisedBevel(darkTheme = darkTheme, cornerRadius = 13.dp, lipDepth = 1.6.dp)
             .clickable {
                 if (isZip) {
                     if (!restoreBusy) onRestoreBackup()
@@ -853,13 +899,13 @@ internal fun CompactCloudFileGridTile(
                     onView()
                 }
             }
-            .padding(bottom = 8.dp)
+            .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 8.dp)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(74.dp)
-                .background(iconColor.copy(alpha = 0.10f)),
+                .height(68.dp)
+                .embeddedWell(darkTheme = darkTheme, cornerRadius = 10.dp, tint = iconColor),
             contentAlignment = Alignment.Center
         ) {
             Icon(

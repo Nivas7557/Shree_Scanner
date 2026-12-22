@@ -375,8 +375,8 @@ fun LumenGlossBackdrop(
 }
 
 /**
- * Specular liquid-glass surface panel with diagonal frosted depth, top-edge shine highlight,
- * and gradient glass bevel border.
+ * Specular liquid-glass surface panel with zero-RAM 3D raised bevel depth,
+ * directional top specular sheen, and carved underside lip (no offscreen shadow layers).
  */
 @Composable
 fun GlossPanel(
@@ -386,33 +386,20 @@ fun GlossPanel(
     content: @Composable BoxScope.() -> Unit
 ) {
     val palette = LocalGlossPalette.current
-    val bodyBrush = Brush.linearGradient(
-        colors = listOf(palette.panelTop, palette.panelBottom)
-    )
-    val rimBrush = Brush.linearGradient(
-        colors = listOf(palette.rimTop, palette.accent.copy(alpha = if (darkTheme) 0.28f else 0.22f), palette.rimBottom)
-    )
-    val specularBrush = Brush.verticalGradient(
-        colors = listOf(palette.specularTop, Color.Transparent)
-    )
-
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(cornerRadius),
-        color = Color.Transparent,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, rimBrush),
-        shadowElevation = if (darkTheme) 6.dp else 4.dp
+    Box(
+        modifier = modifier.raisedBevel(
+            darkTheme = darkTheme,
+            cornerRadius = cornerRadius,
+            topColor = palette.panelTop,
+            bottomColor = palette.panelBottom,
+            accentRim = palette.rimTop,
+            borderWidth = 0.95.dp,
+            lipDepth = 2.dp
+        )
     ) {
-        Box(modifier = Modifier.background(bodyBrush)) {
-            // Subtle top-edge specular glass reflection
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .height(26.dp)
-                    .background(specularBrush)
-            )
+        CompositionLocalProvider(
+            LocalContentColor provides MaterialTheme.colorScheme.onSurface
+        ) {
             content()
         }
     }

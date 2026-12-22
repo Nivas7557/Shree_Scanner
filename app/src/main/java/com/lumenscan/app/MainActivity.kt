@@ -162,12 +162,14 @@ import com.lumenscan.app.ui.components.WhiteoutRedactDialog
 import com.lumenscan.app.ui.components.WordViewDialog
 import com.lumenscan.app.ui.components.isBinDocExpiringToday
 import com.lumenscan.app.ui.components.rememberLumenToastController
+import com.lumenscan.app.ui.theme.EmbeddedGrooveDivider
 import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenGlossBackdrop
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenScanTheme
 import com.lumenscan.app.ui.theme.LumenSkyDeep
+import com.lumenscan.app.ui.theme.raisedBevel
 import com.lumenscan.app.utils.AppConstants
 import com.lumenscan.app.utils.AppPreferences
 import com.lumenscan.app.utils.BiometricVault
@@ -2265,10 +2267,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                 }
-                                HorizontalDivider(
-                                    thickness = 0.75.dp,
-                                    color = glossPalette.rimTop.copy(alpha = 0.4f)
-                                )
+                                EmbeddedGrooveDivider(darkTheme = appSettings.darkTheme)
                             }
                         },
                         bottomBar = {
@@ -2282,10 +2281,7 @@ class MainActivity : ComponentActivity() {
                                         )
                                     )
                             ) {
-                                HorizontalDivider(
-                                    thickness = 0.75.dp,
-                                    color = glossPalette.rimTop.copy(alpha = 0.45f)
-                                )
+                                EmbeddedGrooveDivider(darkTheme = appSettings.darkTheme)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -2350,10 +2346,23 @@ class MainActivity : ComponentActivity() {
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.Center
                                         ) {
-                                            Box(
-                                                modifier = Modifier
+                                            val navPillMod = if (selected) {
+                                                Modifier.raisedBevel(
+                                                    darkTheme = appSettings.darkTheme,
+                                                    cornerRadius = 14.dp,
+                                                    topColor = glossPalette.accent.copy(alpha = if (appSettings.darkTheme) 0.28f else 0.20f),
+                                                    bottomColor = pillColor,
+                                                    accentRim = glossPalette.accent.copy(alpha = 0.72f),
+                                                    borderWidth = 0.85.dp,
+                                                    lipDepth = 1.5.dp
+                                                )
+                                            } else {
+                                                Modifier
                                                     .clip(RoundedCornerShape(14.dp))
                                                     .background(pillColor)
+                                            }
+                                            Box(
+                                                modifier = navPillMod
                                                     .padding(horizontal = pillPadH, vertical = 3.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
