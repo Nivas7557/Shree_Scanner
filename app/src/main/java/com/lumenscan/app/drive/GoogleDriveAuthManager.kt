@@ -209,10 +209,14 @@ class GoogleDriveAuthManager(
             }
         } catch (t: Throwable) {
             val raw = t.localizedMessage.orEmpty()
+            val isUnregistered = raw.contains("unregistered", ignoreCase = true) ||
+                raw.contains("api_console", ignoreCase = true) ||
+                raw.contains("apiconsole", ignoreCase = true) ||
+                raw.contains("DEVELOPER_ERROR", ignoreCase = true)
             when {
-                raw.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ->
+                isUnregistered ->
                     DriveAuthResult.Failed(
-                        message = "This APK's package (${appContext.packageName}) + SHA-1 must be added as an Android OAuth Client in Google Cloud Console. Copy the SHA-1 below or use MEGA Cloud.",
+                        message = "Google Cloud Setup Required: This APK's package (${appContext.packageName}) & SHA-1 must be added as an Android OAuth Client in Google Cloud Console. Copy the SHA-1 below or use MEGA Cloud.",
                         isOAuthConfigError = true
                     )
                 raw.contains("Unknown", ignoreCase = true) ||
@@ -282,12 +286,17 @@ class GoogleDriveAuthManager(
      */
     fun formatError(t: Throwable): Pair<String, Boolean> {
         val raw = t.localizedMessage.orEmpty()
+        val isUnregistered = raw.contains("unregistered", ignoreCase = true) ||
+            raw.contains("api_console", ignoreCase = true) ||
+            raw.contains("apiconsole", ignoreCase = true) ||
+            raw.contains("DEVELOPER_ERROR", ignoreCase = true) ||
+            raw.contains("10: ", ignoreCase = true)
         if (t is ApiException) {
             return when {
-                t.statusCode == 8 || raw.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ->
-                    "Direct Google Drive Sign-In needs this APK's package (${appContext.packageName}) & SHA-1 registered in Google Cloud Console (Error 8). Copy the SHA-1 below, or tap \"Choose Account on Phone\"." to true
+                t.statusCode == 8 || isUnregistered ->
+                    "Google Drive Setup Required: Package ${appContext.packageName} & SHA-1 must be registered in Google Cloud Console (Error 8 / UnregisteredOnApiConsole). Copy details below." to true
                 t.statusCode == 10 || t.statusCode == 28444 ->
-                    "Android OAuth Client ID is not registered for package ${appContext.packageName} + this APK's SHA-1 (Error ${t.statusCode}). Copy the SHA-1 below to enable 1-Tap Sign In." to true
+                    "Google Drive Setup Required: Android OAuth Client ID is not registered for package ${appContext.packageName} + SHA-1 (Error ${t.statusCode}). Copy details below." to true
                 t.statusCode == 16 ->
                     "Google Drive sign-in was cancelled." to false
                 t.statusCode == 7 ->
@@ -296,10 +305,15 @@ class GoogleDriveAuthManager(
                     "Google Drive sign-in failed (Error ${t.statusCode}): ${raw.ifBlank { "Unknown error" }}" to false
             }
         }
-        val isConfig = raw.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ||
+        val isConfig = isUnregistered ||
             raw.contains("DEVELOPER_ERROR", ignoreCase = true) ||
             raw.contains("SHA-1", ignoreCase = true)
-        return (raw.ifBlank { "Google Drive sign-in failed." }) to isConfig
+        val msg = if (isUnregistered) {
+            "Google Drive Setup Required: Package ${appContext.packageName} & SHA-1 must be added in Google Cloud Console as an Android OAuth Client. See guide below."
+        } else {
+            raw.ifBlank { "Google Drive sign-in failed." }
+        }
+        return msg to isConfig
     }
 
     private fun failureResult(t: Throwable): DriveAuthResult {

@@ -20,6 +20,7 @@ import java.math.BigInteger
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -647,8 +648,68 @@ object MegaCloudService {
 
     // --- Internal MEGA RPC Transport & Crypto Primitives ---
 
+    private var lastSolvedHashcash: String? = null
+
+    /**
+     * Solves MEGA's X-Hashcash proof-of-work challenge (HTTP 402 anti-bot verification).
+     * Challenge header: "1:<easiness>:<timestamp>:<token>"
+     * Returns: "1:<token>:<cash>"
+     */
+    internal fun solveHashcashChallenge(challengeHeader: String): String? {
+        return runCatching {
+            val parts = challengeHeader.trim().split(":")
+            if (parts.size < 4) return null
+            val easiness = parts[1].toIntOrNull() ?: return null
+            val token = parts[3].trim()
+            if (token.isEmpty()) return null
+
+            val exp = (easiness shr 6) * 7 + 3
+            val mantissa = ((easiness and 63) shl 1) + 1
+            val threshold = (mantissa.toLong() shl exp)
+
+            val tokenBytes = b64UrlDecode(token)
+            if (tokenBytes.isEmpty()) return null
+
+            val slotLen = 48
+            val slots = 262144
+            val slot = ByteArray(slotLen)
+            for (i in 0 until slotLen) {
+                slot[i] = tokenBytes[i % tokenBytes.size]
+            }
+
+            val buf = ByteArray(4 + slots * slotLen)
+            for (s in 0 until slots) {
+                System.arraycopy(slot, 0, buf, 4 + s * slotLen, slotLen)
+            }
+
+            val md = MessageDigest.getInstance("SHA-256")
+            val maxIterations = 2_000_000
+            for (counter in 0 until maxIterations) {
+                buf[0] = (counter ushr 24).toByte()
+                buf[1] = (counter ushr 16).toByte()
+                buf[2] = (counter ushr 8).toByte()
+                buf[3] = counter.toByte()
+
+                md.reset()
+                val digest = md.digest(buf)
+                val val32 = (((digest[0].toLong() and 0xFF) shl 24) or
+                        ((digest[1].toLong() and 0xFF) shl 16) or
+                        ((digest[2].toLong() and 0xFF) shl 8) or
+                        (digest[3].toLong() and 0xFF))
+
+                if (val32 <= threshold) {
+                    val cashBytes = byteArrayOf(buf[0], buf[1], buf[2], buf[3])
+                    val cash = b64UrlEncode(cashBytes)
+                    return "1:$token:$cash"
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
     private suspend fun postMegaApi(commands: JSONArray, sid: String?): JSONArray {
         var attempt = 0
+        var activeHashcash = lastSolvedHashcash
         while (true) {
             attempt++
             val seq = seqCounter.incrementAndGet()
@@ -665,20 +726,41 @@ object MegaCloudService {
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", "$FOLDER_NAME-Android")
+                if (!activeHashcash.isNullOrBlank()) {
+                    setRequestProperty("X-Hashcash", activeHashcash)
+                }
             }
             val code: Int
             val body: String
+            val challengeHeader: String?
             try {
                 conn.outputStream.use { out ->
                     out.write(commands.toString().toByteArray(Charsets.UTF_8))
                     out.flush()
                 }
                 code = conn.responseCode
+                challengeHeader = conn.getHeaderField("X-Hashcash")
                 body = readStream(if (code in 200..299) conn.inputStream else conn.errorStream).trim()
             } finally {
                 conn.disconnect()
             }
+
+            // Automatic bypass for MEGA HTTP 402 anti-bot challenge
+            if (code == 402 && !challengeHeader.isNullOrBlank() && attempt <= 2) {
+                val solution = withContext(Dispatchers.Default) {
+                    solveHashcashChallenge(challengeHeader)
+                }
+                if (solution != null) {
+                    lastSolvedHashcash = solution
+                    activeHashcash = solution
+                    continue
+                }
+            }
+
             if (code !in 200..299) {
+                if (code == 402) {
+                    throw RuntimeException("MEGA anti-bot verification required. Please log into mega.nz in your web browser once, then try connecting again.")
+                }
                 throw RuntimeException("MEGA network error (HTTP $code). Check your internet connection.")
             }
             if (body.isEmpty()) {
@@ -978,13 +1060,21 @@ object MegaCloudService {
     }
 
     private fun b64UrlEncode(bytes: ByteArray): String =
-        Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+        try {
+            Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+        } catch (_: Throwable) {
+            java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        }
 
     private fun b64UrlDecode(str: String): ByteArray {
         val clean = str.trim().replace("=", "")
         val pad = (4 - (clean.length % 4)) % 4
         val padded = if (pad > 0) clean + "=".repeat(pad) else clean
-        return Base64.decode(padded, Base64.URL_SAFE or Base64.NO_WRAP)
+        return try {
+            Base64.decode(padded, Base64.URL_SAFE or Base64.NO_WRAP)
+        } catch (_: Throwable) {
+            java.util.Base64.getUrlDecoder().decode(padded)
+        }
     }
 
     private fun readStream(stream: InputStream?): String {
