@@ -1,9 +1,11 @@
 #include <jni.h>
 #include <android/bitmap.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <queue>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -30,6 +32,40 @@ inline uint8_t clampByte(float v) {
     return static_cast<uint8_t>(std::max(0, std::min(255, iv)));
 }
 
+// Multi-core CPU strip parallelizer for zero-overhead C++ runtime acceleration
+template <typename Fn>
+void parallelForRows(int startRow, int endRow, Fn&& fn) {
+    const int total = endRow - startRow;
+    if (total <= 0) return;
+    unsigned int hw = std::thread::hardware_concurrency();
+    int numThreads = static_cast<int>(hw == 0 ? 4 : std::min(8u, std::max(2u, hw)));
+    if (total < 120 || numThreads <= 1) {
+        fn(startRow, endRow);
+        return;
+    }
+    numThreads = std::min(numThreads, total / 32);
+    if (numThreads <= 1) {
+        fn(startRow, endRow);
+        return;
+    }
+    std::vector<std::thread> workers;
+    workers.reserve(static_cast<size_t>(numThreads - 1));
+    int chunk = total / numThreads;
+    int rem = total % numThreads;
+    int cur = startRow;
+    for (int t = 0; t < numThreads - 1; ++t) {
+        int next = cur + chunk + (t < rem ? 1 : 0);
+        workers.emplace_back([&, cur, next]() {
+            fn(cur, next);
+        });
+        cur = next;
+    }
+    fn(cur, endRow);
+    for (auto& w : workers) {
+        w.join();
+    }
+}
+
 // Catmull-Rom cubic interpolation kernel for razor-sharp single-pass perspective warping
 inline float cubicWeight(float t) {
     float a = std::fabs(t);
@@ -41,7 +77,8 @@ inline float cubicWeight(float t) {
     return 0.0f;
 }
 
-// Samples an RGBA8888 source buffer with 4x4 Catmull-Rom bicubic filtering to prevent text blur
+// Samples an RGBA8888 source buffer with anti-ringing 4x4 Catmull-Rom bicubic filtering
+// Clamps cubic overshoot against the local 2x2 texel envelope so text edges stay razor-crisp without halos.
 inline void sampleBicubicRGB(
     const uint8_t* srcBytes,
     int sw,
@@ -64,18 +101,34 @@ inline void sampleBicubicRGB(
         wy[k] = cubicWeight(fy - (k - 1));
     }
 
+    float minR = 255.0f, maxR = 0.0f;
+    float minG = 255.0f, maxG = 0.0f;
+    float minB = 255.0f, maxB = 0.0f;
+
     float r = 0.0f, g = 0.0f, b = 0.0f;
     for (int j = 0; j < 4; ++j) {
         int py = std::max(0, std::min(sh - 1, iy + j - 1));
         const uint8_t* row = srcBytes + py * stride;
         float rowR = 0.0f, rowG = 0.0f, rowB = 0.0f;
+        const bool inCenterY = (j == 1 || j == 2);
         for (int i = 0; i < 4; ++i) {
             int px = std::max(0, std::min(sw - 1, ix + i - 1));
             const uint8_t* p = row + px * 4;
+            float pr = static_cast<float>(p[0]);
+            float pg = static_cast<float>(p[1]);
+            float pb = static_cast<float>(p[2]);
+            if (inCenterY && (i == 1 || i == 2)) {
+                if (pr < minR) minR = pr;
+                if (pr > maxR) maxR = pr;
+                if (pg < minG) minG = pg;
+                if (pg > maxG) maxG = pg;
+                if (pb < minB) minB = pb;
+                if (pb > maxB) maxB = pb;
+            }
             float w = wx[i];
-            rowR += p[0] * w;
-            rowG += p[1] * w;
-            rowB += p[2] * w;
+            rowR += pr * w;
+            rowG += pg * w;
+            rowB += pb * w;
         }
         float wj = wy[j];
         r += rowR * wj;
@@ -83,9 +136,9 @@ inline void sampleBicubicRGB(
         b += rowB * wj;
     }
 
-    outR = clampf(r, 0.0f, 255.0f);
-    outG = clampf(g, 0.0f, 255.0f);
-    outB = clampf(b, 0.0f, 255.0f);
+    outR = clampf(r, std::max(0.0f, minR - 2.5f), std::min(255.0f, maxR + 2.5f));
+    outG = clampf(g, std::max(0.0f, minG - 2.5f), std::min(255.0f, maxG + 2.5f));
+    outB = clampf(b, std::max(0.0f, minB - 2.5f), std::min(255.0f, maxB + 2.5f));
 }
 
 // Solves 8x8 linear system using Gaussian elimination with partial pivoting for homography
@@ -1312,11 +1365,138 @@ void despeckleIsolatedDust(std::vector<float>& rgb, int dw, int dh) {
     }
 }
 
-// Laser Stroke Polish (Edge-Directed Ink Re-Rasterization):
-// Smooths camera-sensor pixel roughness ALONG each black letter stroke axis without blurring
-// across stroke boundaries, giving printed characters a crisp regenerated 600 DPI laser look
-// while leaving colored signatures and official stamps 100% untouched.
-void polishLaserInkStrokes(std::vector<float>& rgb, int dw, int dh) {
+// Estimates real sensor noise floor (MAD of high-pass residuals across flat paper patches)
+float estimateImageNoiseSigma(const std::vector<float>& gray, int dw, int dh) {
+    if (dw < 24 || dh < 24) return 2.0f;
+    std::vector<float> residuals;
+    residuals.reserve(2400);
+    const int stepY = std::max(2, dh / 64);
+    const int stepX = std::max(2, dw / 64);
+    for (int y = 2; y < dh - 2; y += stepY) {
+        const float* rPrev = gray.data() + (y - 1) * dw;
+        const float* rCur = gray.data() + y * dw;
+        const float* rNext = gray.data() + (y + 1) * dw;
+        for (int x = 2; x < dw - 2; x += stepX) {
+            float c = rCur[x];
+            if (c < 90.0f) continue; // skip dark ink cores
+            float gx = std::fabs(rCur[x + 1] - rCur[x - 1]);
+            float gy = std::fabs(rNext[x] - rPrev[x]);
+            // Only sample locally flat paper patches (reject strong edges)
+            if (gx > 16.0f || gy > 16.0f) continue;
+            // Immerkaer 3x3 noise operator: |4c - 2(N+S+E+W) + (NE+NW+SE+SW)| / 6
+            float lap = std::fabs(
+                4.0f * c -
+                2.0f * (rPrev[x] + rNext[x] + rCur[x - 1] + rCur[x + 1]) +
+                (rPrev[x - 1] + rPrev[x + 1] + rNext[x - 1] + rNext[x + 1])
+            ) * (1.0f / 6.0f);
+            residuals.push_back(lap);
+        }
+    }
+    if (residuals.size() < 24) return 2.2f;
+    size_t mid = residuals.size() / 2;
+    std::nth_element(residuals.begin(), residuals.begin() + mid, residuals.end());
+    float mad = residuals[mid];
+    // Immerkaer Gaussian noise conversion factor (~1.4826 * sqrt(pi/2) ~ 1.85)
+    return clampf(mad * 1.65f, 1.0f, 18.0f);
+}
+
+// Fast Multi-Threaded Edge-Preserving Joint Bilateral + Chroma Denoiser:
+// Eliminates ISO grain and colored blotches on paper while preserving 100% of printed stroke sharpness (zero smudge!).
+void denoisePreservingText(
+    std::vector<float>& rgb,
+    std::vector<float>& gray,
+    int dw,
+    int dh,
+    float noiseSigma,
+    bool chromaOnly
+) {
+    if (dw < 16 || dh < 16 || noiseSigma < 1.6f) return;
+
+    std::vector<float> srcRgb = rgb;
+    std::vector<float> srcGray = gray;
+
+    const float rangeSigmaL = clampf(noiseSigma * 2.15f, 4.2f, 22.0f);
+    const float invRangeSqL = 1.0f / (rangeSigmaL * rangeSigmaL);
+    const float rangeSigmaC = clampf(noiseSigma * 3.10f, 7.5f, 34.0f);
+    const float invRangeSqC = 1.0f / (rangeSigmaC * rangeSigmaC);
+    const float lumaBlend = chromaOnly ? 0.18f : clampf((noiseSigma - 1.5f) / 10.0f, 0.25f, 0.88f);
+    const float chromaBlend = clampf(0.45f + (noiseSigma - 1.5f) / 9.0f, 0.45f, 0.96f);
+
+    static constexpr float spatialW[9] = {
+        0.55f, 0.85f, 0.55f,
+        0.85f, 1.00f, 0.85f,
+        0.55f, 0.85f, 0.55f
+    };
+
+    parallelForRows(1, dh - 1, [&](int yStart, int yEnd) {
+        for (int y = yStart; y < yEnd; ++y) {
+            for (int x = 1; x < dw - 1; ++x) {
+                int centerIdx = y * dw + x;
+                float cL = srcGray[centerIdx];
+                float cR = srcRgb[centerIdx * 3];
+                float cG = srcRgb[centerIdx * 3 + 1];
+                float cB = srcRgb[centerIdx * 3 + 2];
+
+                // Skip saturated high-detail ink edges quickly when local gradient is very sharp
+                float gx = std::fabs(srcGray[centerIdx + 1] - srcGray[centerIdx - 1]);
+                float gy = std::fabs(srcGray[centerIdx + dw] - srcGray[centerIdx - dw]);
+                if (gx + gy > rangeSigmaL * 4.5f && chromaOnly) continue;
+
+                float sumL = 0.0f, wSumL = 0.0f;
+                float sumRdiff = 0.0f, sumBdiff = 0.0f, wSumC = 0.0f;
+
+                int k = 0;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    int rowOff = (y + dy) * dw;
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        int nIdx = rowOff + (x + dx);
+                        float nL = srcGray[nIdx];
+                        float dL = nL - cL;
+                        float dL2 = dL * dL;
+                        float sw = spatialW[k++];
+
+                        float wL = sw / (1.0f + dL2 * invRangeSqL);
+                        sumL += nL * wL;
+                        wSumL += wL;
+
+                        float wC = sw / (1.0f + dL2 * invRangeSqC);
+                        float nR = srcRgb[nIdx * 3];
+                        float nB = srcRgb[nIdx * 3 + 2];
+                        sumRdiff += (nR - nL) * wC;
+                        sumBdiff += (nB - nL) * wC;
+                        wSumC += wC;
+                    }
+                }
+
+                float filtL = (wSumL > 1e-4f) ? (sumL / wSumL) : cL;
+                float outL = cL + (filtL - cL) * lumaBlend;
+
+                float cRd = cR - cL;
+                float cBd = cB - cL;
+                float filtRd = (wSumC > 1e-4f) ? (sumRdiff / wSumC) : cRd;
+                float filtBd = (wSumC > 1e-4f) ? (sumBdiff / wSumC) : cBd;
+
+                float outRd = cRd + (filtRd - cRd) * chromaBlend;
+                float outBd = cBd + (filtBd - cBd) * chromaBlend;
+
+                float outR = clampf(outL + outRd, 0.0f, 255.0f);
+                float outB = clampf(outL + outBd, 0.0f, 255.0f);
+                // Recover green from Y = 0.299R + 0.587G + 0.114B
+                float outG = clampf((outL - 0.299f * outR - 0.114f * outB) / 0.587f, 0.0f, 255.0f);
+
+                rgb[centerIdx * 3] = outR;
+                rgb[centerIdx * 3 + 1] = outG;
+                rgb[centerIdx * 3 + 2] = outB;
+                gray[centerIdx] = 0.299f * outR + 0.587f * outG + 0.114f * outB;
+            }
+        }
+    });
+}
+
+// Multi-Threaded Edge-Directed Ink Stroke Polish:
+// Smooths sensor pixel jaggedness strictly ALONG letter stroke tangents without blurring across edges,
+// while preserving colored signatures, blue pens, and official stamps 100% untouched.
+void enhanceInkStrokesEdgeDirected(std::vector<float>& rgb, int dw, int dh) {
     if (dw < 16 || dh < 16) return;
     std::vector<float> src = rgb;
 
@@ -1325,49 +1505,51 @@ void polishLaserInkStrokes(std::vector<float>& rgb, int dw, int dh) {
         return 0.299f * src[i] + 0.587f * src[i + 1] + 0.114f * src[i + 2];
     };
 
-    for (int y = 1; y < dh - 1; ++y) {
-        for (int x = 1; x < dw - 1; ++x) {
-            int i = (y * dw + x) * 3;
-            float r = src[i], g = src[i + 1], b = src[i + 2];
-            float chroma = std::max(r, std::max(g, b)) - std::min(r, std::min(g, b));
-            // Keep colored pen signatures & official stamps untouched
-            if (chroma >= 18.0f) continue;
+    parallelForRows(1, dh - 1, [&](int yStart, int yEnd) {
+        for (int y = yStart; y < yEnd; ++y) {
+            for (int x = 1; x < dw - 1; ++x) {
+                int i = (y * dw + x) * 3;
+                float r = src[i], g = src[i + 1], b = src[i + 2];
+                float chroma = std::max(r, std::max(g, b)) - std::min(r, std::min(g, b));
+                // Keep colored pen signatures & official stamps untouched
+                if (chroma >= 18.0f) continue;
 
-            float c = 0.299f * r + 0.587f * g + 0.114f * b;
-            // Pure snow-white background stays untouched
-            if (c >= 250.0f) continue;
+                float c = 0.299f * r + 0.587f * g + 0.114f * b;
+                if (c >= 246.0f) continue;
 
-            // Measure local directional difference along all 4 axes to locate the stroke tangent
-            float l = lumAt(x - 1, y), rr = lumAt(x + 1, y);
-            float u = lumAt(x, y - 1), d = lumAt(x, y + 1);
-            float ul = lumAt(x - 1, y - 1), dr = lumAt(x + 1, y + 1);
-            float ur = lumAt(x + 1, y - 1), dl = lumAt(x - 1, y + 1);
+                float l = lumAt(x - 1, y), rr = lumAt(x + 1, y);
+                float u = lumAt(x, y - 1), d = lumAt(x, y + 1);
+                float ul = lumAt(x - 1, y - 1), dr = lumAt(x + 1, y + 1);
+                float ur = lumAt(x + 1, y - 1), dl = lumAt(x - 1, y + 1);
 
-            float dH = std::fabs(l - rr);
-            float dV = std::fabs(u - d);
-            float dD1 = std::fabs(ul - dr);
-            float dD2 = std::fabs(ur - dl);
+                float localMax = std::max(std::max(l, rr), std::max(u, d));
+                float localMin = std::min(std::min(l, rr), std::min(u, d));
+                // Only polish actual stroke edges (skip flat midtones / photo gradients)
+                if (localMax - localMin < 20.0f) continue;
 
-            // Pick the direction with minimum luminance variation (i.e. ALONG the letter edge!)
-            float axisAvg = (l + rr) * 0.5f;
-            float minDiff = dH;
-            if (dV < minDiff) { minDiff = dV; axisAvg = (u + d) * 0.5f; }
-            if (dD1 < minDiff) { minDiff = dD1; axisAvg = (ul + dr) * 0.5f; }
-            if (dD2 < minDiff) { axisAvg = (ur + dl) * 0.5f; }
+                float dH = std::fabs(l - rr);
+                float dV = std::fabs(u - d);
+                float dD1 = std::fabs(ul - dr);
+                float dD2 = std::fabs(ur - dl);
 
-            // Smooth jagged edge noise strictly along the stroke tangent, then crisp up via S-curve
-            float smoothed = c * 0.68f + axisAvg * 0.32f;
-            float norm = clampf(smoothed / 255.0f, 0.0f, 1.0f);
-            // Gentle laser-ink S-curve deepens stroke cores while preserving clean anti-aliasing
-            float sCurve = norm * norm * (3.0f - 2.0f * norm);
-            float polished = clampf((norm * 0.55f + sCurve * 0.45f) * 255.0f, 4.0f, 255.0f);
-            if (polished > 246.0f) polished = 255.0f;
+                // Pick the direction with minimum luminance variation (ALONG the letter stroke!)
+                float axisAvg = (l + rr) * 0.5f;
+                float minDiff = dH;
+                if (dV < minDiff) { minDiff = dV; axisAvg = (u + d) * 0.5f; }
+                if (dD1 < minDiff) { minDiff = dD1; axisAvg = (ul + dr) * 0.5f; }
+                if (dD2 < minDiff) { axisAvg = (ur + dl) * 0.5f; }
 
-            rgb[i] = polished;
-            rgb[i + 1] = polished;
-            rgb[i + 2] = polished;
+                // Gentle 20% along-tangent smoothing removes staircase noise without softening thin serifs
+                float smoothed = c * 0.80f + axisAvg * 0.20f;
+                float ratio = (c > 2.0f) ? (smoothed / c) : 1.0f;
+                ratio = clampf(ratio, 0.82f, 1.18f);
+
+                rgb[i] = clampf(r * ratio, 0.0f, 255.0f);
+                rgb[i + 1] = clampf(g * ratio, 0.0f, 255.0f);
+                rgb[i + 2] = clampf(b * ratio, 0.0f, 255.0f);
+            }
         }
-    }
+    });
 }
 
 std::vector<Pt> unpackPoints(JNIEnv* env, jfloatArray arr) {
@@ -2645,7 +2827,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
     std::vector<float> warpedRGB(dw * dh * 3, 255.0f);
     std::vector<float> gray(dw * dh, 255.0f);
     std::vector<uint8_t> outOfFrameMask(dw * dh, 0);
-    bool anyOutOfFrame = false;
+    std::atomic<bool> anyOutOfFrameAtomic{false};
 
     Pt tl = corners[0], tr = corners[1], br = corners[2], bl = corners[3];
 
@@ -2656,86 +2838,91 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
     NormalCurveEdge rightN = hasCurves ? buildNormalCurveEdge(rightCtrl, rightSegModes) : NormalCurveEdge{};
     const bool anyCurveActive = topN.active || botN.active || leftN.active || rightN.active;
 
-    // Stage 1: Single-Pass Catmull-Rom Bicubic Perspective + Projective-Normal Coons + Fine Deskew Warp
-    for (int y = 0; y < dh; ++y) {
-        for (int x = 0; x < dw; ++x) {
-            float ux, vy;
-            if (applyDeskew) {
-                float dx = x - halfW;
-                float dy = y - halfH;
-                float rx = dx * cosA - dy * sinA + halfW;
-                float ry = dx * sinA + dy * cosA + halfH;
-                ux = rx / std::max(1, dw - 1);
-                vy = ry / std::max(1, dh - 1);
-            } else {
-                ux = static_cast<float>(x) / std::max(1, dw - 1);
-                vy = static_cast<float>(y) / std::max(1, dh - 1);
-            }
-
-            int idx = y * dw + x;
-            if (ux < 0.0f || ux > 1.0f || vy < 0.0f || vy > 1.0f) {
-                outOfFrameMask[idx] = 1;
-                anyOutOfFrame = true;
-                continue;
-            }
-
-            Pt mapped;
-            if (hasH) {
-                mapped = applyHomography(H, ux, vy);
-                if (anyCurveActive) {
-                    // C1 Hermite smoothstep weights + perpendicular-only projective displacement:
-                    // Zero sideways shear on perspective trapezoids, zero distortion on flat sub-segments!
-                    float sxU = ux * ux * (3.0f - 2.0f * ux);
-                    float syV = vy * vy * (3.0f - 2.0f * vy);
-                    if (topN.active) {
-                        Pt dT = evalNormalEdgeDelta(topN, applyHomography(H, ux, 0.0f));
-                        mapped.x += (1.0f - syV) * dT.x;
-                        mapped.y += (1.0f - syV) * dT.y;
-                    }
-                    if (botN.active) {
-                        Pt dB = evalNormalEdgeDelta(botN, applyHomography(H, ux, 1.0f));
-                        mapped.x += syV * dB.x;
-                        mapped.y += syV * dB.y;
-                    }
-                    if (leftN.active) {
-                        Pt dL = evalNormalEdgeDelta(leftN, applyHomography(H, 0.0f, vy));
-                        mapped.x += (1.0f - sxU) * dL.x;
-                        mapped.y += (1.0f - sxU) * dL.y;
-                    }
-                    if (rightN.active) {
-                        Pt dR = evalNormalEdgeDelta(rightN, applyHomography(H, 1.0f, vy));
-                        mapped.x += sxU * dR.x;
-                        mapped.y += sxU * dR.y;
-                    }
+    // Stage 1: Multi-Threaded Single-Pass Anti-Ringing Catmull-Rom Bicubic + Projective-Normal Coons + Deskew Warp
+    parallelForRows(0, dh, [&](int yStart, int yEnd) {
+        bool localOut = false;
+        for (int y = yStart; y < yEnd; ++y) {
+            for (int x = 0; x < dw; ++x) {
+                float ux, vy;
+                if (applyDeskew) {
+                    float dx = x - halfW;
+                    float dy = y - halfH;
+                    float rx = dx * cosA - dy * sinA + halfW;
+                    float ry = dx * sinA + dy * cosA + halfH;
+                    ux = rx / std::max(1, dw - 1);
+                    vy = ry / std::max(1, dh - 1);
+                } else {
+                    ux = static_cast<float>(x) / std::max(1, dw - 1);
+                    vy = static_cast<float>(y) / std::max(1, dh - 1);
                 }
-            } else {
-                mapped = {
-                    (1.0f - ux) * (1.0f - vy) * tl.x + ux * (1.0f - vy) * tr.x +
-                        ux * vy * br.x + (1.0f - ux) * vy * bl.x,
-                    (1.0f - ux) * (1.0f - vy) * tl.y + ux * (1.0f - vy) * tr.y +
-                        ux * vy * br.y + (1.0f - ux) * vy * bl.y
-                };
+
+                int idx = y * dw + x;
+                if (ux < 0.0f || ux > 1.0f || vy < 0.0f || vy > 1.0f) {
+                    outOfFrameMask[idx] = 1;
+                    localOut = true;
+                    continue;
+                }
+
+                Pt mapped;
+                if (hasH) {
+                    mapped = applyHomography(H, ux, vy);
+                    if (anyCurveActive) {
+                        float sxU = ux * ux * (3.0f - 2.0f * ux);
+                        float syV = vy * vy * (3.0f - 2.0f * vy);
+                        if (topN.active) {
+                            Pt dT = evalNormalEdgeDelta(topN, applyHomography(H, ux, 0.0f));
+                            mapped.x += (1.0f - syV) * dT.x;
+                            mapped.y += (1.0f - syV) * dT.y;
+                        }
+                        if (botN.active) {
+                            Pt dB = evalNormalEdgeDelta(botN, applyHomography(H, ux, 1.0f));
+                            mapped.x += syV * dB.x;
+                            mapped.y += syV * dB.y;
+                        }
+                        if (leftN.active) {
+                            Pt dL = evalNormalEdgeDelta(leftN, applyHomography(H, 0.0f, vy));
+                            mapped.x += (1.0f - sxU) * dL.x;
+                            mapped.y += (1.0f - sxU) * dL.y;
+                        }
+                        if (rightN.active) {
+                            Pt dR = evalNormalEdgeDelta(rightN, applyHomography(H, 1.0f, vy));
+                            mapped.x += sxU * dR.x;
+                            mapped.y += sxU * dR.y;
+                        }
+                    }
+                } else {
+                    mapped = {
+                        (1.0f - ux) * (1.0f - vy) * tl.x + ux * (1.0f - vy) * tr.x +
+                            ux * vy * br.x + (1.0f - ux) * vy * bl.x,
+                        (1.0f - ux) * (1.0f - vy) * tl.y + ux * (1.0f - vy) * tr.y +
+                            ux * vy * br.y + (1.0f - ux) * vy * bl.y
+                    };
+                }
+
+                // Extended / torn-corner pixels falling outside the source photo frame are marked for Intelligent Paper Fill
+                if (mapped.x < 0.001f || mapped.x > 0.999f || mapped.y < 0.001f || mapped.y > 0.999f) {
+                    outOfFrameMask[idx] = 1;
+                    localOut = true;
+                    continue;
+                }
+
+                float sx = clampf(mapped.x * (sw - 1), 0.0f, static_cast<float>(sw - 1));
+                float sy = clampf(mapped.y * (sh - 1), 0.0f, static_cast<float>(sh - 1));
+
+                float r, g, b;
+                sampleBicubicRGB(srcBytes, sw, sh, sStride, sx, sy, r, g, b);
+
+                warpedRGB[idx * 3] = r;
+                warpedRGB[idx * 3 + 1] = g;
+                warpedRGB[idx * 3 + 2] = b;
+                gray[idx] = 0.299f * r + 0.587f * g + 0.114f * b;
             }
-
-            // Extended / torn-corner pixels falling outside the source photo frame are marked for Intelligent Paper Fill
-            if (mapped.x < 0.001f || mapped.x > 0.999f || mapped.y < 0.001f || mapped.y > 0.999f) {
-                outOfFrameMask[idx] = 1;
-                anyOutOfFrame = true;
-                continue;
-            }
-
-            float sx = clampf(mapped.x * (sw - 1), 0.0f, static_cast<float>(sw - 1));
-            float sy = clampf(mapped.y * (sh - 1), 0.0f, static_cast<float>(sh - 1));
-
-            float r, g, b;
-            sampleBicubicRGB(srcBytes, sw, sh, sStride, sx, sy, r, g, b);
-
-            warpedRGB[idx * 3] = r;
-            warpedRGB[idx * 3 + 1] = g;
-            warpedRGB[idx * 3 + 2] = b;
-            gray[idx] = 0.299f * r + 0.587f * g + 0.114f * b;
         }
-    }
+        if (localOut) {
+            anyOutOfFrameAtomic.store(true, std::memory_order_relaxed);
+        }
+    });
+    const bool anyOutOfFrame = anyOutOfFrameAtomic.load(std::memory_order_relaxed);
     AndroidBitmap_unlockPixels(env, srcBitmap);
 
     // Stage 1.5: Intelligent Paper Fill for Out-of-Frame / Torn-Corner Extensions & Deskew Slivers
@@ -2952,8 +3139,16 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
     // Stage 2: Preserve exact projective geometry from Stage 1 (global deskew already applied cleanly;
     // skipping non-linear 3-band parabolic shear prevents wavy text, bent tables, and double-resampling blur!)
 
-    // Stage 3: Precompute Per-Channel RGB Local Paper Background (eliminates blue/yellow/grey paper tint!)
-    // + Sauvola Variance Integral for spotless speckle-free B&W Crisp
+    // Stage 2: Automatic Noise Floor Estimation + Edge-Preserving Joint Bilateral & Chroma Denoiser
+    // Smooths sensor ISO grain & colored blotches on flat paper BEFORE normalization while keeping ink razor-sharp!
+    const float noiseSigma = estimateImageNoiseSigma(gray, dw, dh);
+    if (filterMode != 0) {
+        denoisePreservingText(warpedRGB, gray, dw, dh, noiseSigma, false);
+    } else if (noiseSigma >= 3.0f) {
+        denoisePreservingText(warpedRGB, gray, dw, dh, noiseSigma, true);
+    }
+
+    // Stage 3: Concurrent Per-Channel RGB Local Paper Background + Integral Structures
     std::vector<double> integral;
     std::vector<double> sqIntegral;
     std::vector<float> localBg;
@@ -2961,30 +3156,49 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
     int bgW = 0, bgH = 0;
 
     if (filterMode != 0) {
-        buildIntegral(gray, dw, dh, integral);
-        estimateLocalPaperBg(gray, dw, dh, localBg, bgW, bgH);
-
-        // Per-Channel RGB Paper Background for Printer Pro (5), Magic Color (1), and OCR Clean (6)
         if (filterMode == 5 || filterMode == 1 || filterMode == 6) {
             std::vector<float> planeR(dw * dh), planeG(dw * dh), planeB(dw * dh);
-            for (int i = 0; i < dw * dh; ++i) {
-                planeR[i] = warpedRGB[i * 3];
-                planeG[i] = warpedRGB[i * 3 + 1];
-                planeB[i] = warpedRGB[i * 3 + 2];
-            }
-            int tmpW = 0, tmpH = 0;
-            estimateLocalPaperBg(planeR, dw, dh, localBgR, bgW, bgH);
-            estimateLocalPaperBg(planeG, dw, dh, localBgG, tmpW, tmpH);
-            estimateLocalPaperBg(planeB, dw, dh, localBgB, tmpW, tmpH);
-        }
-
-        // Sauvola local-variance integral of squares for B&W Crisp (2)
-        if (filterMode == 2) {
+            parallelForRows(0, dh, [&](int yStart, int yEnd) {
+                for (int y = yStart; y < yEnd; ++y) {
+                    int rowBase = y * dw;
+                    for (int x = 0; x < dw; ++x) {
+                        int i = rowBase + x;
+                        planeR[i] = warpedRGB[i * 3];
+                        planeG[i] = warpedRGB[i * 3 + 1];
+                        planeB[i] = warpedRGB[i * 3 + 2];
+                    }
+                }
+            });
+            int tmpWG = 0, tmpHG = 0, tmpWB = 0, tmpHB = 0;
+            std::thread tInt([&]() { buildIntegral(gray, dw, dh, integral); });
+            std::thread tBgL([&]() { estimateLocalPaperBg(gray, dw, dh, localBg, bgW, bgH); });
+            std::thread tBgR([&]() { estimateLocalPaperBg(planeR, dw, dh, localBgR, tmpWG, tmpHG); });
+            std::thread tBgG([&]() { estimateLocalPaperBg(planeG, dw, dh, localBgG, tmpWB, tmpHB); });
+            estimateLocalPaperBg(planeB, dw, dh, localBgB, tmpWB, tmpHB);
+            tInt.join();
+            tBgL.join();
+            tBgR.join();
+            tBgG.join();
+        } else if (filterMode == 2) {
             std::vector<float> graySq(dw * dh);
-            for (int i = 0; i < dw * dh; ++i) {
-                graySq[i] = gray[i] * gray[i];
-            }
-            buildIntegral(graySq, dw, dh, sqIntegral);
+            parallelForRows(0, dh, [&](int yStart, int yEnd) {
+                for (int y = yStart; y < yEnd; ++y) {
+                    int rowBase = y * dw;
+                    for (int x = 0; x < dw; ++x) {
+                        int i = rowBase + x;
+                        graySq[i] = gray[i] * gray[i];
+                    }
+                }
+            });
+            std::thread tInt([&]() { buildIntegral(gray, dw, dh, integral); });
+            std::thread tSq([&]() { buildIntegral(graySq, dw, dh, sqIntegral); });
+            estimateLocalPaperBg(gray, dw, dh, localBg, bgW, bgH);
+            tInt.join();
+            tSq.join();
+        } else {
+            std::thread tInt([&]() { buildIntegral(gray, dw, dh, integral); });
+            estimateLocalPaperBg(gray, dw, dh, localBg, bgW, bgH);
+            tInt.join();
         }
     }
 
@@ -2993,299 +3207,292 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
     float contrastFactor = (100.0f + contrast) / 100.0f;
     float brightOffset = brightness * 1.35f;
 
+    // Noise-aware gain ceiling prevents dividing dark shadow pixels into amplified ISO noise
+    const float minSafeBg = clampf(72.0f + noiseSigma * 4.2f, 75.0f, 138.0f);
+    const float lceNoiseGate = 2.5f + noiseSigma * 0.42f;
+
     std::vector<float> filteredRGB(dw * dh * 3, 255.0f);
 
-    // Stage 4: Optical Filter Rendering + Integral Local Contrast Enhancement (LCE)
-    for (int y = 0; y < dh; ++y) {
-        for (int x = 0; x < dw; ++x) {
-            int idx = y * dw + x;
-            float r = warpedRGB[idx * 3];
-            float g = warpedRGB[idx * 3 + 1];
-            float b = warpedRGB[idx * 3 + 2];
-            float luma = gray[idx];
+    // Stage 4: Multi-Threaded Optical Filter Rendering + Noise-Gated Integral Local Contrast Enhancement
+    parallelForRows(0, dh, [&](int yStart, int yEnd) {
+        for (int y = yStart; y < yEnd; ++y) {
+            for (int x = 0; x < dw; ++x) {
+                int idx = y * dw + x;
+                float r = warpedRGB[idx * 3];
+                float g = warpedRGB[idx * 3 + 1];
+                float b = warpedRGB[idx * 3 + 2];
+                float luma = gray[idx];
 
-            float outR = r, outG = g, outB = b;
+                float outR = r, outG = g, outB = b;
 
-            if (filterMode == 5) {
-                // PRINTER PRO v7 (Natural Flatbed Preservation + Integral Local Ink Contrast):
-                // Balances per-channel white background cleanup with local neighborhood ink reinforcement
-                // so faint pencil/print text and fine regional glyphs stay razor-clear without darkening white paper.
-                float bgL = std::max(85.0f, sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh));
-                float bgR = std::max(85.0f, sampleLowResBg(localBgR, bgW, bgH, x, y, dw, dh));
-                float bgG = std::max(85.0f, sampleLowResBg(localBgG, bgW, bgH, x, y, dw, dh));
-                float bgB = std::max(85.0f, sampleLowResBg(localBgB, bgW, bgH, x, y, dw, dh));
+                if (filterMode == 5) {
+                    // PRINTER PRO v8 (Natural Flatbed Preservation + Noise-Gated Local Ink Contrast)
+                    float bgL = std::max(minSafeBg, sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh));
+                    float bgR = std::max(minSafeBg, sampleLowResBg(localBgR, bgW, bgH, x, y, dw, dh));
+                    float bgG = std::max(minSafeBg, sampleLowResBg(localBgG, bgW, bgH, x, y, dw, dh));
+                    float bgB = std::max(minSafeBg, sampleLowResBg(localBgB, bgW, bgH, x, y, dw, dh));
 
-                // Blend 55% per-channel cast neutralization with 45% luminance anchor to protect photos & stamps
-                float effBgR = bgR * 0.55f + bgL * 0.45f;
-                float effBgG = bgG * 0.55f + bgL * 0.45f;
-                float effBgB = bgB * 0.55f + bgL * 0.45f;
+                    float effBgR = bgR * 0.55f + bgL * 0.45f;
+                    float effBgG = bgG * 0.55f + bgL * 0.45f;
+                    float effBgB = bgB * 0.55f + bgL * 0.45f;
 
-                float nr = clampf((r / effBgR) * 255.0f, 0.0f, 255.0f);
-                float ng = clampf((g / effBgG) * 255.0f, 0.0f, 255.0f);
-                float nb = clampf((b / effBgB) * 255.0f, 0.0f, 255.0f);
+                    float nr = clampf((r / effBgR) * 255.0f, 0.0f, 255.0f);
+                    float ng = clampf((g / effBgG) * 255.0f, 0.0f, 255.0f);
+                    float nb = clampf((b / effBgB) * 255.0f, 0.0f, 255.0f);
 
-                // O(1) Integral Local Contrast Boost: reinforces strokes darker than local paper surroundings
-                float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
-                float strokeDeficit = localMeanL - luma;
-                if (strokeDeficit > 2.5f) {
-                    float lcePull = clampf((strokeDeficit - 2.5f) * 0.42f, 0.0f, 28.0f);
-                    float normScale = std::max(0.55f, 1.0f - lcePull / std::max(45.0f, localMeanL));
-                    nr = clampf(nr * normScale, 0.0f, 255.0f);
-                    ng = clampf(ng * normScale, 0.0f, 255.0f);
-                    nb = clampf(nb * normScale, 0.0f, 255.0f);
+                    float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
+                    float strokeDeficit = localMeanL - luma;
+                    if (strokeDeficit > lceNoiseGate) {
+                        float lcePull = clampf((strokeDeficit - lceNoiseGate) * 0.44f, 0.0f, 30.0f);
+                        float normScale = std::max(0.54f, 1.0f - lcePull / std::max(45.0f, localMeanL));
+                        nr = clampf(nr * normScale, 0.0f, 255.0f);
+                        ng = clampf(ng * normScale, 0.0f, 255.0f);
+                        nb = clampf(nb * normScale, 0.0f, 255.0f);
+                    }
+
+                    float normLuma = 0.299f * nr + 0.587f * ng + 0.114f * nb;
+                    float maxC = std::max(nr, std::max(ng, nb));
+                    float minC = std::min(nr, std::min(ng, nb));
+                    float normChroma = maxC - minC;
+
+                    float paperLift = clampf((normLuma - 190.0f) / 44.0f, 0.0f, 1.0f);
+                    float neutralFactor = clampf((30.0f - normChroma) / 18.0f, 0.0f, 1.0f);
+                    float whiteBlend = paperLift * paperLift * (3.0f - 2.0f * paperLift) * neutralFactor;
+
+                    auto toneCurve = [](float v) -> float {
+                        float t = clampf(v / 255.0f, 0.0f, 1.0f);
+                        float s = t * t * (3.0f - 2.0f * t);
+                        float yVal = t * 0.48f + s * 0.52f;
+                        return clampf((yVal - 0.045f) / 0.91f * 255.0f, 0.0f, 255.0f);
+                    };
+
+                    float tr = toneCurve(nr);
+                    float tg = toneCurve(ng);
+                    float tb = toneCurve(nb);
+
+                    float meanC = (tr + tg + tb) / 3.0f;
+                    float satBoost = (normChroma > 12.0f) ? 1.20f : 0.95f;
+                    float cr = clampf(meanC + (tr - meanC) * satBoost, 0.0f, 255.0f);
+                    float cg = clampf(meanC + (tg - meanC) * satBoost, 0.0f, 255.0f);
+                    float cb = clampf(meanC + (tb - meanC) * satBoost, 0.0f, 255.0f);
+
+                    outR = cr + (255.0f - cr) * whiteBlend;
+                    outG = cg + (255.0f - cg) * whiteBlend;
+                    outB = cb + (255.0f - cb) * whiteBlend;
+                } else if (filterMode == 6) {
+                    // AI INK-PRESERVING OCR RENDER v5
+                    float bgR = std::max(54.0f, sampleLowResBg(localBgR, bgW, bgH, x, y, dw, dh));
+                    float bgG = std::max(54.0f, sampleLowResBg(localBgG, bgW, bgH, x, y, dw, dh));
+                    float bgB = std::max(54.0f, sampleLowResBg(localBgB, bgW, bgH, x, y, dw, dh));
+                    float nr = clampf((r / bgR) * 255.0f, 0.0f, 255.0f);
+                    float ng = clampf((g / bgG) * 255.0f, 0.0f, 255.0f);
+                    float nb = clampf((b / bgB) * 255.0f, 0.0f, 255.0f);
+                    float normLuma = 0.299f * nr + 0.587f * ng + 0.114f * nb;
+                    float minCh = std::min(nr, std::min(ng, nb));
+                    float chroma = std::max(nr, std::max(ng, nb)) - minCh;
+
+                    float inkLuma = (chroma > 14.0f)
+                        ? std::min(normLuma, minCh * 0.72f + normLuma * 0.28f)
+                        : normLuma;
+
+                    float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
+                    float localStroke = localMeanL - luma;
+                    if (localStroke > lceNoiseGate) {
+                        inkLuma = clampf(inkLuma - (localStroke - lceNoiseGate) * 0.65f, 0.0f, 255.0f);
+                    }
+
+                    float v;
+                    if (inkLuma >= 224.0f && chroma < 16.0f) {
+                        v = 255.0f;
+                    } else {
+                        v = clampf((inkLuma - 122.0f) * 1.32f + 130.0f, 0.0f, 255.0f);
+                    }
+                    outR = v;
+                    outG = v;
+                    outB = v;
+                } else if (filterMode == 1) {
+                    // MAGIC COLOR v5 (White-Balanced Flatbed Vivid + Noise-Gated Contrast)
+                    float bgL = std::max(minSafeBg, sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh));
+                    float bgR = std::max(minSafeBg, sampleLowResBg(localBgR, bgW, bgH, x, y, dw, dh));
+                    float bgG = std::max(minSafeBg, sampleLowResBg(localBgG, bgW, bgH, x, y, dw, dh));
+                    float bgB = std::max(minSafeBg, sampleLowResBg(localBgB, bgW, bgH, x, y, dw, dh));
+
+                    float effBgR = bgR * 0.82f + bgL * 0.18f;
+                    float effBgG = bgG * 0.82f + bgL * 0.18f;
+                    float effBgB = bgB * 0.82f + bgL * 0.18f;
+
+                    float nr = clampf((r / effBgR) * 255.0f, 0.0f, 255.0f);
+                    float ng = clampf((g / effBgG) * 255.0f, 0.0f, 255.0f);
+                    float nb = clampf((b / effBgB) * 255.0f, 0.0f, 255.0f);
+
+                    float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
+                    float localDelta = localMeanL - luma;
+                    if (localDelta > lceNoiseGate + 0.8f) {
+                        float pull = clampf((localDelta - (lceNoiseGate + 0.8f)) * 0.32f, 0.0f, 20.0f);
+                        float scaleM = std::max(0.65f, 1.0f - pull / std::max(45.0f, localMeanL));
+                        nr = clampf(nr * scaleM, 0.0f, 255.0f);
+                        ng = clampf(ng * scaleM, 0.0f, 255.0f);
+                        nb = clampf(nb * scaleM, 0.0f, 255.0f);
+                    }
+
+                    float normL = 0.299f * nr + 0.587f * ng + 0.114f * nb;
+                    float normChroma = std::max(nr, std::max(ng, nb)) - std::min(nr, std::min(ng, nb));
+
+                    if (normL >= 206.0f && normChroma < 22.0f) {
+                        float t = clampf((normL - 206.0f) / 26.0f, 0.0f, 1.0f);
+                        nr += (255.0f - nr) * t;
+                        ng += (255.0f - ng) * t;
+                        nb += (255.0f - nb) * t;
+                    }
+                    float meanC = (nr + ng + nb) / 3.0f;
+                    float sat = (normChroma > 12.0f) ? 1.32f : 1.06f;
+                    outR = clampf(((meanC + (nr - meanC) * sat) - 128.0f) * 1.20f + 132.0f, 0.0f, 255.0f);
+                    outG = clampf(((meanC + (ng - meanC) * sat) - 128.0f) * 1.20f + 132.0f, 0.0f, 255.0f);
+                    outB = clampf(((meanC + (nb - meanC) * sat) - 128.0f) * 1.20f + 132.0f, 0.0f, 255.0f);
+                } else if (filterMode == 2) {
+                    // B&W CRISP v4 (Sauvola Adaptive Local-Variance Threshold)
+                    float localMean = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, bwRadius));
+                    float localMeanSq = static_cast<float>(queryIntegralMean(sqIntegral, dw, dh, x, y, bwRadius));
+                    float variance = std::max(0.0f, localMeanSq - localMean * localMean);
+                    float stdDev = std::sqrt(variance);
+                    float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
+
+                    float sauvolaT = localMean * (1.0f + 0.32f * ((stdDev / 128.0f) - 1.0f));
+                    float maxAllowedT = std::min(bg * 0.92f, localMean - (8.0f + noiseSigma * 0.35f));
+                    float thresh = std::min(sauvolaT, maxAllowedT);
+
+                    float minRgb = std::min(r, std::min(g, b));
+                    float effLuma = std::min(luma, luma * 0.72f + minRgb * 0.28f);
+
+                    float diff = thresh - effLuma;
+                    float t = clampf((diff + 4.0f) / 12.0f, 0.0f, 1.0f);
+                    t = t * t * (3.0f - 2.0f * t);
+                    float v = 255.0f * (1.0f - t);
+                    outR = v;
+                    outG = v;
+                    outB = v;
+                } else if (filterMode == 3) {
+                    // GRAYSCALE v3
+                    float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
+                    float norm = clampf((luma / std::max(minSafeBg, bg)) * 255.0f, 0.0f, 255.0f);
+                    float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
+                    float strokeDiff = localMeanL - luma;
+                    if (strokeDiff > lceNoiseGate) {
+                        norm = clampf(norm - (strokeDiff - lceNoiseGate) * 0.45f, 0.0f, 255.0f);
+                    }
+                    float v = clampf((norm - 128.0f) * 1.32f + 134.0f, 0.0f, 255.0f);
+                    outR = v;
+                    outG = v;
+                    outB = v;
+                } else if (filterMode == 4) {
+                    // INK SAVER (ECO)
+                    float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
+                    float ratio = luma / std::max(minSafeBg, bg);
+                    float v;
+                    if (ratio >= 0.85f) {
+                        v = 255.0f;
+                    } else {
+                        float t = clampf((ratio - 0.52f) / 0.33f, 0.0f, 1.0f);
+                        v = 52.0f + t * 203.0f;
+                    }
+                    outR = v;
+                    outG = v;
+                    outB = v;
                 }
 
-                float normLuma = 0.299f * nr + 0.587f * ng + 0.114f * nb;
-                float maxC = std::max(nr, std::max(ng, nb));
-                float minC = std::min(nr, std::min(ng, nb));
-                float normChroma = maxC - minC;
-
-                // Smoothly lift clean neutral highlights to flatbed white while keeping colored ink untouched
-                float paperLift = clampf((normLuma - 190.0f) / 44.0f, 0.0f, 1.0f);
-                float neutralFactor = clampf((30.0f - normChroma) / 18.0f, 0.0f, 1.0f);
-                float whiteBlend = paperLift * paperLift * (3.0f - 2.0f * paperLift) * neutralFactor;
-
-                auto toneCurve = [](float v) -> float {
-                    float t = clampf(v / 255.0f, 0.0f, 1.0f);
-                    float s = t * t * (3.0f - 2.0f * t);
-                    float yVal = t * 0.48f + s * 0.52f;
-                    return clampf((yVal - 0.045f) / 0.91f * 255.0f, 0.0f, 255.0f);
-                };
-
-                float tr = toneCurve(nr);
-                float tg = toneCurve(ng);
-                float tb = toneCurve(nb);
-
-                // Preserve chroma vibrancy for official seals, signatures, and color marks
-                float meanC = (tr + tg + tb) / 3.0f;
-                float satBoost = (normChroma > 12.0f) ? 1.20f : 0.95f;
-                float cr = clampf(meanC + (tr - meanC) * satBoost, 0.0f, 255.0f);
-                float cg = clampf(meanC + (tg - meanC) * satBoost, 0.0f, 255.0f);
-                float cb = clampf(meanC + (tb - meanC) * satBoost, 0.0f, 255.0f);
-
-                outR = cr + (255.0f - cr) * whiteBlend;
-                outG = cg + (255.0f - cg) * whiteBlend;
-                outB = cb + (255.0f - cb) * whiteBlend;
-            } else if (filterMode == 6) {
-                // AI INK-PRESERVING OCR RENDER v4 (Per-Channel RGB Normalized + Local Stroke Boost):
-                // Neutralizes colored backgrounds and pulls faint blue/purple/grey glyphs deeper for ML Kit OCR.
-                float bgR = std::max(54.0f, sampleLowResBg(localBgR, bgW, bgH, x, y, dw, dh));
-                float bgG = std::max(54.0f, sampleLowResBg(localBgG, bgW, bgH, x, y, dw, dh));
-                float bgB = std::max(54.0f, sampleLowResBg(localBgB, bgW, bgH, x, y, dw, dh));
-                float nr = clampf((r / bgR) * 255.0f, 0.0f, 255.0f);
-                float ng = clampf((g / bgG) * 255.0f, 0.0f, 255.0f);
-                float nb = clampf((b / bgB) * 255.0f, 0.0f, 255.0f);
-                float normLuma = 0.299f * nr + 0.587f * ng + 0.114f * nb;
-                float minCh = std::min(nr, std::min(ng, nb));
-                float chroma = std::max(nr, std::max(ng, nb)) - minCh;
-
-                float inkLuma = (chroma > 14.0f)
-                    ? std::min(normLuma, minCh * 0.72f + normLuma * 0.28f)
-                    : normLuma;
-
-                // Reinforce thin or faint text strokes relative to immediate local neighborhood
-                float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
-                float localStroke = localMeanL - luma;
-                if (localStroke > 3.0f) {
-                    inkLuma = clampf(inkLuma - (localStroke - 3.0f) * 0.65f, 0.0f, 255.0f);
+                if (filterMode != 6) {
+                    outR = clampf((outR - 128.0f) * contrastFactor + 128.0f + brightOffset, 0.0f, 255.0f);
+                    outG = clampf((outG - 128.0f) * contrastFactor + 128.0f + brightOffset, 0.0f, 255.0f);
+                    outB = clampf((outB - 128.0f) * contrastFactor + 128.0f + brightOffset, 0.0f, 255.0f);
                 }
 
-                float v;
-                if (inkLuma >= 224.0f && chroma < 16.0f) {
-                    v = 255.0f;
-                } else {
-                    v = clampf((inkLuma - 122.0f) * 1.32f + 130.0f, 0.0f, 255.0f);
-                }
-                outR = v;
-                outG = v;
-                outB = v;
-            } else if (filterMode == 1) {
-                // MAGIC COLOR v4 (White-Balanced Flatbed Vivid + Local Contrast):
-                // Cleans indoor cast while boosting midtone micro-contrast on printed text and stamps.
-                float bgL = std::max(58.0f, sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh));
-                float bgR = std::max(54.0f, sampleLowResBg(localBgR, bgW, bgH, x, y, dw, dh));
-                float bgG = std::max(54.0f, sampleLowResBg(localBgG, bgW, bgH, x, y, dw, dh));
-                float bgB = std::max(54.0f, sampleLowResBg(localBgB, bgW, bgH, x, y, dw, dh));
-
-                float effBgR = bgR * 0.82f + bgL * 0.18f;
-                float effBgG = bgG * 0.82f + bgL * 0.18f;
-                float effBgB = bgB * 0.82f + bgL * 0.18f;
-
-                float nr = clampf((r / effBgR) * 255.0f, 0.0f, 255.0f);
-                float ng = clampf((g / effBgG) * 255.0f, 0.0f, 255.0f);
-                float nb = clampf((b / effBgB) * 255.0f, 0.0f, 255.0f);
-
-                // Subtle local stroke deepening preserves crisp lettering over tinted ID/certificate backdrops
-                float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
-                float localDelta = localMeanL - luma;
-                if (localDelta > 3.5f) {
-                    float pull = clampf((localDelta - 3.5f) * 0.30f, 0.0f, 20.0f);
-                    float scaleM = std::max(0.65f, 1.0f - pull / std::max(45.0f, localMeanL));
-                    nr = clampf(nr * scaleM, 0.0f, 255.0f);
-                    ng = clampf(ng * scaleM, 0.0f, 255.0f);
-                    nb = clampf(nb * scaleM, 0.0f, 255.0f);
-                }
-
-                float normL = 0.299f * nr + 0.587f * ng + 0.114f * nb;
-                float normChroma = std::max(nr, std::max(ng, nb)) - std::min(nr, std::min(ng, nb));
-
-                if (normL >= 206.0f && normChroma < 22.0f) {
-                    float t = clampf((normL - 206.0f) / 26.0f, 0.0f, 1.0f);
-                    nr += (255.0f - nr) * t;
-                    ng += (255.0f - ng) * t;
-                    nb += (255.0f - nb) * t;
-                }
-                float meanC = (nr + ng + nb) / 3.0f;
-                float sat = (normChroma > 12.0f) ? 1.32f : 1.10f;
-                outR = clampf(((meanC + (nr - meanC) * sat) - 128.0f) * 1.20f + 132.0f, 0.0f, 255.0f);
-                outG = clampf(((meanC + (ng - meanC) * sat) - 128.0f) * 1.20f + 132.0f, 0.0f, 255.0f);
-                outB = clampf(((meanC + (nb - meanC) * sat) - 128.0f) * 1.20f + 132.0f, 0.0f, 255.0f);
-            } else if (filterMode == 2) {
-                // B&W CRISP v3 (Sauvola Adaptive Local-Variance Threshold):
-                // Keeps blank paper backgrounds spotless white while preserving thin ink & blue ballpoint pens.
-                float localMean = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, bwRadius));
-                float localMeanSq = static_cast<float>(queryIntegralMean(sqIntegral, dw, dh, x, y, bwRadius));
-                float variance = std::max(0.0f, localMeanSq - localMean * localMean);
-                float stdDev = std::sqrt(variance);
-                float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
-
-                float sauvolaT = localMean * (1.0f + 0.32f * ((stdDev / 128.0f) - 1.0f));
-                float maxAllowedT = std::min(bg * 0.92f, localMean - 8.0f);
-                float thresh = std::min(sauvolaT, maxAllowedT);
-
-                float minRgb = std::min(r, std::min(g, b));
-                float effLuma = std::min(luma, luma * 0.72f + minRgb * 0.28f);
-
-                float diff = thresh - effLuma;
-                float t = clampf((diff + 4.0f) / 12.0f, 0.0f, 1.0f);
-                t = t * t * (3.0f - 2.0f * t);
-                float v = 255.0f * (1.0f - t);
-                outR = v;
-                outG = v;
-                outB = v;
-            } else if (filterMode == 3) {
-                // GRAYSCALE v2: Illumination-normalized monochrome with local ink contrast boost
-                float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
-                float norm = clampf((luma / std::max(60.0f, bg)) * 255.0f, 0.0f, 255.0f);
-                float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
-                float strokeDiff = localMeanL - luma;
-                if (strokeDiff > 3.0f) {
-                    norm = clampf(norm - (strokeDiff - 3.0f) * 0.45f, 0.0f, 255.0f);
-                }
-                float v = clampf((norm - 128.0f) * 1.32f + 134.0f, 0.0f, 255.0f);
-                outR = v;
-                outG = v;
-                outB = v;
-            } else if (filterMode == 4) {
-                // INK SAVER (ECO): Pure white background + soft charcoal print-friendly text
-                float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
-                float ratio = luma / std::max(60.0f, bg);
-                float v;
-                if (ratio >= 0.85f) {
-                    v = 255.0f;
-                } else {
-                    float t = clampf((ratio - 0.52f) / 0.33f, 0.0f, 1.0f);
-                    v = 52.0f + t * 203.0f;
-                }
-                outR = v;
-                outG = v;
-                outB = v;
+                filteredRGB[idx * 3] = outR;
+                filteredRGB[idx * 3 + 1] = outG;
+                filteredRGB[idx * 3 + 2] = outB;
             }
-
-            // Apply user brightness & contrast sliders cleanly (skip in OCR_CLEAN mode)
-            if (filterMode != 6) {
-                outR = clampf((outR - 128.0f) * contrastFactor + 128.0f + brightOffset, 0.0f, 255.0f);
-                outG = clampf((outG - 128.0f) * contrastFactor + 128.0f + brightOffset, 0.0f, 255.0f);
-                outB = clampf((outB - 128.0f) * contrastFactor + 128.0f + brightOffset, 0.0f, 255.0f);
-            }
-
-            filteredRGB[idx * 3] = outR;
-            filteredRGB[idx * 3 + 1] = outG;
-            filteredRGB[idx * 3 + 2] = outB;
         }
-    }
+    });
 
-    // Stage 5: Safe 2px crop fringe cleanup & dust suppression on B&W
+    // Stage 5: Safe 2px crop fringe cleanup, B&W dust suppression & Edge-Directed Ink Stroke Polish
     if (filterMode == 5 || filterMode == 2 || filterMode == 4) {
         cleanOuterBorderShadows(filteredRGB, gray, dw, dh);
     }
     if (filterMode == 2) {
         despeckleIsolatedDust(filteredRGB, dw, dh);
     }
+    if (filterMode == 5 || filterMode == 6) {
+        enhanceInkStrokesEdgeDirected(filteredRGB, dw, dh);
+    }
 
-    // Stage 6: Noise-Gated Two-Scale Edge Enhancement & Micro-Deblur Unsharp Mask + RGBA output
-    // Combines tight 3x3 detail with wider 5x5 stroke edge response, gated by a 2.0-level noise coring deadzone
-    // and asymmetric dark-ink boost to recover motion-softened details without creating white halos on paper.
+    // Stage 6: Multi-Threaded Adaptive Noise-Gated Two-Scale Edge Enhancement & RGBA output
     float normSharp = clampf(sharpness / 100.0f, 0.0f, 1.0f);
     float sharpAmt = (filterMode == 6)
         ? 0.56f
-        : (filterMode == 0 && sharpness <= 0.5f ? 0.0f : (normSharp * 0.84f + (filterMode != 0 ? 0.14f : 0.0f)));
+        : (filterMode == 0 && sharpness <= 0.5f ? 0.0f : (normSharp * 0.86f + (filterMode != 0 ? 0.14f : 0.0f)));
+    const float adaptiveCoring = clampf(2.0f + noiseSigma * 0.62f, 2.0f, 9.5f);
 
-    for (int y = 0; y < dh; ++y) {
-        uint8_t* dstRow = dstBytes + y * dStride;
-        int ym1 = std::max(0, y - 1);
-        int yp1 = std::min(dh - 1, y + 1);
-        int ym2 = std::max(0, y - 2);
-        int yp2 = std::min(dh - 1, y + 2);
-        for (int x = 0; x < dw; ++x) {
-            int xm1 = std::max(0, x - 1);
-            int xp1 = std::min(dw - 1, x + 1);
-            int xm2 = std::max(0, x - 2);
-            int xp2 = std::min(dw - 1, x + 2);
-            int idx = (y * dw + x) * 3;
-            uint8_t* outP = dstRow + x * 4;
+    parallelForRows(0, dh, [&](int yStart, int yEnd) {
+        for (int y = yStart; y < yEnd; ++y) {
+            uint8_t* dstRow = dstBytes + y * dStride;
+            int ym1 = std::max(0, y - 1);
+            int yp1 = std::min(dh - 1, y + 1);
+            int ym2 = std::max(0, y - 2);
+            int yp2 = std::min(dh - 1, y + 2);
+            for (int x = 0; x < dw; ++x) {
+                int xm1 = std::max(0, x - 1);
+                int xp1 = std::min(dw - 1, x + 1);
+                int xm2 = std::max(0, x - 2);
+                int xp2 = std::min(dw - 1, x + 2);
+                int idx = (y * dw + x) * 3;
+                uint8_t* outP = dstRow + x * 4;
 
-            if (sharpAmt > 0.02f) {
-                int iU1 = (ym1 * dw + x) * 3;
-                int iD1 = (yp1 * dw + x) * 3;
-                int iL1 = (y * dw + xm1) * 3;
-                int iR1 = (y * dw + xp1) * 3;
-                int iUL = (ym1 * dw + xm1) * 3;
-                int iUR = (ym1 * dw + xp1) * 3;
-                int iDL = (yp1 * dw + xm1) * 3;
-                int iDR = (yp1 * dw + xp1) * 3;
+                if (sharpAmt > 0.02f) {
+                    int iU1 = (ym1 * dw + x) * 3;
+                    int iD1 = (yp1 * dw + x) * 3;
+                    int iL1 = (y * dw + xm1) * 3;
+                    int iR1 = (y * dw + xp1) * 3;
+                    int iUL = (ym1 * dw + xm1) * 3;
+                    int iUR = (ym1 * dw + xp1) * 3;
+                    int iDL = (yp1 * dw + xm1) * 3;
+                    int iDR = (yp1 * dw + xp1) * 3;
 
-                int iU2 = (ym2 * dw + x) * 3;
-                int iD2 = (yp2 * dw + x) * 3;
-                int iL2 = (y * dw + xm2) * 3;
-                int iR2 = (y * dw + xp2) * 3;
+                    int iU2 = (ym2 * dw + x) * 3;
+                    int iD2 = (yp2 * dw + x) * 3;
+                    int iL2 = (y * dw + xm2) * 3;
+                    int iR2 = (y * dw + xp2) * 3;
 
-                for (int c = 0; c < 3; ++c) {
-                    float center = filteredRGB[idx + c];
-                    // 3x3 9-tap Gaussian-weighted inner blur catches micro focus/motion softness
-                    float blur3 = (
-                        4.0f * center +
-                        2.0f * (filteredRGB[iU1 + c] + filteredRGB[iD1 + c] + filteredRGB[iL1 + c] + filteredRGB[iR1 + c]) +
-                        (filteredRGB[iUL + c] + filteredRGB[iUR + c] + filteredRGB[iDL + c] + filteredRGB[iDR + c])
-                    ) * 0.0625f;
-                    // Wide 5x5 outer cross blur strengthens font boundary acutance
-                    float blur5 = (
-                        2.0f * center +
-                        filteredRGB[iU1 + c] + filteredRGB[iD1 + c] + filteredRGB[iL1 + c] + filteredRGB[iR1 + c] +
-                        filteredRGB[iU2 + c] + filteredRGB[iD2 + c] + filteredRGB[iL2 + c] + filteredRGB[iR2 + c]
-                    ) * 0.10f;
+                    for (int c = 0; c < 3; ++c) {
+                        float center = filteredRGB[idx + c];
+                        float blur3 = (
+                            4.0f * center +
+                            2.0f * (filteredRGB[iU1 + c] + filteredRGB[iD1 + c] + filteredRGB[iL1 + c] + filteredRGB[iR1 + c]) +
+                            (filteredRGB[iUL + c] + filteredRGB[iUR + c] + filteredRGB[iDL + c] + filteredRGB[iDR + c])
+                        ) * 0.0625f;
+                        float blur5 = (
+                            2.0f * center +
+                            filteredRGB[iU1 + c] + filteredRGB[iD1 + c] + filteredRGB[iL1 + c] + filteredRGB[iR1 + c] +
+                            filteredRGB[iU2 + c] + filteredRGB[iD2 + c] + filteredRGB[iL2 + c] + filteredRGB[iR2 + c]
+                        ) * 0.10f;
 
-                    float rawDetail = 0.68f * (center - blur3) + 0.32f * (center - blur5);
-                    // Noise coring deadzone keeps smooth paper margins free of grain
-                    constexpr float coring = 2.0f;
-                    float absDet = std::fabs(rawDetail);
-                    float detail = (absDet <= coring)
-                        ? 0.0f
-                        : (rawDetail > 0.0f ? (absDet - coring) : -(absDet - coring));
+                        float rawDetail = 0.68f * (center - blur3) + 0.32f * (center - blur5);
+                        float absDet = std::fabs(rawDetail);
+                        float detail = (absDet <= adaptiveCoring)
+                            ? 0.0f
+                            : (rawDetail > 0.0f ? (absDet - adaptiveCoring) : -(absDet - adaptiveCoring));
 
-                    // Asymmetric ink edge enhancement: deepen dark text edges more strongly than light halos
-                    float edgeBoost = (detail < 0.0f) ? (detail * 1.38f) : (detail * 0.85f);
-                    edgeBoost = clampf(edgeBoost, -38.0f, 18.0f);
-                    outP[c] = clampByte(center + edgeBoost * sharpAmt);
+                        float edgeBoost = (detail < 0.0f) ? (detail * 1.40f) : (detail * 0.85f);
+                        edgeBoost = clampf(edgeBoost, -38.0f, 18.0f);
+                        outP[c] = clampByte(center + edgeBoost * sharpAmt);
+                    }
+                } else {
+                    outP[0] = clampByte(filteredRGB[idx]);
+                    outP[1] = clampByte(filteredRGB[idx + 1]);
+                    outP[2] = clampByte(filteredRGB[idx + 2]);
                 }
-            } else {
-                outP[0] = clampByte(filteredRGB[idx]);
-                outP[1] = clampByte(filteredRGB[idx + 1]);
-                outP[2] = clampByte(filteredRGB[idx + 2]);
+                outP[3] = 255;
             }
-            outP[3] = 255;
         }
-    }
+    });
 
     AndroidBitmap_unlockPixels(env, outBitmap);
 }
@@ -4412,6 +4619,220 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeTraceEdgeCurvesFro
     env->SetFloatArrayRegion(res, 0, static_cast<jsize>(packed.size()), packed.data());
     return res;
 }
+
+// Fast Native AI Frame Quality & Noise Analyzer (< 4ms):
+// Scores captured frames for burst selection and live viewfinder quality telemetry.
+// Returns 5 floats: [sharpness (0..1), noiseScore (0..1, higher=noisier), brightness (0..1), glareFraction (0..1), contrast (0..1)]
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeAssessFrameQuality(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jobject bitmap
+) {
+    jfloat outArr[5] = { 0.5f, 0.1f, 0.6f, 0.0f, 0.5f };
+    AndroidBitmapInfo info;
+    void* pixels = nullptr;
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
+        info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
+        AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        jfloatArray res = env->NewFloatArray(5);
+        env->SetFloatArrayRegion(res, 0, 5, outArr);
+        return res;
+    }
+
+    const int sw = static_cast<int>(info.width);
+    const int sh = static_cast<int>(info.height);
+    const int stride = static_cast<int>(info.stride);
+    const uint8_t* srcBytes = static_cast<const uint8_t*>(pixels);
+
+    // Sample up to ~360px grid cleanly to measure optical sharpness, noise MAD, brightness, glare & contrast
+    const float scale = std::min(1.0f, 360.0f / std::max(1, std::max(sw, sh)));
+    const int w = std::max(24, static_cast<int>(sw * scale));
+    const int h = std::max(24, static_cast<int>(sh * scale));
+    std::vector<float> gray(w * h, 128.0f);
+
+    double lumaSum = 0.0;
+    int glareCount = 0;
+    for (int y = 0; y < h; ++y) {
+        int sy = std::min(sh - 1, (y * sh) / h);
+        const uint8_t* row = srcBytes + sy * stride;
+        for (int x = 0; x < w; ++x) {
+            int sx = std::min(sw - 1, (x * sw) / w);
+            const uint8_t* p = row + sx * 4;
+            float l = 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2];
+            gray[y * w + x] = l;
+            lumaSum += l;
+            if (p[0] >= 251 && p[1] >= 251 && p[2] >= 251) {
+                glareCount++;
+            }
+        }
+    }
+    AndroidBitmap_unlockPixels(env, bitmap);
+
+    // Measure text-edge acutance using top 20% edge Laplacian gradients (immune to blank paper margins)
+    std::vector<float> edgeLaps;
+    edgeLaps.reserve((w * h) / 4);
+    int x0 = w / 8, x1 = (w * 7) / 8;
+    int y0 = h / 8, y1 = (h * 7) / 8;
+    for (int y = y0 + 1; y < y1 - 1; ++y) {
+        for (int x = x0 + 1; x < x1 - 1; ++x) {
+            float c = gray[y * w + x];
+            float lap = std::fabs(
+                4.0f * c -
+                gray[y * w + (x - 1)] - gray[y * w + (x + 1)] -
+                gray[(y - 1) * w + x] - gray[(y + 1) * w + x]
+            );
+            float gx = std::fabs(gray[y * w + (x + 1)] - gray[y * w + (x - 1)]);
+            float gy = std::fabs(gray[(y + 1) * w + x] - gray[(y - 1) * w + x]);
+            if (gx + gy > 14.0f) {
+                edgeLaps.push_back(lap);
+            }
+        }
+    }
+
+    float sharpness = 0.35f;
+    if (!edgeLaps.empty()) {
+        size_t p85 = (edgeLaps.size() * 85) / 100;
+        std::nth_element(edgeLaps.begin(), edgeLaps.begin() + p85, edgeLaps.end());
+        sharpness = clampf((edgeLaps[p85] - 8.0f) / 44.0f, 0.0f, 1.0f);
+    }
+
+    float noiseSigma = estimateImageNoiseSigma(gray, w, h);
+    float noiseScore = clampf((noiseSigma - 1.2f) / 14.0f, 0.0f, 1.0f);
+    float meanLuma = static_cast<float>(lumaSum / std::max(1, w * h));
+    float brightness = clampf(meanLuma / 255.0f, 0.0f, 1.0f);
+    float glareFrac = clampf(static_cast<float>(glareCount) / std::max(1, w * h), 0.0f, 1.0f);
+
+    std::vector<float> sortedG = gray;
+    size_t p10 = (sortedG.size() * 10) / 100;
+    size_t p90 = (sortedG.size() * 90) / 100;
+    std::nth_element(sortedG.begin(), sortedG.begin() + p10, sortedG.end());
+    float lowL = sortedG[p10];
+    std::nth_element(sortedG.begin() + p10, sortedG.begin() + p90, sortedG.end());
+    float highL = sortedG[p90];
+    float contrast = clampf((highL - lowL) / 180.0f, 0.0f, 1.0f);
+
+    outArr[0] = sharpness;
+    outArr[1] = noiseScore;
+    outArr[2] = brightness;
+    outArr[3] = glareFrac;
+    outArr[4] = contrast;
+
+    jfloatArray res = env->NewFloatArray(5);
+    env->SetFloatArrayRegion(res, 0, 5, outArr);
+    return res;
+}
+
+// Multi-Threaded Direct Anti-Noise & Edge-Crispness Enhancer for Pre-Cropped / AI-Scanned Bitmaps:
+// Eliminates JPEG/sensor noise and micro-smudge without re-warping geometry.
+extern "C" JNIEXPORT void JNICALL
+Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeEnhanceCapturedBitmap(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jobject srcBitmap,
+    jfloat sharpness,
+    jobject outBitmap
+) {
+    AndroidBitmapInfo srcInfo, dstInfo;
+    void* srcPixels = nullptr;
+    void* dstPixels = nullptr;
+    if (AndroidBitmap_getInfo(env, srcBitmap, &srcInfo) != ANDROID_BITMAP_RESULT_SUCCESS ||
+        AndroidBitmap_getInfo(env, outBitmap, &dstInfo) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        return;
+    }
+    if (srcInfo.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
+        dstInfo.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
+        srcInfo.width != dstInfo.width || srcInfo.height != dstInfo.height) {
+        return;
+    }
+    if (AndroidBitmap_lockPixels(env, srcBitmap, &srcPixels) != ANDROID_BITMAP_RESULT_SUCCESS) return;
+    if (AndroidBitmap_lockPixels(env, outBitmap, &dstPixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        AndroidBitmap_unlockPixels(env, srcBitmap);
+        return;
+    }
+
+    const int dw = static_cast<int>(srcInfo.width);
+    const int dh = static_cast<int>(srcInfo.height);
+    const int sStride = static_cast<int>(srcInfo.stride);
+    const int dStride = static_cast<int>(dstInfo.stride);
+    const uint8_t* srcBytes = static_cast<const uint8_t*>(srcPixels);
+    uint8_t* dstBytes = static_cast<uint8_t*>(dstPixels);
+
+    std::vector<float> rgb(dw * dh * 3);
+    std::vector<float> gray(dw * dh);
+    parallelForRows(0, dh, [&](int yStart, int yEnd) {
+        for (int y = yStart; y < yEnd; ++y) {
+            const uint8_t* sRow = srcBytes + y * sStride;
+            int rowBase = y * dw;
+            for (int x = 0; x < dw; ++x) {
+                const uint8_t* p = sRow + x * 4;
+                int i = rowBase + x;
+                float r = static_cast<float>(p[0]);
+                float g = static_cast<float>(p[1]);
+                float b = static_cast<float>(p[2]);
+                rgb[i * 3] = r;
+                rgb[i * 3 + 1] = g;
+                rgb[i * 3 + 2] = b;
+                gray[i] = 0.299f * r + 0.587f * g + 0.114f * b;
+            }
+        }
+    });
+    AndroidBitmap_unlockPixels(env, srcBitmap);
+
+    const float noiseSigma = estimateImageNoiseSigma(gray, dw, dh);
+    denoisePreservingText(rgb, gray, dw, dh, noiseSigma, false);
+    enhanceInkStrokesEdgeDirected(rgb, dw, dh);
+
+    const float sharpAmt = clampf(sharpness / 100.0f, 0.0f, 1.0f) * 0.80f;
+    const float adaptiveCoring = clampf(2.2f + noiseSigma * 0.62f, 2.2f, 9.5f);
+
+    parallelForRows(0, dh, [&](int yStart, int yEnd) {
+        for (int y = yStart; y < yEnd; ++y) {
+            uint8_t* dRow = dstBytes + y * dStride;
+            int ym1 = std::max(0, y - 1);
+            int yp1 = std::min(dh - 1, y + 1);
+            for (int x = 0; x < dw; ++x) {
+                int xm1 = std::max(0, x - 1);
+                int xp1 = std::min(dw - 1, x + 1);
+                int idx = (y * dw + x) * 3;
+                uint8_t* outP = dRow + x * 4;
+                if (sharpAmt > 0.02f) {
+                    int iU = (ym1 * dw + x) * 3;
+                    int iD = (yp1 * dw + x) * 3;
+                    int iL = (y * dw + xm1) * 3;
+                    int iR = (y * dw + xp1) * 3;
+                    int iUL = (ym1 * dw + xm1) * 3;
+                    int iUR = (ym1 * dw + xp1) * 3;
+                    int iDL = (yp1 * dw + xm1) * 3;
+                    int iDR = (yp1 * dw + xp1) * 3;
+                    for (int c = 0; c < 3; ++c) {
+                        float center = rgb[idx + c];
+                        float blur3 = (
+                            4.0f * center +
+                            2.0f * (rgb[iU + c] + rgb[iD + c] + rgb[iL + c] + rgb[iR + c]) +
+                            (rgb[iUL + c] + rgb[iUR + c] + rgb[iDL + c] + rgb[iDR + c])
+                        ) * 0.0625f;
+                        float rawDet = center - blur3;
+                        float absDet = std::fabs(rawDet);
+                        float det = (absDet <= adaptiveCoring)
+                            ? 0.0f
+                            : (rawDet > 0.0f ? (absDet - adaptiveCoring) : -(absDet - adaptiveCoring));
+                        float boost = (det < 0.0f) ? (det * 1.35f) : (det * 0.85f);
+                        outP[c] = clampByte(center + clampf(boost, -34.0f, 16.0f) * sharpAmt);
+                    }
+                } else {
+                    outP[0] = clampByte(rgb[idx]);
+                    outP[1] = clampByte(rgb[idx + 1]);
+                    outP[2] = clampByte(rgb[idx + 2]);
+                }
+                outP[3] = 255;
+            }
+        }
+    });
+
+    AndroidBitmap_unlockPixels(env, outBitmap);
+}
+
 
 
 

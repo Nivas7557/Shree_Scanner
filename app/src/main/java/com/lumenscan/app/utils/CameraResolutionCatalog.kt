@@ -5,6 +5,7 @@ import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.util.Size
+import com.lumenscan.app.camera.Camera2HardwareManager
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -53,11 +54,12 @@ object CameraResolutionCatalog {
         val rawSizes: List<Size> = runCatching {
             val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
                 ?: return@runCatching emptyList()
-            val backId = cm.cameraIdList.firstOrNull { id ->
-                val chars = cm.getCameraCharacteristics(id)
-                chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-            } ?: cm.cameraIdList.firstOrNull() ?: return@runCatching emptyList()
-            val map = cm.getCameraCharacteristics(backId)
+            val bestBackId = Camera2HardwareManager.selectBestCameraProfile(context, isFront = false).cameraId
+                ?: cm.cameraIdList.firstOrNull { id ->
+                    val chars = cm.getCameraCharacteristics(id)
+                    chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+                } ?: cm.cameraIdList.firstOrNull() ?: return@runCatching emptyList()
+            val map = cm.getCameraCharacteristics(bestBackId)
                 .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             map?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
         }.getOrDefault(emptyList())
@@ -150,8 +152,8 @@ object CameraResolutionCatalog {
             val mp = mpOf(sz)
             val longSide = max(sz.width, sz.height)
             val (tierLabel, hint, procCap) = when {
-                idx == 0 -> Triple("Ultra HD", "Fine print, certificates & zoom", longSide.coerceIn(3200, 4200))
-                idx == 1 -> Triple("High HD", "Recommended · 300 DPI A4", longSide.coerceIn(2600, 3400))
+                idx == 0 -> Triple("Ultra HD", "Fine print, certificates & zoom", longSide.coerceIn(3200, 4600))
+                idx == 1 -> Triple("High HD", "Recommended · 300 DPI A4", longSide.coerceIn(2800, 3600))
                 idx == 2 -> Triple("Standard", "Fast batch notes & books", longSide.coerceIn(2000, 2600))
                 else -> Triple("Compact", "Small PDF & quick bills", longSide.coerceIn(1600, 2000))
             }

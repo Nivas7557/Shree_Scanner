@@ -9,9 +9,6 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraManager
-import android.hardware.camera2.CaptureRequest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
@@ -156,7 +153,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.lumenscan.app.camera.Camera2HardwareManager
+import com.lumenscan.app.camera.LiveCameraTelemetry
 import com.lumenscan.app.model.NormPoint
+import com.lumenscan.app.nativebridge.FrameQualityMetrics
 import com.lumenscan.app.nativebridge.LiveFrameAnalysis
 import com.lumenscan.app.nativebridge.NativeScannerEngine
 import com.lumenscan.app.nativebridge.NeuralDocumentSegmenter
@@ -168,11 +168,14 @@ import com.lumenscan.app.utils.ScanStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -254,6 +257,8 @@ fun ScannerScreen(
         mutableStateOf(if (initialBatchMode) UnifiedCaptureMode.BATCH else UnifiedCaptureMode.SINGLE)
     }
     var showGrid by remember { mutableStateOf(true) }
+    // AI HQ+ multi-frame burst sharpness selection & C++ edge-preserving noise polish (ON by default)
+    var aiHqBurstEnabled by remember { mutableStateOf(true) }
     // Manual default keeps framing under explicit user control; users can toggle Auto ON anytime.
     var autoCaptureEnabled by remember { mutableStateOf(false) }
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
@@ -265,23 +270,15 @@ fun ScannerScreen(
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val captureExecutor = remember { Executors.newSingleThreadExecutor() }
 
-    // Queries Camera2 hardware characteristics to detect Optical Image Stabilization (OIS) support.
-    val oisSupported = remember(context, lensFacing) {
-        runCatching {
-            val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return@runCatching false
-            val targetFacing = if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
-                CameraCharacteristics.LENS_FACING_FRONT
-            } else {
-                CameraCharacteristics.LENS_FACING_BACK
-            }
-            cm.cameraIdList.any { camId ->
-                val chars = cm.getCameraCharacteristics(camId)
-                if (chars.get(CameraCharacteristics.LENS_FACING) != targetFacing) return@any false
-                val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
-                oisModes?.contains(CameraCharacteristics.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
-            }
-        }.getOrDefault(false)
+    // Inspects Camera2 HAL2/HAL3 characteristics, OIS availability, and picks the sharpest main optical lens.
+    val hardwareProfile = remember(context, lensFacing) {
+        Camera2HardwareManager.selectBestCameraProfile(
+            context = context,
+            isFront = lensFacing == CameraSelector.LENS_FACING_FRONT
+        )
     }
+    var liveTelemetry by remember { mutableStateOf(LiveCameraTelemetry()) }
+    var liveFrameMetrics by remember { mutableStateOf<FrameQualityMetrics?>(null) }
 
     // Batch mode state with low-RAM thumbnail queue + tap-to-preview dialog.
     val batchQueue = remember { mutableStateListOf<BatchQueueEntry>() }
@@ -289,7 +286,7 @@ fun ScannerScreen(
     var previewingBatchIndex by remember { mutableStateOf<Int?>(null) }
     var idFrontBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
-    // Live contour state from native YUV detector refined by balanced 850ms ML Kit passes.
+    // Live contour state from native YUV detector refined by balanced 750ms ML Kit passes.
     var liveAnalysis by remember { mutableStateOf<LiveFrameAnalysis?>(null) }
     var mlKitCorners by remember { mutableStateOf<List<NormPoint>>(emptyList()) }
     var mlKitConfidenceActive by remember { mutableStateOf(false) }
@@ -379,32 +376,38 @@ fun ScannerScreen(
         }
     }
 
-    // Balanced ML Kit Subject Segmentation every 850ms refines live polygon corners without heavy battery drain.
+    // Balanced ML Kit Subject Segmentation + C++ frame quality assessment every 750ms without heavy battery drain.
     LaunchedEffect(hasCameraPermission, lensFacing, isCapturing) {
         if (!hasCameraPermission || lensFacing != CameraSelector.LENS_FACING_BACK) {
             mlKitCorners = emptyList()
             mlKitConfidenceActive = false
+            liveFrameMetrics = null
             return@LaunchedEffect
         }
         while (true) {
-            delay(850L)
+            delay(750L)
             if (isCapturing || mlKitBusy) continue
             val frameBmp = runCatching { previewView.bitmap }.getOrNull() ?: continue
             mlKitBusy = true
-            val refinedCorners = withContext(Dispatchers.Default) {
+            val (refinedCorners, metrics) = withContext(Dispatchers.Default) {
                 try {
+                    val qMetrics = NativeScannerEngine.assessFrameQuality(frameBmp)
                     val mask = NeuralDocumentSegmenter.segmentDocumentMask(frameBmp)
-                    if (mask != null) {
+                    val corners = if (mask != null) {
                         val mesh = NativeScannerEngine.detectEdges(frameBmp, mask)
                         if (mesh.corners.size == 4) mesh.corners else emptyList()
                     } else {
                         emptyList()
                     }
+                    corners to qMetrics
                 } catch (_: Exception) {
-                    emptyList()
+                    emptyList<NormPoint>() to null
                 } finally {
                     if (!frameBmp.isRecycled) frameBmp.recycle()
                 }
+            }
+            if (metrics != null) {
+                liveFrameMetrics = metrics
             }
             if (refinedCorners.size == 4) {
                 mlKitCorners = refinedCorners
@@ -448,54 +451,23 @@ fun ScannerScreen(
 
     val isHandSteady = gyroMotionLevel < 0.26f
 
-    // Waits briefly for AF lock and hand stability, then captures a full-resolution JPEG off the main thread.
-    fun captureFrame() {
-        val cap = imageCapture ?: return
-        if (isCapturing) return
-        isCapturing = true
-        val lockedCorners = activeDetectedCorners
-        val targetCap = activeResolution.maxProcessingDim.coerceIn(2000, 4200)
-        val currentMode = captureMode
-
-        scope.launch {
-            // Pre-capture anti-blur settle: if optical sharpness is soft or hand is shaking, refocus and wait up to 340ms
-            val currentSharpness = liveAnalysis?.sharpness ?: 0.35f
-            if (lensFacing == CameraSelector.LENS_FACING_BACK && (!isHandSteady || currentSharpness < 0.22f)) {
-                val cam = cameraRef
-                if (cam != null && overlaySize.width > 0 && overlaySize.height > 0) {
-                    val cx = if (lockedCorners.size == 4) lockedCorners.map { it.x }.average().toFloat() else 0.5f
-                    val cy = if (lockedCorners.size == 4) lockedCorners.map { it.y }.average().toFloat() else 0.5f
-                    val pt = previewView.meteringPointFactory.createPoint(
-                        cx * overlaySize.width,
-                        cy * overlaySize.height
-                    )
-                    val action = FocusMeteringAction.Builder(
-                        pt,
-                        FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
-                    ).setAutoCancelDuration(2, TimeUnit.SECONDS).build()
-                    runCatching { cam.cameraControl.startFocusAndMetering(action) }
-                }
-                var waitedMs = 0L
-                while (waitedMs < 340L) {
-                    delay(45L)
-                    waitedMs += 45L
-                    val settledSharp = (liveAnalysis?.sharpness ?: 0.35f) >= 0.22f
-                    if (gyroMotionLevel < 0.26f && settledSharp) break
-                }
-            }
-
+    // Captures a single full-resolution decoded ARGB_8888 bitmap off the main thread without bilinear blur.
+    suspend fun captureSingleDecodedBitmap(
+        cap: ImageCapture,
+        safetyMaxDim: Int
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        suspendCancellableCoroutine { cont ->
             cap.takePicture(
                 captureExecutor,
                 object : ImageCapture.OnImageCapturedCallback() {
                     override fun onCaptureSuccess(image: ImageProxy) {
-                        val finalBmp: Bitmap? = try {
+                        val resultBmp: Bitmap? = try {
                             val buffer = image.planes.firstOrNull()?.buffer
                             if (buffer == null) {
                                 null
                             } else {
                                 val bytes = ByteArray(buffer.remaining())
                                 buffer.get(bytes)
-                                // Decode raw camera byte stream off main thread with ARGB_8888 fidelity
                                 val decodeOpts = BitmapFactory.Options().apply {
                                     inPreferredConfig = Bitmap.Config.ARGB_8888
                                 }
@@ -511,10 +483,10 @@ fun ScannerScreen(
                                 if (rotated == null) {
                                     null
                                 } else {
-                                    // Cap processed bitmap cleanly to user's selected MP tier without OOM
+                                    // Preserve native sensor pixels; only clamp extreme >4800px images to avoid OOM
                                     val maxDim = max(rotated.width, rotated.height)
-                                    if (maxDim > targetCap) {
-                                        val scale = targetCap.toFloat() / maxDim.toFloat()
+                                    if (maxDim > safetyMaxDim) {
+                                        val scale = safetyMaxDim.toFloat() / maxDim.toFloat()
                                         val scaled = Bitmap.createScaledBitmap(
                                             rotated,
                                             max(1, (rotated.width * scale).roundToInt()),
@@ -531,62 +503,134 @@ fun ScannerScreen(
                         } finally {
                             image.close()
                         }
-
-                        scope.launch(Dispatchers.Main) {
-                            isCapturing = false
-                            if (finalBmp == null) return@launch
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            shutterNonce++
-
-                            when (currentMode) {
-                                UnifiedCaptureMode.SINGLE -> onDocumentCaptured(finalBmp, lockedCorners)
-                                UnifiedCaptureMode.BATCH -> {
-                                    val queued = withContext(Dispatchers.IO) {
-                                        val savedPath = ScanStorage.saveBitmapFile(context, "src", finalBmp, 94)
-                                        val scale = 160f / max(1, max(finalBmp.width, finalBmp.height)).toFloat()
-                                        val thumb = Bitmap.createScaledBitmap(
-                                            finalBmp,
-                                            max(48, (finalBmp.width * scale).roundToInt()),
-                                            max(48, (finalBmp.height * scale).roundToInt()),
-                                            true
-                                        )
-                                        finalBmp.recycle()
-                                        BatchQueueEntry(
-                                            filePath = savedPath,
-                                            thumbnail = thumb,
-                                            detectedCorners = lockedCorners
-                                        )
-                                    }
-                                    batchQueue.add(queued)
-                                }
-                                UnifiedCaptureMode.ID_CARD -> {
-                                    val front = idFrontBitmap
-                                    if (front == null) {
-                                        idFrontBitmap = finalBmp
-                                    } else {
-                                        idFrontBitmap = null
-                                        onIdCardCaptured(front, finalBmp)
-                                    }
-                                }
-                                UnifiedCaptureMode.BOOK_SPLIT -> {
-                                    val splitPages = withContext(Dispatchers.Default) {
-                                        NativeScannerEngine.splitBookSpreadBitmap(finalBmp).also {
-                                            finalBmp.recycle()
-                                        }
-                                    }
-                                    onBookSpreadCaptured(splitPages)
-                                }
-                            }
+                        if (cont.isActive) {
+                            cont.resume(resultBmp)
+                        } else {
+                            resultBmp?.recycle()
                         }
                     }
 
                     override fun onError(exception: ImageCaptureException) {
-                        scope.launch(Dispatchers.Main) {
-                            isCapturing = false
+                        if (cont.isActive) {
+                            cont.resume(null)
                         }
                     }
                 }
             )
+        }
+    }
+
+    // Waits for AF/AE convergence and hand steadiness, then captures HQ burst or full-res optical frame.
+    fun captureFrame() {
+        val cap = imageCapture ?: return
+        if (isCapturing) return
+        isCapturing = true
+        val lockedCorners = activeDetectedCorners
+        val safetyCap = max(4600, activeResolution.maxProcessingDim).coerceAtMost(4800)
+        val currentMode = captureMode
+        val mainExecutor = ContextCompat.getMainExecutor(context)
+
+        scope.launch {
+            try {
+                // Pre-capture AF/AE lock: await genuine lens focus convergence instead of guessing a short delay
+                val currentSharpness = liveAnalysis?.sharpness ?: 0.35f
+                val needsFocusSettle = lensFacing == CameraSelector.LENS_FACING_BACK &&
+                    (!liveTelemetry.isAfSettled || !isHandSteady || currentSharpness < 0.24f)
+                if (needsFocusSettle) {
+                    val cam = cameraRef
+                    if (cam != null && overlaySize.width > 0 && overlaySize.height > 0) {
+                        val cx = if (lockedCorners.size == 4) lockedCorners.map { it.x }.average().toFloat() else 0.5f
+                        val cy = if (lockedCorners.size == 4) lockedCorners.map { it.y }.average().toFloat() else 0.5f
+                        val pt = previewView.meteringPointFactory.createPoint(
+                            cx * overlaySize.width,
+                            cy * overlaySize.height
+                        )
+                        val action = FocusMeteringAction.Builder(
+                            pt,
+                            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                        ).setAutoCancelDuration(2, TimeUnit.SECONDS).build()
+                        val future = runCatching { cam.cameraControl.startFocusAndMetering(action) }.getOrNull()
+                        if (future != null) {
+                            withTimeoutOrNull(520L) {
+                                suspendCancellableCoroutine { afCont ->
+                                    future.addListener({
+                                        if (afCont.isActive) afCont.resume(Unit)
+                                    }, mainExecutor)
+                                }
+                            }
+                        }
+                    }
+                    var waitedMs = 0L
+                    while (waitedMs < 220L && gyroMotionLevel >= 0.26f) {
+                        delay(40L)
+                        waitedMs += 40L
+                    }
+                }
+
+                // Multi-frame AI HQ+ burst for Single mode: snaps 2 frames and keeps the sharpest, lowest-noise winner in C++
+                val useBurst = aiHqBurstEnabled &&
+                    currentMode == UnifiedCaptureMode.SINGLE &&
+                    lensFacing == CameraSelector.LENS_FACING_BACK
+                val finalBmp: Bitmap? = if (useBurst) {
+                    val frame1 = captureSingleDecodedBitmap(cap, safetyCap)
+                    val frame2 = if (frame1 != null) {
+                        delay(55L)
+                        captureSingleDecodedBitmap(cap, safetyCap)
+                    } else null
+                    val candidates = listOfNotNull(frame1, frame2)
+                    withContext(Dispatchers.Default) {
+                        NativeScannerEngine.selectBestBurstFrame(candidates)?.first
+                    }
+                } else {
+                    captureSingleDecodedBitmap(cap, safetyCap)
+                }
+
+                if (finalBmp == null) return@launch
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                shutterNonce++
+
+                when (currentMode) {
+                    UnifiedCaptureMode.SINGLE -> onDocumentCaptured(finalBmp, lockedCorners)
+                    UnifiedCaptureMode.BATCH -> {
+                        val queued = withContext(Dispatchers.IO) {
+                            val savedPath = ScanStorage.saveBitmapFile(context, "src", finalBmp, 96)
+                            val scale = 160f / max(1, max(finalBmp.width, finalBmp.height)).toFloat()
+                            val thumb = Bitmap.createScaledBitmap(
+                                finalBmp,
+                                max(48, (finalBmp.width * scale).roundToInt()),
+                                max(48, (finalBmp.height * scale).roundToInt()),
+                                true
+                            )
+                            finalBmp.recycle()
+                            BatchQueueEntry(
+                                filePath = savedPath,
+                                thumbnail = thumb,
+                                detectedCorners = lockedCorners
+                            )
+                        }
+                        batchQueue.add(queued)
+                    }
+                    UnifiedCaptureMode.ID_CARD -> {
+                        val front = idFrontBitmap
+                        if (front == null) {
+                            idFrontBitmap = finalBmp
+                        } else {
+                            idFrontBitmap = null
+                            onIdCardCaptured(front, finalBmp)
+                        }
+                    }
+                    UnifiedCaptureMode.BOOK_SPLIT -> {
+                        val splitPages = withContext(Dispatchers.Default) {
+                            NativeScannerEngine.splitBookSpreadBitmap(finalBmp).also {
+                                finalBmp.recycle()
+                            }
+                        }
+                        onBookSpreadCaptured(splitPages)
+                    }
+                }
+            } finally {
+                isCapturing = false
+            }
         }
     }
 
@@ -615,8 +659,8 @@ fun ScannerScreen(
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
 
-    // Binds CameraX preview, resolution-synced capture, and reusable-buffer YUV analyzer.
-    LaunchedEffect(hasCameraPermission, lensFacing, lifecycleOwner, activeResolution.id) {
+    // Binds CameraX preview using the HAL3/OIS hardware profile, noise-clean ISP capture, and YUV analyzer.
+    LaunchedEffect(hasCameraPermission, lensFacing, lifecycleOwner, activeResolution.id, hardwareProfile.cameraId) {
         if (!hasCameraPermission) return@LaunchedEffect
         val providerFuture = ProcessCameraProvider.getInstance(context)
         val mainExecutor = ContextCompat.getMainExecutor(context)
@@ -633,7 +677,7 @@ fun ScannerScreen(
                 )
                 .build()
 
-            // High-DPI 4:3 document stream resolution with Camera2 OIS & continuous AF
+            // High-DPI 4:3 document preview stream with OIS, continuous AF, and TotalCaptureResult telemetry
             val previewResolutionSelector = ResolutionSelector.Builder()
                 .setResolutionStrategy(
                     ResolutionStrategy(
@@ -643,26 +687,30 @@ fun ScannerScreen(
                 )
                 .build()
 
+            val telemetryCallback = Camera2HardwareManager.createCaptureCallback { telemetry ->
+                mainExecutor.execute { liveTelemetry = telemetry }
+            }
             val previewBuilder = Preview.Builder()
                 .setResolutionSelector(previewResolutionSelector)
-            applyCamera2StabilityOptions(
+            Camera2HardwareManager.applyHalCaptureOptions(
                 extender = Camera2Interop.Extender(previewBuilder),
-                enableOis = oisSupported,
-                highQualityStill = false
+                profile = hardwareProfile,
+                isStillCapture = false,
+                captureCallback = telemetryCallback
             )
             val preview = previewBuilder.build().also {
                 it.surfaceProvider = previewView.surfaceProvider
             }
 
-            // Full-quality JPEG builder configured with OIS, high-quality edge sharpening & clean denoise
+            // Full-quality JPEG builder configured with OIS, minimal ISP noise smudge, and clean edges for C++
             val captureBuilder = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                .setJpegQuality(98)
+                .setJpegQuality(99)
                 .setResolutionSelector(resolutionSelector)
-            applyCamera2StabilityOptions(
+            Camera2HardwareManager.applyHalCaptureOptions(
                 extender = Camera2Interop.Extender(captureBuilder),
-                enableOis = oisSupported,
-                highQualityStill = true
+                profile = hardwareProfile,
+                isStillCapture = true
             )
             val capture = captureBuilder.build()
             imageCapture = capture
@@ -704,7 +752,10 @@ fun ScannerScreen(
                 }
             }
 
-            val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
+            val selector = CameraSelector.Builder()
+                .requireLensFacing(lensFacing)
+                .addCameraFilter(Camera2HardwareManager.createCameraFilter(hardwareProfile.cameraId))
+                .build()
             runCatching {
                 provider.unbindAll()
                 cameraRef = provider.bindToLifecycle(
@@ -1216,17 +1267,29 @@ fun ScannerScreen(
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White, modifier = Modifier.size(24.dp))
             }
 
+            val halPrefix = if (hardwareProfile.oisSupported) {
+                "${hardwareProfile.halBadgeLabel}·OIS · "
+            } else {
+                "${hardwareProfile.halBadgeLabel} · "
+            }
+            val glareWarning = (liveFrameMetrics?.glareFraction ?: 0f) > 0.14f
             val statusLabel = when {
-                isCapturing -> "Capturing ${activeResolution.mpShortLabel}…"
+                isCapturing -> if (aiHqBurstEnabled && captureMode == UnifiedCaptureMode.SINGLE) {
+                    "AI HQ+ Burst ${activeResolution.mpShortLabel}…"
+                } else {
+                    "Capturing ${activeResolution.mpShortLabel}…"
+                }
                 !isHandSteady -> "Hold steady…"
                 hasDoc && !isSharp -> "Focusing… hold steady"
+                glareWarning -> "Tilt slightly · Glare"
                 isLocked && autoCaptureEnabled -> "Locked · Capturing"
                 captureMode == UnifiedCaptureMode.ID_CARD -> if (idFrontBitmap == null) "ID 1/2: Front" else "ID 2/2: Back"
                 captureMode == UnifiedCaptureMode.BOOK_SPLIT -> "Align book spine"
-                hasDoc && mlKitConfidenceActive -> if (oisSupported) "OIS · Contour ready" else "Contour ready"
-                hasDoc -> if (oisSupported) "OIS · Document ready" else "Document ready"
+                liveTelemetry.isLowLight && flashMode == UnifiedFlashMode.OFF -> "${halPrefix}Low light"
+                hasDoc && mlKitConfidenceActive -> "${halPrefix}Contour ready"
+                hasDoc -> "${halPrefix}Document ready"
                 captureMode == UnifiedCaptureMode.BATCH -> "Batch: ${batchQueue.size} queued"
-                else -> if (oisSupported) "OIS · Align document" else "Align document"
+                else -> "${halPrefix}Align document"
             }
             Surface(
                 shape = RoundedCornerShape(50),
@@ -1498,6 +1561,38 @@ fun ScannerScreen(
 
                 Surface(
                     shape = RoundedCornerShape(50),
+                    color = if (aiHqBurstEnabled) LumenEmerald.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(50))
+                        .clickable {
+                            aiHqBurstEnabled = !aiHqBurstEnabled
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        .testTag("scanner_ai_hq_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.HighQuality,
+                            contentDescription = "AI HQ+ multi-frame burst sharpness toggle",
+                            tint = if (aiHqBurstEnabled) LumenEmerald else Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (aiHqBurstEnabled) "HQ+" else "1x",
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(50),
                     color = if (autoCaptureEnabled) LumenEmerald.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.14f),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
@@ -1728,39 +1823,3 @@ fun ScannerScreen(
         }
     }
 }
-
-// Applies hardware OIS, continuous AF, and high-quality edge/noise-reduction flags via Camera2 interop.
-@OptIn(ExperimentalCamera2Interop::class)
-private fun <T> applyCamera2StabilityOptions(
-    extender: Camera2Interop.Extender<T>,
-    enableOis: Boolean,
-    highQualityStill: Boolean
-) {
-    // Keep electronic video stabilization OFF so document perspective geometry remains uncropped
-    extender.setCaptureRequestOption(
-        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
-    )
-    if (enableOis) {
-        extender.setCaptureRequestOption(
-            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
-        )
-    }
-    extender.setCaptureRequestOption(
-        CaptureRequest.CONTROL_AF_MODE,
-        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
-    )
-    if (highQualityStill) {
-        // Favor crisp printed text edge detail and high-quality noise reduction for still captures
-        extender.setCaptureRequestOption(
-            CaptureRequest.EDGE_MODE,
-            CaptureRequest.EDGE_MODE_HIGH_QUALITY
-        )
-        extender.setCaptureRequestOption(
-            CaptureRequest.NOISE_REDUCTION_MODE,
-            CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
-        )
-    }
-}
-

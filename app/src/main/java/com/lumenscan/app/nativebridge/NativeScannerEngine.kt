@@ -62,6 +62,24 @@ data class DocumentVisualAnalysis(
     val isCleanDocumentPaper: Boolean get() = docClass != 2 && whitePaperRatio >= 0.58f
 }
 
+// Fast native optical quality & sensor noise metrics from C++ engine
+data class FrameQualityMetrics(
+    val sharpness: Float,
+    val noiseScore: Float,
+    val brightness: Float,
+    val glareFraction: Float,
+    val contrast: Float
+) {
+    // Weighted optical quality score: favors razor-sharp ink edges and penalizes ISO noise/glare
+    val overallBurstScore: Float
+        get() {
+            val glarePenalty = glareFraction * 1.45f
+            val noisePenalty = noiseScore * 0.45f
+            val darkPenalty = if (brightness < 0.20f) (0.20f - brightness) * 0.60f else 0f
+            return sharpness * 1.15f + contrast * 0.22f - noisePenalty - glarePenalty - darkPenalty
+        }
+}
+
 object NativeScannerEngine {
     val isLoaded: Boolean = try {
         System.loadLibrary("lumenscan_native")
@@ -138,6 +156,84 @@ object NativeScannerEngine {
         bottomPts: FloatArray,
         leftPts: FloatArray
     ): FloatArray
+
+    // Measures optical text-edge acutance, Immerkaer sensor noise floor, brightness, glare & contrast (< 4ms)
+    external fun nativeAssessFrameQuality(bitmap: Bitmap): FloatArray
+
+    // Multi-threaded C++ edge-preserving denoiser & stroke enhancer for pre-cropped / AI-scanned bitmaps
+    external fun nativeEnhanceCapturedBitmap(
+        srcBitmap: Bitmap,
+        sharpness: Float,
+        outBitmap: Bitmap
+    )
+
+    // Scores a single bitmap using C++ native optical quality metrics
+    fun assessFrameQuality(bitmap: Bitmap): FrameQualityMetrics {
+        if (!isLoaded || bitmap.isRecycled) {
+            return FrameQualityMetrics(0.45f, 0.12f, 0.60f, 0f, 0.50f)
+        }
+        val rgba = ensureArgb8888(bitmap)
+        val raw = try {
+            nativeAssessFrameQuality(rgba)
+        } finally {
+            if (rgba !== bitmap) rgba.recycle()
+        }
+        if (raw.size < 5) {
+            return FrameQualityMetrics(0.45f, 0.12f, 0.60f, 0f, 0.50f)
+        }
+        return FrameQualityMetrics(
+            sharpness = raw[0].coerceIn(0f, 1f),
+            noiseScore = raw[1].coerceIn(0f, 1f),
+            brightness = raw[2].coerceIn(0f, 1f),
+            glareFraction = raw[3].coerceIn(0f, 1f),
+            contrast = raw[4].coerceIn(0f, 1f)
+        )
+    }
+
+    // Evaluates burst frames in C++, keeps the sharpest lowest-noise winner, and recycles all loser bitmaps
+    fun selectBestBurstFrame(frames: List<Bitmap>): Pair<Bitmap, FrameQualityMetrics>? {
+        val valid = frames.filter { !it.isRecycled }
+        if (valid.isEmpty()) return null
+        if (valid.size == 1) {
+            val single = valid.first()
+            return single to assessFrameQuality(single)
+        }
+        var bestBmp = valid.first()
+        var bestMetrics = assessFrameQuality(bestBmp)
+        var bestScore = bestMetrics.overallBurstScore
+        for (i in 1 until valid.size) {
+            val candidate = valid[i]
+            val metrics = assessFrameQuality(candidate)
+            val score = metrics.overallBurstScore
+            if (score > bestScore) {
+                bestScore = score
+                bestBmp = candidate
+                bestMetrics = metrics
+            }
+        }
+        valid.forEach { bmp ->
+            if (bmp !== bestBmp && !bmp.isRecycled) {
+                bmp.recycle()
+            }
+        }
+        return bestBmp to bestMetrics
+    }
+
+    // Runs multi-threaded C++ denoising & stroke crispness polish without changing geometry
+    fun enhanceCapturedBitmap(source: Bitmap, sharpness: Float = 24f): Bitmap {
+        if (source.isRecycled) return source
+        val rgba = ensureArgb8888(source)
+        return try {
+            if (!isLoaded) {
+                return rgba.copy(Bitmap.Config.ARGB_8888, false)
+            }
+            val out = Bitmap.createBitmap(rgba.width, rgba.height, Bitmap.Config.ARGB_8888)
+            nativeEnhanceCapturedBitmap(rgba, sharpness, out)
+            out
+        } finally {
+            if (rgba !== source) rgba.recycle()
+        }
+    }
 
     // Inserts ONE AI-guided knot at the exact spot where the physical paper edge bends/deviates most (+ button)
     fun addSmartAiEdgePoint(bitmap: Bitmap, mesh: EdgeMesh): Pair<EdgeMesh, Pair<EdgeSide, String>>? {

@@ -116,6 +116,7 @@ import com.lumenscan.app.model.ExportOptions
 import com.lumenscan.app.model.ExternalImportFile
 import com.lumenscan.app.model.FilterMode
 import com.lumenscan.app.model.LinkedImportFolder
+import com.lumenscan.app.model.NormPoint
 import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.model.SavedDocument
 import com.lumenscan.app.model.ScanPage
@@ -1126,19 +1127,28 @@ class MainActivity : ComponentActivity() {
             }
 
             // Replaces ONLY the single page being retaken without touching any other pages in the batch
-            suspend fun replaceRetakenPage(pageIndex: Int, bmp: Bitmap) {
+            suspend fun replaceRetakenPage(
+                pageIndex: Int,
+                bmp: Bitmap,
+                initialCorners: List<NormPoint> = emptyList()
+            ) {
                 val curSettings = appSettings
                 processing = true
                 try {
                     val srcPath = withContext(Dispatchers.IO) {
                         ScanStorage.saveBitmapFile(this@MainActivity, "src", bmp, 96)
                     }
+                    val seededMesh = if (initialCorners.size == 4) {
+                        EdgeMesh(corners = initialCorners)
+                    } else {
+                        EdgeMesh.default4Point()
+                    }
                     val curPages = editState.pages
                     val existing = curPages.getOrNull(pageIndex)
                     val newPage = ScanPage(
                         sourcePath = srcPath,
                         processedPath = srcPath,
-                        mesh = EdgeMesh.default4Point(),
+                        mesh = seededMesh,
                         filter = existing?.filter ?: curSettings.defaultFilter,
                         brightness = existing?.brightness ?: 0f,
                         contrast = existing?.contrast ?: 0f,
@@ -1180,23 +1190,29 @@ class MainActivity : ComponentActivity() {
                 titleHint: String?,
                 openCrop: Boolean,
                 folderHint: String? = null,
-                isIdCardPair: Boolean = false
+                isIdCardPair: Boolean = false,
+                initialCorners: List<NormPoint> = emptyList()
             ) {
                 if (bitmaps.isEmpty()) return
                 val currentSettings = appSettings
                 processing = true
                 try {
                     val created = mutableListOf<ScanPage>()
-                    for (bmp in bitmaps) {
+                    for ((idx, bmp) in bitmaps.withIndex()) {
                         val srcPath = withContext(Dispatchers.IO) {
                             ScanStorage.saveBitmapFile(this@MainActivity, "src", bmp, 96)
                         }
                         if (openCrop) {
+                            val seededMesh = if (idx == 0 && initialCorners.size == 4) {
+                                EdgeMesh(corners = initialCorners)
+                            } else {
+                                EdgeMesh.default4Point()
+                            }
                             created.add(
                                 ScanPage(
                                     sourcePath = srcPath,
                                     processedPath = srcPath,
-                                    mesh = EdgeMesh.default4Point(),
+                                    mesh = seededMesh,
                                     filter = currentSettings.defaultFilter,
                                     sharpness = 26f,
                                     flatbedDewarp = currentSettings.flatbedDewarp
@@ -2484,13 +2500,20 @@ class MainActivity : ComponentActivity() {
                                         onSelectResolution = { resId ->
                                             updateSettings(appSettings.copy(captureResolutionId = resId))
                                         },
-                                        onDocumentCaptured = { bmp, _ ->
+                                        onDocumentCaptured = { bmp, detectedCorners ->
                                             startCameraInBatchMode = false
                                             val retakeIdx = retakingPageIndex
                                             if (retakeIdx != null) {
-                                                scope.launch { replaceRetakenPage(retakeIdx, bmp) }
+                                                scope.launch { replaceRetakenPage(retakeIdx, bmp, detectedCorners) }
                                             } else {
-                                                scope.launch { ingestBitmaps(listOf(bmp), null, openCrop = true) }
+                                                scope.launch {
+                                                    ingestBitmaps(
+                                                        bitmaps = listOf(bmp),
+                                                        titleHint = null,
+                                                        openCrop = true,
+                                                        initialCorners = detectedCorners
+                                                    )
+                                                }
                                             }
                                         },
                                         onBatchCapturedPaths = { queuedPaths ->
