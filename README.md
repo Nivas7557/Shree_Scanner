@@ -1,104 +1,119 @@
 <div align="center">
 
-# LumenScan
+# ✨ LumenScan
 
-**A fast, compact, open-source document scanner for Android.**
+### Fast, Compact, Zero-Ad Document Scanner for Android
 
-No ads. No watermarks. No subscriptions. Your files stay yours.
+**No ads. No watermarks. No subscriptions. Complete control over your files.**
 
-[![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](#installation--updates)
-[![Zero Ads](https://img.shields.io/badge/Ads-None-10B981?style=flat-square)](#privacy)
-[![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-2563EB?style=flat-square)](LICENSE)
+[![Android 7.0+](https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white)](#installation--updates)
+[![Zero Ads](https://img.shields.io/badge/Ads_%26_Trackers-ZERO-10B981?style=for-the-badge&logo=adguard&logoColor=white)](#privacy)
+[![Zero Watermarks](https://img.shields.io/badge/Watermarks-NONE-0EA5E9?style=for-the-badge)](#why-i-built-lumenscan)
+[![100% Offline Engine](https://img.shields.io/badge/Core_Engine-100%25_Offline-8B5CF6?style=for-the-badge)](#what-makes-lumenscan-different)
+[![License](https://img.shields.io/badge/PolyForm_Noncommercial-1.0.0-2563EB?style=for-the-badge)](LICENSE)
 
-[Why I Built LumenScan](#why-i-built-lumenscan) • [Features](#features) • [Quick Start](#how-to-use) • [Storage](#your-files--storage) • [Updates](#installation--updates) • [License](#license)
+[Why I Built This](#-why-i-built-lumenscan) • [Standout Features](#-what-makes-lumenscan-different) • [All Tools](#-everyday-document-tools) • [Quick Start](#-how-to-use) • [Open Storage](#-your-files--storage) • [Updates](#-installation--updates)
 
 </div>
 
 ---
 
-## Why I Built LumenScan
+## 💡 Why I Built LumenScan
 
-Popular scanner apps like **CamScanner**, **TapScanner**, **Adobe Scan**, **Microsoft Lens**, and **vFlat** often gate essential tools behind ads, watermarks, subscriptions, or locked app storage.
+If you have ever tried scanning an urgent ID card, exam form, or receipt on Android, you already know the frustration with **CamScanner**, **TapScanner**, **Adobe Scan**, **Microsoft Lens**, and **vFlat**:
 
-> **Creator's Note:** *"I built LumenScan because I was genuinely frustrated with everyday scanner apps forcing ads, watermarks, and recurring subscriptions just to scan or export a clean document. LumenScan is crafted strictly as a **free, non-profit, open-source** utility — no ad SDKs, no trackers, and no paywalls."*
+> [!IMPORTANT]
+> **Tired of paywalls on your own camera?**
+> Most popular scanner apps force **full-screen ads**, stamp ugly **watermarks** on your documents, lock **OCR / HD PDFs / compression** behind monthly subscriptions, require mandatory sign-ins, or trap your scans inside hidden app folders.
+>
+> **LumenScan was built to end that.** It is a strictly **free, non-profit, open-source** utility crafted for everyday people — **zero ad SDKs, zero trackers, zero paywalls, and zero hidden tricks.**
 
-**LumenScan** stays compact (~10 MB app size) while giving you sharp scans, offline OCR, flexible exports, cloud backup, and full control over where your files live.
-
-| | LumenScan | Typical Commercial Scanners |
+| Feature | ✨ LumenScan | 💸 Commercial Scanners |
 | :--- | :---: | :---: |
-| Source availability | Public (Noncommercial) | Closed source |
-| Ads & forced watermarks | **None** | Common on free tiers |
-| Paid wall for HD PDF, OCR & tools | **None** | Often subscription-locked |
-| Account required to scan | **No** | Frequently required |
-| Visible local folder (`DCIM/Camera/LumenScan/`) | **Yes** | Often hidden in app storage |
-| Choice of cloud (Google Drive + MEGA) | **Yes** | Single vendor lock-in |
-| Auto-expiring temporary scans | **Yes** | Manual cleanup |
+| **Price & Subscriptions** | 🟢 **100% Free Forever** | 🔴 Monthly / Yearly Paywalls |
+| **Ads & Forced Watermarks** | 🟢 **Zero Ads · Zero Watermarks** | 🔴 Frequent Ads & Watermarked PDFs |
+| **HD PDF, OCR & Word Export** | 🟢 **Unlocked & Offline** | 🔴 Subscription-Locked |
+| **Account / Login to Scan** | 🟢 **Not Required** | 🔴 Often Mandatory |
+| **Where Your Files Live** | 🟢 **Open `DCIM/Camera/LumenScan/`** | 🔴 Locked Inside Hidden App Sandbox |
+| **Cloud Backup Freedom** | 🟢 **Phone + Google Drive + MEGA** | 🔴 Single Cloud / Paid Tier |
+| **Auto-Expiring Temp Scans** | 🟢 **Built-In Live Countdown** | 🔴 Manual Cleanup Only |
+| **App Footprint** | 🟢 **~10 MB Lightweight** | 🔴 80–180 MB Bloatware |
 
 ---
 
-## Features
+## 🚀 What Makes LumenScan Different
 
-- **Sharp Scanning & Auto-Cleanup:** Multi-page camera scanning, selectable camera quality, curved-page straightening, shadow removal, **Printer / Magic Color / B&W / Grayscale** filters, and adjustable edge cropping with snap.
-- **On-Device OCR & Text Search:** Extract and copy text from scans offline, and search across saved documents by title, tag, or recognized text.
-- **Everyday Document Tools:** Front-and-back **ID Card Merge**, reusable **E-Signature**, privacy redaction, custom watermarks, and password-protected **PDF encryption**.
-- **Flexible Exports:** Save or share as multi-page **PDF** (custom size, margins, orientation, and target KB size), **JPG**, **ZIP**, or **Word (`.docx`)**.
-- **Smart Library & Vault:** Organize with **Important** (optional fingerprint/PIN lock), **All**, **Short-Term** (live countdown auto-expiry), custom folders, tags, and an **Expiry Bin** with optional 24-hour reminders.
-- **One-Handed Design:** Thumb-zone search bars, filters, and navigation with Dark & Light modes, 4 theme styles, Home Screen Widget, Quick Settings Tile, and live background transfer progress (Pause / Resume / Cancel).
-- **Zero-Waste Backups & Restore:** Preview estimated backup size (**Smart Compact** vs **Lossless**) before choosing where to save. Archives are created only after picking a destination — stream straight to a phone folder, or upload to `LumenScan/Backups/` on **Google Drive** or **MEGA** with one-tap restore from any source.
-- **Built-In Diagnostics:** Local crash logs and storage cleanup tools (**Clean Unused** & **Clear Cache**) directly inside Settings.
+Features designed specifically to solve real-world headaches you rarely find together in free Android scanners:
 
----
-
-## How to Use
-
-1. **Scan or Import:** Tap **Scanner** to capture pages, use the Home Screen Widget, or share PDFs/photos directly into LumenScan from any app.
-2. **Refine & Sign:** Drag corners to straighten, pick a clarity filter, merge ID sides, redact sensitive text, or add your signature.
-3. **Organize:** Keep vital records in **Important** (with optional lock) and temporary slips in **Short-Term** so they expire automatically.
-4. **Export or Back Up:** Share as PDF/DOCX/JPG, or open **Settings → Storage** to back up and restore via your phone, Google Drive, or MEGA.
+- 📂 **Zero-Hiding Storage (`DCIM/Camera/LumenScan/`):** Unlike apps that lock scans inside private directories, LumenScan keeps `Raw/`, `Scans/`, `Index/`, and `Cache/` completely visible in your Phone File Manager. Your files stay yours.
+- 📐 **Curved-Page Dewarp & Magnetic Edge Snap:** Multi-point mesh straightening flattens curved book pages and tilted rows, while magnetic handles lock effortlessly onto detected paper edges.
+- ⏳ **Smart Auto-Expiring Short-Term Scans:** Scanning a one-time courier slip, ticket, or utility bill? Tag it **Short-Term** with a live countdown so it automatically moves to the **Expiry Bin** (with optional 24-hour alerts) instead of cluttering your library.
+- ☁️ **Zero-Waste Dual-Cloud Backups (`Smart Compact` vs `Lossless Full`):** Preview the exact estimated backup size *before* creating any archive. Archives are built only after you pick your destination — **Phone Storage**, **Google Drive**, or **MEGA Encrypted Cloud** (`LumenScan/Backups/`) — with one-tap restore across any source.
+- 🎯 **Portal-Ready Target-KB PDFs + Searchable OCR:** Compress exports to exact portal limits (`< 100 KB`, `< 200 KB`, `< 500 KB`, `< 1 MB`), embed an invisible searchable text layer inside PDFs, or convert pages to editable **Word (`.docx`)** — completely offline.
+- 🎨 **One-Handed Studio UI (Gradient Glass or Solid Matte):** Thumb-zone bottom controls, **Dark & Light** modes, **4 fresh color palettes**, and an instant **Gradient / Solid** toggle, plus a Home Screen Widget, Quick Settings Tile, and Pause/Resume/Cancel background transfers.
 
 ---
 
-## Your Files & Storage
+## 🛠 Everyday Document Tools
 
-When visible storage access is enabled in **Settings → Storage**, LumenScan keeps all files open and browsable in your File Manager — no hidden folders:
+- **Pro Filters & Capture:** Multi-page continuous camera, selectable MP capture resolution, shadow cleanup, and **Printer Pro / Magic Color / B&W Crisp / Grayscale / Ink Saver** filters.
+- **ID Merge, Sign & Redact:** Front-and-back **ID Card Merge**, reusable **E-Signature** stamp, whiteout privacy redaction, custom watermarks, and **PDF password encryption**.
+- **Vault & Organization:** Protect sensitive records in **Important** (optional fingerprint/PIN lock), organize into custom folders & tags, import directly from linked device folders, and run **Clean Unused / Clear Cache** anytime.
+
+---
+
+## ⚡ How to Use
+
+1. **Scan or Import:** Tap **Scanner**, launch from the **Home Screen Widget / Quick Tile**, or share PDFs and photos directly into LumenScan from any app.
+2. **Refine & Sign:** Adjust corner/curve handles with magnetic snap, apply a clarity filter, merge ID sides, redact private numbers, or stamp your signature.
+3. **Organize Smartly:** Lock critical IDs inside **Important** and keep temporary receipts in **Short-Term** so they clean themselves up automatically.
+4. **Export or Back Up:** Share as **PDF / DOCX / JPG / ZIP**, or open **Settings → Storage** to back up and restore via your Phone, Google Drive, or MEGA.
+
+---
+
+## 📁 Your Files & Storage
+
+When visible storage access is enabled in **Settings → Storage**, everything is cleanly organized and browsable in your File Manager:
 
 ```text
 Internal Storage/DCIM/Camera/LumenScan/
-├── Raw/      # Original captures
-├── Scans/    # Processed, signed & redacted pages
-├── Index/    # Library metadata & saved signature
-└── Cache/    # Temporary files (auto-cleaned)
+├── Raw/      # Original full-resolution captures
+├── Scans/    # Processed, cropped, signed & redacted pages
+├── Index/    # Library metadata & reusable E-Signature
+└── Cache/    # Temporary export cache (auto-cleaned)
 ```
 
-Cloud backups on both **Google Drive** and **MEGA** are organized under **`LumenScan/Backups/`**.
+Cloud backups on both **Google Drive** and **MEGA** are neatly stored under **`LumenScan/Backups/`**.
 
 ---
 
-## Installation & Updates
+## 🔄 Installation & Updates
 
-1. Download the latest APK from **GitHub Releases** and install it on Android 7.0 or newer.
-2. Choose your update preference inside **Settings → App Updates**:
-   - **Stable** — notifies only for new stable releases (`v1.0.x`, `v2.0.x`).
-   - **Beta** — notifies for both beta (`v1.b1.x`) and stable releases.
-   - **Off** — checks only when you tap **Check Now**.
-3. Updates download in the background with live Android notification progress and always ask for your confirmation before installing.
+1. Download the latest APK from **[GitHub Releases](../../releases)** and install on **Android 7.0+**.
+2. Pick your preferred update mode in **Settings → App Updates**:
+   - 🟢 **Stable** — notifies only for new stable releases (`v1.0.x`, `v2.0.x`).
+   - 🟡 **Beta** — notifies for both beta (`v1.b1.x`) and stable releases.
+   - ⚪ **Off** — checks only when you tap **Check Now**.
+3. Updates download cleanly in the background with live Android notification progress and always ask your confirmation before installing.
 
-- **Built-In Diagnostics & GitHub Inbox:** Local crash capture with one-tap **Report to GitHub**, plus official release signature verification & zero-ad integrity protection.
+> [!NOTE]
+> **Built-In Diagnostics & Tamper Shield:** Local crash & HTTP error capture with one-tap **Report to GitHub**, paired with cryptographic release signature verification and zero-ad protection. Repackaged or ad-injected clones automatically lock into read-only mode.
 
-> **Developers:** Automated CI builds run via `.github/workflows/android-apk.yml`. Manual **Stable** and **Beta** releases can be published from **Actions → Publish LumenScan Release**. Official release APKs are cryptographically sealed against re-signing or ad-SDK injection; repackaged builds lock into read-only mode.
-
----
-
-## Privacy
-
-- **Zero ads, trackers, or analytics servers.**
-- All scanning, editing, OCR, and exports happen locally on your device.
-- Permissions are strictly minimal: **Camera** (scanning), **Biometric** (optional vault lock), **Notifications** (optional reminders & transfer status), **Internet** (optional cloud sync & update checks), and **All-Files Access** (optional, for visible `DCIM/Camera/LumenScan/` storage).
+> [!TIP]
+> **For Maintainers:** Automated CI builds run via `.github/workflows/android-apk.yml`. Manual **Stable** and **Beta** releases can be published from **Actions → Publish LumenScan Release** with independent monotonic versioning and duplicate release protection.
 
 ---
 
-## Credits & License
+## 🔒 Privacy
 
-Thanks to the open-source projects and platforms that make LumenScan possible: **Kotlin**, **Jetpack Compose & Material 3**, **AndroidX CameraX & ExifInterface**, **Android NDK / CMake**, **Google ML Kit**, **Google Drive API**, **MEGA**, and **JUnit 4**.
+- 🚫 **Zero ads, trackers, telemetry, or analytics servers.**
+- 📱 **100% on-device processing:** Scanning, dewarping, OCR, PDF encryption, and `.docx` conversion run locally.
+- 🔑 **Strict least-privilege permissions:** Only **Camera** (scanning), **Biometric** (optional vault lock), **Notifications** (optional reminders & transfer progress), **Internet** (optional cloud sync & update checks), and **All-Files Access** (optional, for visible `DCIM/Camera/LumenScan/` storage).
 
-Licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)** — free for personal, educational, and non-profit use. Commercial redistribution, paid clones, or ad-injected repackaging are strictly prohibited. Contributions and bug reports are welcome via GitHub Issues and Pull Requests.
+---
+
+## 🙏 Credits & License
+
+Built with gratitude using **Kotlin**, **Jetpack Compose & Material 3**, **AndroidX CameraX & ExifInterface**, **Android NDK / CMake**, **Google ML Kit**, **Google Drive API**, **MEGA**, and **JUnit 4**.
+
+Licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)** — 100% free for personal, educational, and non-profit use. Commercial redistribution, paid clones, or ad-injected repackaging are strictly prohibited. Issues, ideas, and Pull Requests are always welcome!

@@ -183,6 +183,33 @@ object AppUpdateManager {
         }.getOrDefault("")
     }
 
+    fun resolveRepoUrl(
+        context: Context,
+        settings: AppSettings,
+        pathSuffix: String = ""
+    ): String? {
+        val slug = resolveRepoSlug(context, settings)
+        if (!slug.contains('/')) return null
+        val cleanSuffix = pathSuffix.trimStart('/')
+        return if (cleanSuffix.isBlank()) {
+            "https://github.com/$slug"
+        } else {
+            "https://github.com/$slug/$cleanSuffix"
+        }
+    }
+
+    fun buildOpenRepoIntent(
+        context: Context,
+        settings: AppSettings,
+        pathSuffix: String = ""
+    ): android.content.Intent? {
+        val url = resolveRepoUrl(context, settings, pathSuffix) ?: return null
+        return android.content.Intent(
+            android.content.Intent.ACTION_VIEW,
+            android.net.Uri.parse(url)
+        ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+    }
+
     fun currentVersionLabel(context: Context): String {
         val ver = AppConstants.versionName(context)
         return if (ver.startsWith("v", ignoreCase = true)) ver else "v$ver"

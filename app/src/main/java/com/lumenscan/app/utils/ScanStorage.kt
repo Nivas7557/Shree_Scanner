@@ -931,6 +931,7 @@ object ScanStorage {
             if (options.includeSettings) {
                 val settingsJson = JSONObject().apply {
                     put("darkTheme", settings.darkTheme)
+                    put("gradientThemesEnabled", settings.gradientThemesEnabled)
                     put("glossThemeStyle", settings.glossThemeStyle.name)
                     put("defaultFilter", settings.defaultFilter.name)
                     put("defaultQuality", settings.defaultQuality.name)
@@ -1149,6 +1150,7 @@ object ScanStorage {
 
                     currentSettings.copy(
                         darkTheme = o.optBoolean("darkTheme", currentSettings.darkTheme),
+                        gradientThemesEnabled = o.optBoolean("gradientThemesEnabled", currentSettings.gradientThemesEnabled),
                         glossThemeStyle = runCatching {
                             GlossThemeStyle.valueOf(o.optString("glossThemeStyle", currentSettings.glossThemeStyle.name))
                         }.getOrDefault(currentSettings.glossThemeStyle),

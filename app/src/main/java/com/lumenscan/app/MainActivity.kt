@@ -2358,7 +2358,8 @@ class MainActivity : ComponentActivity() {
 
             LumenScanTheme(
                 darkTheme = appSettings.darkTheme,
-                glossStyle = appSettings.glossThemeStyle
+                glossStyle = appSettings.glossThemeStyle,
+                gradientThemes = appSettings.gradientThemesEnabled
             ) {
                 val glossPalette = LocalGlossPalette.current
                 val navUnselectedColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2419,10 +2420,16 @@ class MainActivity : ComponentActivity() {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(
-                                        Brush.verticalGradient(
-                                            listOf(glossPalette.chromeBgTop, glossPalette.chromeBgBottom)
-                                        )
+                                    .then(
+                                        if (appSettings.gradientThemesEnabled) {
+                                            Modifier.background(
+                                                Brush.verticalGradient(
+                                                    listOf(glossPalette.chromeBgTop, glossPalette.chromeBgBottom)
+                                                )
+                                            )
+                                        } else {
+                                            Modifier.background(glossPalette.chromeBgTop)
+                                        }
                                     )
                             ) {
                                 Box(
@@ -2484,10 +2491,16 @@ class MainActivity : ComponentActivity() {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(
-                                        Brush.verticalGradient(
-                                            listOf(glossPalette.chromeBgTop, glossPalette.chromeBgBottom)
-                                        )
+                                    .then(
+                                        if (appSettings.gradientThemesEnabled) {
+                                            Modifier.background(
+                                                Brush.verticalGradient(
+                                                    listOf(glossPalette.chromeBgTop, glossPalette.chromeBgBottom)
+                                                )
+                                            )
+                                        } else {
+                                            Modifier.background(glossPalette.chromeBgTop)
+                                        }
                                     )
                             ) {
                                 EmbeddedGrooveDivider(darkTheme = appSettings.darkTheme)
@@ -5672,6 +5685,11 @@ class MainActivity : ComponentActivity() {
                         showAuthorNote = includeAuthorNoteInDialog,
                         darkTheme = appSettings.darkTheme,
                         hasRepoConfigured = repoSlug.contains('/'),
+                        onOpenRepo = {
+                            showReleaseNotesDialog = false
+                            AppUpdateManager.buildOpenRepoIntent(this@MainActivity, appSettings)
+                                ?.let { intent -> runCatching { startActivity(intent) } }
+                        },
                         onSendFeedback = {
                             showReleaseNotesDialog = false
                             CrashLogger.buildGitHubIssueIntent(

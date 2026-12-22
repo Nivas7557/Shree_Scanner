@@ -26,7 +26,7 @@ data class AppIntegrityReport(
  */
 object AppIntegrityGuard {
 
-    private const val OFFICIAL_PACKAGE_NAME = "com.lumenscan.app"
+    private const val OFFICIAL_PACKAGE_NAME = "shree.lumenscan"
 
     private val KNOWN_AD_SDK_CLASSES = listOf(
         "com.google.android.gms.ads.MobileAds",

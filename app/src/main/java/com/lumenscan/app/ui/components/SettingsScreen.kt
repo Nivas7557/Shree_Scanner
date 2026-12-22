@@ -14,6 +14,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CameraAlt
@@ -47,10 +49,12 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MenuBook
@@ -349,6 +353,16 @@ fun SettingsScreen(
                     onJumpToStorage = {
                         selectedCategory = SettingsCategory.STORAGE
                         searchQuery = ""
+                    },
+                    onOpenGitHubRepo = {
+                        val intent = AppUpdateManager.buildOpenRepoIntent(context, settings)
+                        if (intent != null) {
+                            runCatching { context.startActivity(intent) }
+                        } else {
+                            selectedCategory = SettingsCategory.DIAGNOSTICS
+                            searchQuery = ""
+                            onClearCacheFeedback("Set GitHub Repository under App Updates below")
+                        }
                     }
                 )
             }
@@ -558,34 +572,69 @@ fun SettingsScreen(
                 item(key = "appearance") {
                     SettingsSectionCard(
                         title = "Appearance & Naming",
-                        subtitle = "Theme style, contrast mode, default title, and watermark",
+                        subtitle = "Theme style, gradient or solid look, default title, and watermark",
                         icon = Icons.Default.Palette,
                         darkTheme = settings.darkTheme,
                         testTag = "settings_section_appearance"
                     ) {
-                        SettingsToggleRow(
-                            title = "Dark Mode",
-                            description = "Switch between dark studio glass and light reading theme.",
-                            checked = settings.darkTheme,
-                            onCheckedChange = { onSettingsChange(settings.copy(darkTheme = it)) },
-                            testTag = "settings_toggle_dark_mode"
-                        )
+                        // 50/50 split row: Dark Mode (left) & Gradient Themes (right)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CompactSplitToggleCard(
+                                title = "Dark Mode",
+                                subtitle = if (settings.darkTheme) "Studio Dark" else "Soft Light",
+                                checked = settings.darkTheme,
+                                onCheckedChange = { onSettingsChange(settings.copy(darkTheme = it)) },
+                                icon = if (settings.darkTheme) Icons.Default.DarkMode else Icons.Default.LightMode,
+                                darkTheme = settings.darkTheme,
+                                testTag = "settings_toggle_dark_mode",
+                                modifier = Modifier.weight(1f)
+                            )
+                            CompactSplitToggleCard(
+                                title = "Gradients",
+                                subtitle = if (settings.gradientThemesEnabled) "Smooth Glass" else "Solid Matte",
+                                checked = settings.gradientThemesEnabled,
+                                onCheckedChange = { onSettingsChange(settings.copy(gradientThemesEnabled = it)) },
+                                icon = Icons.Default.AutoAwesome,
+                                darkTheme = settings.darkTheme,
+                                testTag = "settings_toggle_gradient_themes",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
 
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "Theme Style",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Theme Style",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = if (settings.gradientThemesEnabled) "Gradient" else "Solid",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = glossPalette.accent
+                                )
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 GlossThemeStyle.entries.forEach { style ->
-                                    val preview = resolveGlossPalette(style, settings.darkTheme)
+                                    val preview = resolveGlossPalette(
+                                        style = style,
+                                        darkTheme = settings.darkTheme,
+                                        gradientThemes = settings.gradientThemesEnabled
+                                    )
                                     val isSelected = settings.glossThemeStyle == style
-                                    Box(
-                                        modifier = Modifier
+                                    val swatchShape = RoundedCornerShape(14.dp)
+                                    val swatchModifier = if (settings.gradientThemesEnabled) {
+                                        Modifier
                                             .weight(1f)
                                             .raisedBevel(
                                                 darkTheme = settings.darkTheme,
@@ -596,6 +645,20 @@ fun SettingsScreen(
                                                 borderWidth = if (isSelected) 1.6.dp else 0.9.dp,
                                                 lipDepth = if (isSelected) 2.dp else 1.4.dp
                                             )
+                                    } else {
+                                        Modifier
+                                            .weight(1f)
+                                            .clip(swatchShape)
+                                            .background(preview.surfaceBase)
+                                            .border(
+                                                width = if (isSelected) 1.75.dp else 1.dp,
+                                                color = if (isSelected) preview.accent else preview.rimTop,
+                                                shape = swatchShape
+                                            )
+                                    }
+
+                                    Box(
+                                        modifier = swatchModifier
                                             .clickable {
                                                 onSettingsChange(settings.copy(glossThemeStyle = style))
                                             }
@@ -609,15 +672,23 @@ fun SettingsScreen(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(24.dp)
+                                                val orbModifier = if (settings.gradientThemesEnabled) {
+                                                    Modifier
+                                                        .size(26.dp)
                                                         .clip(CircleShape)
                                                         .background(
                                                             Brush.linearGradient(
                                                                 listOf(preview.accent, preview.secondaryGlow)
                                                             )
-                                                        ),
+                                                        )
+                                                } else {
+                                                    Modifier
+                                                        .size(26.dp)
+                                                        .clip(CircleShape)
+                                                        .background(preview.accent)
+                                                }
+                                                Box(
+                                                    modifier = orbModifier,
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     if (isSelected) {
@@ -643,6 +714,13 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                            Text(
+                                text = "${settings.glossThemeStyle.label} · ${settings.glossThemeStyle.subtitle}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
 
                         OutlinedTextField(
@@ -1414,6 +1492,7 @@ fun SettingsScreen(
                             }
                         }
 
+                        val repoForNote = AppUpdateManager.resolveRepoSlug(context, settings)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1425,11 +1504,32 @@ fun SettingsScreen(
                                 .padding(12.dp)
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = "Author's Note (Non-Profit Mission)",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = glossPalette.accent
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Author's Note (Non-Profit Mission)",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = glossPalette.accent,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (repoForNote.contains('/')) {
+                                        IconButton(
+                                            onClick = {
+                                                AppUpdateManager.buildOpenRepoIntent(context, settings)
+                                                    ?.let { intent -> runCatching { context.startActivity(intent) } }
+                                            },
+                                            modifier = Modifier.testTag("settings_author_github_icon")
+                                        ) {
+                                            GitHubMarkIcon(
+                                                tint = glossPalette.accent,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
                                     text = "\"Tired of CamScanner, TapScanner, and bloated scanner apps forcing ads, watermarks, and paid walls on basic everyday scans — LumenScan was built strictly free, non-profit, and privacy-first for everyone.\"",
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
@@ -1438,12 +1538,54 @@ fun SettingsScreen(
                             }
                         }
 
-                        val repoForNote = AppUpdateManager.resolveRepoSlug(context, settings)
                         if (repoForNote.contains('/')) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        AppUpdateManager.buildOpenRepoIntent(context, settings)
+                                            ?.let { intent -> runCatching { context.startActivity(intent) } }
+                                    },
+                                    modifier = Modifier.testTag("settings_creator_open_repo")
+                                ) {
+                                    GitHubMarkIcon(tint = glossPalette.accent, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("GitHub Repo", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        AppUpdateManager.buildOpenRepoIntent(context, settings, "releases")
+                                            ?.let { intent -> runCatching { context.startActivity(intent) } }
+                                    },
+                                    modifier = Modifier.testTag("settings_creator_open_releases")
+                                ) {
+                                    Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Releases", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val intent = CrashLogger.buildGitHubIssueIntent(
+                                            context = context,
+                                            settings = settings,
+                                            title = "[Feedback] LumenScan ${AppConstants.versionDisplay(context)}",
+                                            body = CrashLogger.buildCombinedReport(context, emptyList()),
+                                            labels = "enhancement"
+                                        )
+                                        if (intent != null) {
+                                            runCatching { context.startActivity(intent) }
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("settings_creator_feedback_github")
+                                ) {
+                                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("GitHub Inbox", maxLines = 1)
+                                }
                                 OutlinedButton(
                                     onClick = {
                                         if (showHistory) {
@@ -1459,35 +1601,12 @@ fun SettingsScreen(
                                             }
                                         }
                                     },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("settings_toggle_release_changelogs")
+                                    modifier = Modifier.testTag("settings_toggle_release_changelogs")
                                 ) {
                                     Text(
-                                        text = if (showHistory) "Hide Releases" else "Stable & Beta Logs",
+                                        text = if (showHistory) "Hide Logs" else "Release Logs",
                                         maxLines = 1
                                     )
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        val intent = CrashLogger.buildGitHubIssueIntent(
-                                            context = context,
-                                            settings = settings,
-                                            title = "[Feedback] LumenScan ${AppConstants.versionDisplay(context)}",
-                                            body = CrashLogger.buildCombinedReport(context, emptyList()),
-                                            labels = "enhancement"
-                                        )
-                                        if (intent != null) {
-                                            runCatching { context.startActivity(intent) }
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("settings_creator_feedback_github")
-                                ) {
-                                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(5.dp))
-                                    Text("GitHub Inbox", maxLines = 1)
                                 }
                             }
                         }

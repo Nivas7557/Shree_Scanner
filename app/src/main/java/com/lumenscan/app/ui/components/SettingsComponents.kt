@@ -62,7 +62,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
 import com.lumenscan.app.ui.theme.GlossPanel
+import com.lumenscan.app.ui.theme.LocalGradientThemesEnabled
 import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenAmber
 import com.lumenscan.app.ui.theme.LumenEmerald
@@ -94,7 +99,8 @@ fun SettingsHeroBanner(
     crashCount: Int,
     fatalCount: Int,
     onJumpToDiagnostics: () -> Unit,
-    onJumpToStorage: () -> Unit
+    onJumpToStorage: () -> Unit,
+    onOpenGitHubRepo: (() -> Unit)? = null
 ) {
     val palette = LocalGlossPalette.current
     val healthColor = when {
@@ -142,30 +148,46 @@ fun SettingsHeroBanner(
                     )
                 }
 
-                Surface(
-                    onClick = onJumpToDiagnostics,
-                    shape = RoundedCornerShape(50),
-                    color = healthColor.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, healthColor.copy(alpha = 0.45f)),
-                    modifier = Modifier.testTag("settings_health_badge")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    if (onOpenGitHubRepo != null) {
+                        IconButton(
+                            onClick = onOpenGitHubRepo,
+                            modifier = Modifier.testTag("settings_hero_github_button")
+                        ) {
+                            GitHubMarkIcon(
+                                tint = palette.accent,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = onJumpToDiagnostics,
+                        shape = RoundedCornerShape(50),
+                        color = healthColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, healthColor.copy(alpha = 0.45f)),
+                        modifier = Modifier.testTag("settings_health_badge")
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(healthColor)
-                        )
-                        Text(
-                            text = healthLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = healthColor,
-                            maxLines = 1
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(healthColor)
+                            )
+                            Text(
+                                text = healthLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = healthColor,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -411,6 +433,155 @@ fun SettingsToggleRow(
                 checkedTrackColor = palette.accentDeep
             )
         )
+    }
+}
+
+@Composable
+fun CompactSplitToggleCard(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    icon: ImageVector,
+    darkTheme: Boolean,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalGlossPalette.current
+    val gradientEnabled = LocalGradientThemesEnabled.current
+    val shape = RoundedCornerShape(14.dp)
+
+    val cardModifier = if (gradientEnabled) {
+        modifier.raisedBevel(
+            darkTheme = darkTheme,
+            cornerRadius = 14.dp,
+            topColor = palette.panelTop,
+            bottomColor = palette.panelBottom,
+            accentRim = if (checked) palette.accent.copy(alpha = 0.72f) else palette.rimTop.copy(alpha = 0.55f),
+            borderWidth = if (checked) 1.2.dp else 0.9.dp,
+            lipDepth = 1.6.dp
+        )
+    } else {
+        modifier
+            .clip(shape)
+            .background(palette.surfaceVariant.copy(alpha = if (darkTheme) 0.65f else 0.55f))
+            .border(
+                width = if (checked) 1.25.dp else 1.dp,
+                color = if (checked) palette.accent.copy(alpha = 0.70f) else palette.rimTop,
+                shape = shape
+            )
+    }
+
+    Column(
+        modifier = cardModifier
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 10.dp, vertical = 9.dp)
+            .testTag(testTag),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (checked) palette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                    checkedTrackColor = palette.accentDeep
+                )
+            )
+        }
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (checked) palette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
+ * Crisp GitHub-style Octocat mark drawn cleanly on Canvas with zero bitmap overhead.
+ */
+@Composable
+fun GitHubMarkIcon(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val r = (minOf(w, h) * 0.46f)
+
+        // Outer ring
+        drawCircle(
+            color = tint.copy(alpha = 0.16f),
+            radius = r,
+            center = Offset(cx, cy)
+        )
+
+        // Cat silhouette head + ears + shoulders
+        val head = Path().apply {
+            // Left ear
+            moveTo(cx - r * 0.52f, cy - r * 0.18f)
+            lineTo(cx - r * 0.56f, cy - r * 0.62f)
+            lineTo(cx - r * 0.22f, cy - r * 0.44f)
+            // Top dome
+            cubicTo(
+                cx - r * 0.08f, cy - r * 0.49f,
+                cx + r * 0.08f, cy - r * 0.49f,
+                cx + r * 0.22f, cy - r * 0.44f
+            )
+            // Right ear
+            lineTo(cx + r * 0.56f, cy - r * 0.62f)
+            lineTo(cx + r * 0.52f, cy - r * 0.18f)
+            // Right cheek down to body
+            cubicTo(
+                cx + r * 0.66f, cy + r * 0.05f,
+                cx + r * 0.56f, cy + r * 0.36f,
+                cx + r * 0.26f, cy + r * 0.42f
+            )
+            // Right torso
+            lineTo(cx + r * 0.26f, cy + r * 0.88f)
+            lineTo(cx - r * 0.26f, cy + r * 0.88f)
+            // Left torso
+            lineTo(cx - r * 0.26f, cy + r * 0.42f)
+            // Left cheek up
+            cubicTo(
+                cx - r * 0.56f, cy + r * 0.36f,
+                cx - r * 0.66f, cy + r * 0.05f,
+                cx - r * 0.52f, cy - r * 0.18f
+            )
+            close()
+        }
+        drawPath(path = head, color = tint)
     }
 }
 

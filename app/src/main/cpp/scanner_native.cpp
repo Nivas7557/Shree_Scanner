@@ -4864,7 +4864,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeCheckBuildSeal(
 
     const char* liveCert = env->GetStringUTFChars(jCertSha256, nullptr);
     const char* livePkg = env->GetStringUTFChars(jPackageName, nullptr);
-    bool pkgOk = (livePkg != nullptr && std::strcmp(livePkg, "com.lumenscan.app") == 0);
+    bool pkgOk = (livePkg != nullptr && std::strcmp(livePkg, "shree.lumenscan") == 0);
     bool certOk = false;
 
     if (liveCert != nullptr) {

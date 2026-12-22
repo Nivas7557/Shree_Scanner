@@ -8,7 +8,7 @@
         android:shortcutLongLabel="@string/shortcut_quick_scan_long">
         <intent
             android:action="com.lumenscan.app.ACTION_QUICK_SCAN"
-            android:targetPackage="com.lumenscan.app"
+            android:targetPackage="shree.lumenscan"
             android:targetClass="com.lumenscan.app.MainActivity" />
     </shortcut>
 
@@ -20,7 +20,7 @@
         android:shortcutLongLabel="@string/shortcut_important_long">
         <intent
             android:action="com.lumenscan.app.ACTION_OPEN_IMPORTANT"
-            android:targetPackage="com.lumenscan.app"
+            android:targetPackage="shree.lumenscan"
             android:targetClass="com.lumenscan.app.MainActivity" />
     </shortcut>
 
@@ -32,7 +32,7 @@
         android:shortcutLongLabel="@string/shortcut_import_long">
         <intent
             android:action="com.lumenscan.app.ACTION_QUICK_IMPORT"
-            android:targetPackage="com.lumenscan.app"
+            android:targetPackage="shree.lumenscan"
             android:targetClass="com.lumenscan.app.MainActivity" />
     </shortcut>
 </shortcuts>

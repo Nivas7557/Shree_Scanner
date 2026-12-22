@@ -92,181 +92,347 @@ data class GlossPalette(
     val navPillBorder: Color
 )
 
-fun resolveGlossPalette(style: GlossThemeStyle, darkTheme: Boolean): GlossPalette {
-    return if (darkTheme) {
+fun resolveGlossPalette(
+    style: GlossThemeStyle,
+    darkTheme: Boolean,
+    gradientThemes: Boolean = true
+): GlossPalette {
+    return if (!gradientThemes) {
+        if (darkTheme) {
+            when (style) {
+                GlossThemeStyle.LIQUID_GLASS -> GlossPalette(
+                    accent = Color(0xFF38BDF8),
+                    accentDeep = Color(0xFF0284C7),
+                    secondaryGlow = Color(0xFF38BDF8),
+                    bgBase = Color(0xFF0F141D),
+                    surfaceBase = Color(0xFF17202D),
+                    surfaceVariant = Color(0xFF212D3E),
+                    panelTop = Color(0xFF17202D),
+                    panelBottom = Color(0xFF17202D),
+                    specularTop = Color.Transparent,
+                    rimTop = Color(0xFF2C3A4E),
+                    rimBottom = Color(0xFF2C3A4E),
+                    ambientPrimary = Color.Transparent,
+                    ambientSecondary = Color.Transparent,
+                    chromeBgTop = Color(0xFF121924),
+                    chromeBgBottom = Color(0xFF121924),
+                    navPillFill = Color(0x2B38BDF8),
+                    navPillBorder = Color(0xFF38BDF8)
+                )
+                GlossThemeStyle.NEON_CYBER -> GlossPalette(
+                    accent = Color(0xFF22D3EE),
+                    accentDeep = Color(0xFF0891B2),
+                    secondaryGlow = Color(0xFF22D3EE),
+                    bgBase = Color(0xFF0B111C),
+                    surfaceBase = Color(0xFF131D2D),
+                    surfaceVariant = Color(0xFF1C2A40),
+                    panelTop = Color(0xFF131D2D),
+                    panelBottom = Color(0xFF131D2D),
+                    specularTop = Color.Transparent,
+                    rimTop = Color(0xFF243854),
+                    rimBottom = Color(0xFF243854),
+                    ambientPrimary = Color.Transparent,
+                    ambientSecondary = Color.Transparent,
+                    chromeBgTop = Color(0xFF0E1624),
+                    chromeBgBottom = Color(0xFF0E1624),
+                    navPillFill = Color(0x2E22D3EE),
+                    navPillBorder = Color(0xFF22D3EE)
+                )
+                GlossThemeStyle.AURORA_EMERALD -> GlossPalette(
+                    accent = Color(0xFF34D399),
+                    accentDeep = Color(0xFF059669),
+                    secondaryGlow = Color(0xFF34D399),
+                    bgBase = Color(0xFF0C1514),
+                    surfaceBase = Color(0xFF14211F),
+                    surfaceVariant = Color(0xFF1E302D),
+                    panelTop = Color(0xFF14211F),
+                    panelBottom = Color(0xFF14211F),
+                    specularTop = Color.Transparent,
+                    rimTop = Color(0xFF273F3B),
+                    rimBottom = Color(0xFF273F3B),
+                    ambientPrimary = Color.Transparent,
+                    ambientSecondary = Color.Transparent,
+                    chromeBgTop = Color(0xFF0F1A18),
+                    chromeBgBottom = Color(0xFF0F1A18),
+                    navPillFill = Color(0x2B34D399),
+                    navPillBorder = Color(0xFF34D399)
+                )
+                GlossThemeStyle.ROYAL_AMETHYST -> GlossPalette(
+                    accent = Color(0xFFA78BFA),
+                    accentDeep = Color(0xFF7C3AED),
+                    secondaryGlow = Color(0xFFA78BFA),
+                    bgBase = Color(0xFF12101D),
+                    surfaceBase = Color(0xFF1B182C),
+                    surfaceVariant = Color(0xFF27233E),
+                    panelTop = Color(0xFF1B182C),
+                    panelBottom = Color(0xFF1B182C),
+                    specularTop = Color.Transparent,
+                    rimTop = Color(0xFF342E52),
+                    rimBottom = Color(0xFF342E52),
+                    ambientPrimary = Color.Transparent,
+                    ambientSecondary = Color.Transparent,
+                    chromeBgTop = Color(0xFF151323),
+                    chromeBgBottom = Color(0xFF151323),
+                    navPillFill = Color(0x2BA78BFA),
+                    navPillBorder = Color(0xFFA78BFA)
+                )
+            }
+        } else {
+            when (style) {
+                GlossThemeStyle.LIQUID_GLASS -> GlossPalette(
+                    accent = Color(0xFF0284C7),
+                    accentDeep = Color(0xFF0369A1),
+                    secondaryGlow = Color(0xFF0284C7),
+                    bgBase = Color(0xFFEEF3F8),
+                    surfaceBase = Color(0xFFFAFBFD),
+                    surfaceVariant = Color(0xFFE1E9F2),
+                    panelTop = Color(0xFFFAFBFD),
+                    panelBottom = Color(0xFFFAFBFD),
+                    specularTop = Color.Transparent,
+                    rimTop = Color(0xFFCBD8E6),
+                    rimBottom = Color(0xFFCBD8E6),
+                    ambientPrimary = Color.Transparent,
+                    ambientSecondary = Color.Transparent,
+                    chromeBgTop = Color(0xFFF6F9FC),
+                    chromeBgBottom = Color(0xFFF6F9FC),
+                    navPillFill = Color(0x220284C7),
+                    navPillBorder = Color(0xFF0284C7)
+                )
+                GlossThemeStyle.NEON_CYBER -> GlossPalette(
+                    accent = Color(0xFF0891B2),
+                    accentDeep = Color(0xFF0E7490),
+                    secondaryGlow = Color(0xFF0891B2),
+                    bgBase = Color(0xFFEBF5F8),
+                    surfaceBase = Color(0xFFF9FCFD),
+                    surfaceVariant = Color(0xFFDCECF2),
+                    panelTop = Color(0xFFF9FCFD),
+                    panelBottom = Color(0xFFF9FCFD),
+                    specularTop = Color.Transparent,
+                    rimTop = Color(0xFFC2DDE6),
+                    rimBottom = Color(0xFFC2DDE6),
+                    ambientPrimary = Color.Transparent,
+                    ambientSecondary = Color.Transparent,
+                    chromeBgTop = Color(0xFFF4FAFC),
+                    chromeBgBottom = Color(0xFFF4FAFC),
+                    navPillFill = Color(0x220891B2),
+                    navPillBorder = Color(0xFF0891B2)
+                )
+                GlossThemeStyle.AURORA_EMERALD -> GlossPalette(
+                    accent = Color(0xFF059669),
+                    accentDeep = Color(0xFF047857),
+                    secondaryGlow = Color(0xFF059669),
+                    bgBase = Color(0xFFECF5F1),
+                    surfaceBase = Color(0xFFF9FCFA),
+                    surfaceVariant = Color(0xFFDBEBE4),
+                    panelTop = Color(0xFFF9FCFA),
+                    panelBottom = Color(0xFFF9FCFA),
+                    specularTop = Color.Transparent,
+                    rimTop = Color(0xFFC2DDD1),
+                    rimBottom = Color(0xFFC2DDD1),
+                    ambientPrimary = Color.Transparent,
+                    ambientSecondary = Color.Transparent,
+                    chromeBgTop = Color(0xFFF4FAF7),
+                    chromeBgBottom = Color(0xFFF4FAF7),
+                    navPillFill = Color(0x22059669),
+                    navPillBorder = Color(0xFF059669)
+                )
+                GlossThemeStyle.ROYAL_AMETHYST -> GlossPalette(
+                    accent = Color(0xFF7C3AED),
+                    accentDeep = Color(0xFF6D28D9),
+                    secondaryGlow = Color(0xFF7C3AED),
+                    bgBase = Color(0xFFF2EFF8),
+                    surfaceBase = Color(0xFFFBFAFD),
+                    surfaceVariant = Color(0xFFE5DFF2),
+                    panelTop = Color(0xFFFBFAFD),
+                    panelBottom = Color(0xFFFBFAFD),
+                    specularTop = Color.Transparent,
+                    rimTop = Color(0xFFD1C7E8),
+                    rimBottom = Color(0xFFD1C7E8),
+                    ambientPrimary = Color.Transparent,
+                    ambientSecondary = Color.Transparent,
+                    chromeBgTop = Color(0xFFF7F5FC),
+                    chromeBgBottom = Color(0xFFF7F5FC),
+                    navPillFill = Color(0x227C3AED),
+                    navPillBorder = Color(0xFF7C3AED)
+                )
+            }
+        }
+    } else if (darkTheme) {
         when (style) {
             GlossThemeStyle.LIQUID_GLASS -> GlossPalette(
-                accent = SeedLiquidSky,
-                accentDeep = SeedLiquidSkyDeep,
-                secondaryGlow = LumenCyan,
-                bgBase = Color(0xFF060A12),
-                surfaceBase = Color(0xFF0E1626),
-                surfaceVariant = Color(0xFF162238),
-                panelTop = Color(0xDE1B2942),
-                panelBottom = Color(0xEC0C1322),
-                specularTop = Color(0x28FFFFFF),
-                rimTop = Color(0x47FFFFFF),
-                rimBottom = Color(0x1438BDF8),
-                ambientPrimary = Color(0x2E0EA5E9),
-                ambientSecondary = Color(0x1F22D3EE),
-                chromeBgTop = Color(0xE8131E32),
-                chromeBgBottom = Color(0xF509101D),
-                navPillFill = Color(0x3338BDF8),
-                navPillBorder = Color(0x7038BDF8)
+                accent = Color(0xFF38BDF8),
+                accentDeep = Color(0xFF0284C7),
+                secondaryGlow = Color(0xFF2DD4BF),
+                bgBase = Color(0xFF060C18),
+                surfaceBase = Color(0xFF0F1B30),
+                surfaceVariant = Color(0xFF172844),
+                panelTop = Color(0xE01C2E4B),
+                panelBottom = Color(0xEE0C1628),
+                specularTop = Color(0x2EFFFFFF),
+                rimTop = Color(0x527DD3FC),
+                rimBottom = Color(0x1E2DD4BF),
+                ambientPrimary = Color(0x360EA5E9),
+                ambientSecondary = Color(0x262DD4BF),
+                chromeBgTop = Color(0xEA122038),
+                chromeBgBottom = Color(0xF608101E),
+                navPillFill = Color(0x3638BDF8),
+                navPillBorder = Color(0x7A38BDF8)
             )
             GlossThemeStyle.NEON_CYBER -> GlossPalette(
-                accent = Color(0xFF00E5FF),
-                accentDeep = Color(0xFF0091EA),
-                secondaryGlow = Color(0xFF38BDF8),
-                bgBase = Color(0xFF040811),
-                surfaceBase = Color(0xFF0B1424),
-                surfaceVariant = Color(0xFF11213B),
-                panelTop = Color(0xE2122642),
-                panelBottom = Color(0xF008111F),
-                specularTop = Color(0x3400E5FF),
-                rimTop = Color(0x7500E5FF),
-                rimBottom = Color(0x260284C7),
-                ambientPrimary = Color(0x3B00E5FF),
-                ambientSecondary = Color(0x293B82F6),
-                chromeBgTop = Color(0xEC0E1E36),
-                chromeBgBottom = Color(0xF8060D1A),
-                navPillFill = Color(0x3D00E5FF),
-                navPillBorder = Color(0x9900E5FF)
+                accent = Color(0xFF22D3EE),
+                accentDeep = Color(0xFF0284C7),
+                secondaryGlow = Color(0xFF60A5FA),
+                bgBase = Color(0xFF040916),
+                surfaceBase = Color(0xFF0B162D),
+                surfaceVariant = Color(0xFF122346),
+                panelTop = Color(0xE413284D),
+                panelBottom = Color(0xF2081226),
+                specularTop = Color(0x3622D3EE),
+                rimTop = Color(0x7A22D3EE),
+                rimBottom = Color(0x2E3B82F6),
+                ambientPrimary = Color(0x3D06B6D4),
+                ambientSecondary = Color(0x2E3B82F6),
+                chromeBgTop = Color(0xEE0D1E3D),
+                chromeBgBottom = Color(0xF8060E1F),
+                navPillFill = Color(0x3B22D3EE),
+                navPillBorder = Color(0x9922D3EE)
             )
             GlossThemeStyle.AURORA_EMERALD -> GlossPalette(
                 accent = Color(0xFF34D399),
                 accentDeep = Color(0xFF059669),
                 secondaryGlow = Color(0xFF2DD4BF),
-                bgBase = Color(0xFF050D0E),
-                surfaceBase = Color(0xFF0D1D1E),
-                surfaceVariant = Color(0xFF152C2E),
-                panelTop = Color(0xDE163434),
-                panelBottom = Color(0xEE0B1718),
-                specularTop = Color(0x2C6EE7B7),
-                rimTop = Color(0x5A34D399),
-                rimBottom = Color(0x182DD4BF),
-                ambientPrimary = Color(0x3310B981),
-                ambientSecondary = Color(0x222DD4BF),
-                chromeBgTop = Color(0xE8112627),
-                chromeBgBottom = Color(0xF6071314),
-                navPillFill = Color(0x3434D399),
-                navPillBorder = Color(0x7834D399)
+                bgBase = Color(0xFF04100F),
+                surfaceBase = Color(0xFF0C201E),
+                surfaceVariant = Color(0xFF14312E),
+                panelTop = Color(0xDF163733),
+                panelBottom = Color(0xEF091A18),
+                specularTop = Color(0x306EE7B7),
+                rimTop = Color(0x6034D399),
+                rimBottom = Color(0x202DD4BF),
+                ambientPrimary = Color(0x3810B981),
+                ambientSecondary = Color(0x2814B8A6),
+                chromeBgTop = Color(0xEA102825),
+                chromeBgBottom = Color(0xF6061412),
+                navPillFill = Color(0x3634D399),
+                navPillBorder = Color(0x8034D399)
             )
             GlossThemeStyle.ROYAL_AMETHYST -> GlossPalette(
-                accent = LumenAmethyst,
-                accentDeep = LumenAmethystDeep,
-                secondaryGlow = Color(0xFF60A5FA),
-                bgBase = Color(0xFF080714),
-                surfaceBase = Color(0xFF141229),
-                surfaceVariant = Color(0xFF201D3D),
-                panelTop = Color(0xDF242047),
-                panelBottom = Color(0xEE100E22),
-                specularTop = Color(0x2EC4B5FD),
-                rimTop = Color(0x5CA78BFA),
-                rimBottom = Color(0x1E60A5FA),
-                ambientPrimary = Color(0x368B5CF6),
-                ambientSecondary = Color(0x2438BDF8),
-                chromeBgTop = Color(0xEA1B1836),
-                chromeBgBottom = Color(0xF60C0B1C),
+                accent = Color(0xFFA78BFA),
+                accentDeep = Color(0xFF7C3AED),
+                secondaryGlow = Color(0xFFF472B6),
+                bgBase = Color(0xFF090717),
+                surfaceBase = Color(0xFF15122F),
+                surfaceVariant = Color(0xFF221D47),
+                panelTop = Color(0xE0272152),
+                panelBottom = Color(0xEF110E27),
+                specularTop = Color(0x30C4B5FD),
+                rimTop = Color(0x62A78BFA),
+                rimBottom = Color(0x26F472B6),
+                ambientPrimary = Color(0x388B5CF6),
+                ambientSecondary = Color(0x24F472B6),
+                chromeBgTop = Color(0xEA1D183D),
+                chromeBgBottom = Color(0xF60D0B1F),
                 navPillFill = Color(0x36A78BFA),
-                navPillBorder = Color(0x7FA78BFA)
+                navPillBorder = Color(0x84A78BFA)
             )
         }
     } else {
-        // Eye-comfort low-glare soft frosted light palettes (zero harsh pure-white glare, crisp ink contrast)
+        // Fresh, airy frosted light gradients — luminous color washes with crisp dark-ink legibility
         when (style) {
             GlossThemeStyle.LIQUID_GLASS -> GlossPalette(
-                accent = SeedLiquidSkyDeep,
-                accentDeep = Color(0xFF0369A1),
-                secondaryGlow = SeedLiquidSky,
-                bgBase = Color(0xFFCAD7E4),
-                surfaceBase = Color(0xFFD9E3EC),
-                surfaceVariant = Color(0xFFBFD0DF),
-                panelTop = Color(0xF0DFE7EF),
-                panelBottom = Color(0xE8CCD9E6),
-                specularTop = Color(0x42FFFFFF),
-                rimTop = Color(0x72FFFFFF),
-                rimBottom = Color(0x886492BA),
-                ambientPrimary = Color(0x340EA5E9),
-                ambientSecondary = Color(0x2838BDF8),
-                chromeBgTop = Color(0xF4D5E1EC),
-                chromeBgBottom = Color(0xF0C7D6E5),
-                navPillFill = Color(0x2E0284C7),
-                navPillBorder = Color(0x780284C7)
-            )
-            GlossThemeStyle.NEON_CYBER -> GlossPalette(
                 accent = Color(0xFF0284C7),
                 accentDeep = Color(0xFF0369A1),
-                secondaryGlow = Color(0xFF0891B2),
-                bgBase = Color(0xFFC2DBE5),
-                surfaceBase = Color(0xFFD4E6EE),
-                surfaceVariant = Color(0xFFB5D4E1),
-                panelTop = Color(0xF0DBEAF1),
-                panelBottom = Color(0xE8C3DDE8),
-                specularTop = Color(0x42FFFFFF),
-                rimTop = Color(0x8206B6D4),
+                secondaryGlow = Color(0xFF0D9488),
+                bgBase = Color(0xFFD6E6F4),
+                surfaceBase = Color(0xFFE7F0F9),
+                surfaceVariant = Color(0xFFC8DCF0),
+                panelTop = Color(0xF2EFF6FC),
+                panelBottom = Color(0xEAD8E7F5),
+                specularTop = Color(0x4CFFFFFF),
+                rimTop = Color(0x88FFFFFF),
+                rimBottom = Color(0x786096C8),
+                ambientPrimary = Color(0x3A38BDF8),
+                ambientSecondary = Color(0x2B2DD4BF),
+                chromeBgTop = Color(0xF5E2EEF9),
+                chromeBgBottom = Color(0xF0D2E4F4),
+                navPillFill = Color(0x2E0284C7),
+                navPillBorder = Color(0x800284C7)
+            )
+            GlossThemeStyle.NEON_CYBER -> GlossPalette(
+                accent = Color(0xFF0891B2),
+                accentDeep = Color(0xFF0284C7),
+                secondaryGlow = Color(0xFF2563EB),
+                bgBase = Color(0xFFCFEBF4),
+                surfaceBase = Color(0xFFE4F4FA),
+                surfaceVariant = Color(0xFFBEE3F0),
+                panelTop = Color(0xF2ECF8FC),
+                panelBottom = Color(0xEAD2ECF6),
+                specularTop = Color(0x4CFFFFFF),
+                rimTop = Color(0x8822D3EE),
                 rimBottom = Color(0x720284C7),
-                ambientPrimary = Color(0x3806B6D4),
-                ambientSecondary = Color(0x2A38BDF8),
-                chromeBgTop = Color(0xF4CFE3EC),
-                chromeBgBottom = Color(0xF0BED7E4),
+                ambientPrimary = Color(0x3C06B6D4),
+                ambientSecondary = Color(0x2C3B82F6),
+                chromeBgTop = Color(0xF5DCF0F8),
+                chromeBgBottom = Color(0xF0CAE7F3),
                 navPillFill = Color(0x3006B6D4),
-                navPillBorder = Color(0x8A06B6D4)
+                navPillBorder = Color(0x8C0891B2)
             )
             GlossThemeStyle.AURORA_EMERALD -> GlossPalette(
-                accent = Color(0xFF047857),
-                accentDeep = Color(0xFF065F46),
+                accent = Color(0xFF059669),
+                accentDeep = Color(0xFF047857),
                 secondaryGlow = Color(0xFF0D9488),
-                bgBase = Color(0xFFC5DDD4),
-                surfaceBase = Color(0xFFD6E8E1),
-                surfaceVariant = Color(0xFFB6D4C9),
-                panelTop = Color(0xF0DDECE6),
-                panelBottom = Color(0xE8C6DFD5),
-                specularTop = Color(0x42FFFFFF),
-                rimTop = Color(0x7A10B981),
+                bgBase = Color(0xFFD2ECE3),
+                surfaceBase = Color(0xFFE6F5EF),
+                surfaceVariant = Color(0xFFC0E3D7),
+                panelTop = Color(0xF2EEF9F4),
+                panelBottom = Color(0xEAD5ECE3),
+                specularTop = Color(0x4CFFFFFF),
+                rimTop = Color(0x8234D399),
                 rimBottom = Color(0x6E059669),
-                ambientPrimary = Color(0x3410B981),
-                ambientSecondary = Color(0x2614B8A6),
-                chromeBgTop = Color(0xF4D0E4DC),
-                chromeBgBottom = Color(0xF0C0D9CF),
-                navPillFill = Color(0x2C059669),
-                navPillBorder = Color(0x84059669)
+                ambientPrimary = Color(0x3810B981),
+                ambientSecondary = Color(0x2814B8A6),
+                chromeBgTop = Color(0xF5DFF1EA),
+                chromeBgBottom = Color(0xF0CDE8DE),
+                navPillFill = Color(0x2E059669),
+                navPillBorder = Color(0x86059669)
             )
             GlossThemeStyle.ROYAL_AMETHYST -> GlossPalette(
-                accent = LumenAmethystDeep,
+                accent = Color(0xFF7C3AED),
                 accentDeep = Color(0xFF6D28D9),
-                secondaryGlow = Color(0xFF6366F1),
-                bgBase = Color(0xFFD0C9E2),
-                surfaceBase = Color(0xFFDFDAEC),
-                surfaceVariant = Color(0xFFC4BBD9),
-                panelTop = Color(0xF0E4DFF0),
-                panelBottom = Color(0xE8CFC7E3),
-                specularTop = Color(0x42FFFFFF),
-                rimTop = Color(0x7E8B5CF6),
-                rimBottom = Color(0x707C3AED),
-                ambientPrimary = Color(0x348B5CF6),
-                ambientSecondary = Color(0x266366F1),
-                chromeBgTop = Color(0xF4DAD4EA),
-                chromeBgBottom = Color(0xF0CBC3E0),
-                navPillFill = Color(0x2C7C3AED),
-                navPillBorder = Color(0x827C3AED)
+                secondaryGlow = Color(0xFFEC4899),
+                bgBase = Color(0xFFDFD8F2),
+                surfaceBase = Color(0xFFECE8F8),
+                surfaceVariant = Color(0xFFD1C6EC),
+                panelTop = Color(0xF2F3EFFB),
+                panelBottom = Color(0xEAE0D8F4),
+                specularTop = Color(0x4CFFFFFF),
+                rimTop = Color(0x84A78BFA),
+                rimBottom = Color(0x6EE879F9),
+                ambientPrimary = Color(0x368B5CF6),
+                ambientSecondary = Color(0x24EC4899),
+                chromeBgTop = Color(0xF5EAE4F8),
+                chromeBgBottom = Color(0xF0DDD4F3),
+                navPillFill = Color(0x2E7C3AED),
+                navPillBorder = Color(0x847C3AED)
             )
         }
     }
 }
 
 val LocalGlossStyle = staticCompositionLocalOf { GlossThemeStyle.LIQUID_GLASS }
+val LocalGradientThemesEnabled = staticCompositionLocalOf { true }
 val LocalGlossPalette = staticCompositionLocalOf {
-    resolveGlossPalette(GlossThemeStyle.LIQUID_GLASS, true)
+    resolveGlossPalette(GlossThemeStyle.LIQUID_GLASS, true, true)
 }
 
 @Composable
 fun LumenScanTheme(
     darkTheme: Boolean = true,
     glossStyle: GlossThemeStyle = GlossThemeStyle.LIQUID_GLASS,
+    gradientThemes: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val palette = resolveGlossPalette(glossStyle, darkTheme)
+    val palette = resolveGlossPalette(glossStyle, darkTheme, gradientThemes)
     val animatedPrimary by animateColorAsState(palette.accent, tween(280), label = "themePrimary")
     val animatedSecondary by animateColorAsState(palette.secondaryGlow, tween(280), label = "themeSecondary")
     val animatedBg by animateColorAsState(palette.bgBase, tween(280), label = "themeBg")
@@ -319,6 +485,7 @@ fun LumenScanTheme(
 
     CompositionLocalProvider(
         LocalGlossStyle provides glossStyle,
+        LocalGradientThemesEnabled provides gradientThemes,
         LocalGlossPalette provides palette
     ) {
         MaterialTheme(
@@ -333,8 +500,8 @@ fun LumenScanTheme(
 }
 
 /**
- * Ambient liquid-glass backdrop with soft radial corner illumination so screens have
- * luminous depth instead of flat solid fills.
+ * Adaptive backdrop: silky multi-stop radial-lit gradient when Gradient Themes is enabled,
+ * or a crisp distraction-free solid matte canvas when Gradient Themes is turned off.
  */
 @Composable
 fun LumenGlossBackdrop(
@@ -342,8 +509,9 @@ fun LumenGlossBackdrop(
     content: @Composable BoxScope.() -> Unit
 ) {
     val palette = LocalGlossPalette.current
-    Box(
-        modifier = modifier
+    val gradientEnabled = LocalGradientThemesEnabled.current
+    val bgModifier = if (gradientEnabled) {
+        modifier
             .fillMaxSize()
             .background(
                 Brush.linearGradient(
@@ -369,14 +537,22 @@ fun LumenGlossBackdrop(
                     radius = size.width * 0.88f,
                     center = Offset(size.width * 0.14f, size.height * 0.88f)
                 )
-            },
+            }
+    } else {
+        modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    }
+
+    Box(
+        modifier = bgModifier,
         content = content
     )
 }
 
 /**
- * Specular liquid-glass surface panel with zero-RAM 3D raised bevel depth,
- * directional top specular sheen, and carved underside lip (no offscreen shadow layers).
+ * Adaptive surface panel: raised liquid-glass bevel in Gradient mode,
+ * or crisp flat matte surface with a clean hairline border in Solid mode.
  */
 @Composable
 fun GlossPanel(
@@ -386,8 +562,10 @@ fun GlossPanel(
     content: @Composable BoxScope.() -> Unit
 ) {
     val palette = LocalGlossPalette.current
-    Box(
-        modifier = modifier.raisedBevel(
+    val gradientEnabled = LocalGradientThemesEnabled.current
+    val panelShape = RoundedCornerShape(cornerRadius)
+    val panelModifier = if (gradientEnabled) {
+        modifier.raisedBevel(
             darkTheme = darkTheme,
             cornerRadius = cornerRadius,
             topColor = palette.panelTop,
@@ -396,7 +574,14 @@ fun GlossPanel(
             borderWidth = 0.95.dp,
             lipDepth = 2.dp
         )
-    ) {
+    } else {
+        modifier
+            .clip(panelShape)
+            .background(palette.surfaceBase)
+            .border(width = 1.dp, color = palette.rimTop, shape = panelShape)
+    }
+
+    Box(modifier = panelModifier) {
         CompositionLocalProvider(
             LocalContentColor provides MaterialTheme.colorScheme.onSurface
         ) {

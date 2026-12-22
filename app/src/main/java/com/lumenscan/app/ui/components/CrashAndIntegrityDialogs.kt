@@ -316,6 +316,7 @@ fun ReleaseChangelogAndAuthorDialog(
     showAuthorNote: Boolean,
     darkTheme: Boolean,
     hasRepoConfigured: Boolean,
+    onOpenRepo: () -> Unit = {},
     onSendFeedback: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -433,15 +434,30 @@ fun ReleaseChangelogAndAuthorDialog(
                 }
 
                 if (hasRepoConfigured) {
-                    OutlinedButton(
-                        onClick = onSendFeedback,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("creator_note_feedback_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Feedback / GitHub Inbox", maxLines = 1)
+                        OutlinedButton(
+                            onClick = onOpenRepo,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("creator_note_repo_button")
+                        ) {
+                            Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("GitHub Repo", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onSendFeedback,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("creator_note_feedback_button")
+                        ) {
+                            Icon(Icons.Default.BugReport, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Feedback", maxLines = 1)
+                        }
                     }
                 }
             }

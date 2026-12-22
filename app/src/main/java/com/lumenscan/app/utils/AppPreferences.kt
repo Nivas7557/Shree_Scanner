@@ -85,6 +85,7 @@ object AppPreferences {
 
         return AppSettings(
             darkTheme = prefs.getBoolean("darkTheme", true),
+            gradientThemesEnabled = prefs.getBoolean("gradientThemesEnabled", true),
             glossThemeStyle = glossThemeStyle,
             defaultFilter = filter,
             defaultQuality = quality,
@@ -143,6 +144,7 @@ object AppPreferences {
 
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean("darkTheme", settings.darkTheme)
+            .putBoolean("gradientThemesEnabled", settings.gradientThemesEnabled)
             .putString("glossThemeStyle", settings.glossThemeStyle.name)
             .putString("defaultFilter", settings.defaultFilter.name)
             .putString("defaultQuality", settings.defaultQuality.name)

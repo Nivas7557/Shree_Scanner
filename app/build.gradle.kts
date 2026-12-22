@@ -40,7 +40,7 @@ android {
     ndkVersion = resolvedNdkVersion
 
     defaultConfig {
-        applicationId = "com.lumenscan.app"
+        applicationId = "shree.lumenscan"
         minSdk = 24
         targetSdk = 35
         versionCode = computedVersionCode
