@@ -1,10 +1,30 @@
 cmake_minimum_required(VERSION 3.22.1)
 project("lumenscan_native")
 
+# Build the high-performance C++17 native document scanner engine shared library
 add_library(
     lumenscan_native
     SHARED
     scanner_native.cpp
+)
+
+# Enforce C++17 standard and aggressive O3 vectorization/unrolling for fast image warping & filtering
+set_target_properties(
+    lumenscan_native
+    PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+
+target_compile_options(
+    lumenscan_native
+    PRIVATE
+    -std=c++17
+    -O3
+    -ffast-math
+    -funroll-loops
+    -fvisibility=hidden
 )
 
 find_library(
@@ -17,6 +37,7 @@ find_library(
     jnigraphics
 )
 
+# Link Android bitmap pixel access (jnigraphics) and native logging
 target_link_libraries(
     lumenscan_native
     ${jnigraphics-lib}

@@ -1,11 +1,22 @@
 package com.lumenscan.app.ui.screens
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -104,6 +115,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -251,6 +263,25 @@ fun ScannerScreen(
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     val previewView = remember { PreviewView(context) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
+    val captureExecutor = remember { Executors.newSingleThreadExecutor() }
+
+    // Queries Camera2 hardware characteristics to detect Optical Image Stabilization (OIS) support.
+    val oisSupported = remember(context, lensFacing) {
+        runCatching {
+            val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return@runCatching false
+            val targetFacing = if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
+                CameraCharacteristics.LENS_FACING_FRONT
+            } else {
+                CameraCharacteristics.LENS_FACING_BACK
+            }
+            cm.cameraIdList.any { camId ->
+                val chars = cm.getCameraCharacteristics(camId)
+                if (chars.get(CameraCharacteristics.LENS_FACING) != targetFacing) return@any false
+                val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+                oisModes?.contains(CameraCharacteristics.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
+            }
+        }.getOrDefault(false)
+    }
 
     // Batch mode state with low-RAM thumbnail queue + tap-to-preview dialog.
     val batchQueue = remember { mutableStateListOf<BatchQueueEntry>() }
@@ -267,12 +298,62 @@ fun ScannerScreen(
     var overlaySize by remember { mutableStateOf(IntSize.Zero) }
     val mlKitRippleProgress = remember { Animatable(1f) }
 
+    // Live inertial hand-shake intensity measured via gyroscope (with accelerometer delta fallback).
+    var gyroMotionLevel by remember { mutableFloatStateOf(0f) }
     var prevStableCorners by remember { mutableStateOf<List<NormPoint>>(emptyList()) }
     var stabilityCount by remember { mutableIntStateOf(0) }
     var isCapturing by remember { mutableStateOf(false) }
     var lastAutoTriggerMs by remember { mutableLongStateOf(0L) }
     var showShutterPulse by remember { mutableStateOf(false) }
     var shutterNonce by remember { mutableIntStateOf(0) }
+
+    // Monitors device hand stability via gyroscope/accelerometer so capture waits out micro-shake.
+    DisposableEffect(hasCameraPermission) {
+        if (!hasCameraPermission) return@DisposableEffect onDispose {}
+        val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val gyroSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        val accelSensor = if (gyroSensor == null) sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) else null
+        val activeSensor = gyroSensor ?: accelSensor
+        if (sensorManager == null || activeSensor == null) {
+            return@DisposableEffect onDispose {}
+        }
+
+        val lastAccel = FloatArray(3)
+        var hasLastAccel = false
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                val rawMotion = if (event.sensor.type == Sensor.TYPE_GYROSCOPE) {
+                    hypot(
+                        hypot(event.values[0].toDouble(), event.values[1].toDouble()),
+                        event.values[2].toDouble()
+                    ).toFloat()
+                } else {
+                    if (!hasLastAccel) {
+                        lastAccel[0] = event.values[0]
+                        lastAccel[1] = event.values[1]
+                        lastAccel[2] = event.values[2]
+                        hasLastAccel = true
+                        0f
+                    } else {
+                        val dx = event.values[0] - lastAccel[0]
+                        val dy = event.values[1] - lastAccel[1]
+                        val dz = event.values[2] - lastAccel[2]
+                        lastAccel[0] = event.values[0]
+                        lastAccel[1] = event.values[1]
+                        lastAccel[2] = event.values[2]
+                        (hypot(hypot(dx.toDouble(), dy.toDouble()), dz.toDouble()) * 0.35).toFloat()
+                    }
+                }
+                gyroMotionLevel = (gyroMotionLevel * 0.70f + rawMotion * 0.30f).coerceIn(0f, 5f)
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+        sensorManager.registerListener(listener, activeSensor, SensorManager.SENSOR_DELAY_UI)
+        onDispose {
+            sensorManager.unregisterListener(listener)
+        }
+    }
 
     // Triggers a brief optical shutter flash when a capture completes.
     LaunchedEffect(shutterNonce) {
@@ -365,106 +446,148 @@ fun ScannerScreen(
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
 
-    // Captures a full-resolution JPEG, caps size to user's selected MP tier, and routes by capture mode.
+    val isHandSteady = gyroMotionLevel < 0.26f
+
+    // Waits briefly for AF lock and hand stability, then captures a full-resolution JPEG off the main thread.
     fun captureFrame() {
         val cap = imageCapture ?: return
         if (isCapturing) return
         isCapturing = true
         val lockedCorners = activeDetectedCorners
-        cap.takePicture(
-            ContextCompat.getMainExecutor(context),
-            object : ImageCapture.OnImageCapturedCallback() {
-                override fun onCaptureSuccess(image: ImageProxy) {
-                    val decodedBitmap = try {
-                        val buffer = image.planes.firstOrNull()?.buffer ?: return
-                        val bytes = ByteArray(buffer.remaining())
-                        buffer.get(bytes)
-                        // Decode raw camera byte stream with high-fidelity ARGB_8888 configuration
-                        val decodeOpts = BitmapFactory.Options().apply {
-                            inPreferredConfig = Bitmap.Config.ARGB_8888
-                        }
-                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
-                        if (decoded != null) {
-                            val rotated = NativeScannerEngine.rotateBitmap(
-                                decoded,
-                                image.imageInfo.rotationDegrees
-                            )
-                            if (rotated !== decoded) decoded.recycle()
-                            rotated
-                        } else {
-                            null
-                        }
-                    } finally {
-                        image.close()
-                    }
-                    isCapturing = false
-                    if (decodedBitmap == null) return
+        val targetCap = activeResolution.maxProcessingDim.coerceIn(2000, 4200)
+        val currentMode = captureMode
 
-                    // Processing dimension cap tuned for ultra-crisp document text without OOM crashes
-                    val targetCap = activeResolution.maxProcessingDim.coerceIn(2000, 4200)
-                    val maxDim = max(decodedBitmap.width, decodedBitmap.height)
-                    val finalBmp = if (maxDim > targetCap) {
-                        val scale = targetCap.toFloat() / maxDim.toFloat()
-                        val scaled = Bitmap.createScaledBitmap(
-                            decodedBitmap,
-                            max(1, (decodedBitmap.width * scale).roundToInt()),
-                            max(1, (decodedBitmap.height * scale).roundToInt()),
-                            true
-                        )
-                        decodedBitmap.recycle()
-                        scaled
-                    } else {
-                        decodedBitmap
-                    }
-
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    shutterNonce++
-
-                    when (captureMode) {
-                        UnifiedCaptureMode.SINGLE -> onDocumentCaptured(finalBmp, lockedCorners)
-                        UnifiedCaptureMode.BATCH -> {
-                            scope.launch {
-                                val queued = withContext(Dispatchers.IO) {
-                                    val savedPath = ScanStorage.saveBitmapFile(context, "src", finalBmp, 94)
-                                    val scale = 160f / max(1, max(finalBmp.width, finalBmp.height)).toFloat()
-                                    val thumb = Bitmap.createScaledBitmap(
-                                        finalBmp,
-                                        max(48, (finalBmp.width * scale).roundToInt()),
-                                        max(48, (finalBmp.height * scale).roundToInt()),
-                                        true
-                                    )
-                                    finalBmp.recycle()
-                                    BatchQueueEntry(
-                                        filePath = savedPath,
-                                        thumbnail = thumb,
-                                        detectedCorners = lockedCorners
-                                    )
-                                }
-                                batchQueue.add(queued)
-                            }
-                        }
-                        UnifiedCaptureMode.ID_CARD -> {
-                            val front = idFrontBitmap
-                            if (front == null) {
-                                idFrontBitmap = finalBmp
-                            } else {
-                                idFrontBitmap = null
-                                onIdCardCaptured(front, finalBmp)
-                            }
-                        }
-                        UnifiedCaptureMode.BOOK_SPLIT -> {
-                            val splitPages = NativeScannerEngine.splitBookSpreadBitmap(finalBmp)
-                            finalBmp.recycle()
-                            onBookSpreadCaptured(splitPages)
-                        }
-                    }
+        scope.launch {
+            // Pre-capture anti-blur settle: if optical sharpness is soft or hand is shaking, refocus and wait up to 340ms
+            val currentSharpness = liveAnalysis?.sharpness ?: 0.35f
+            if (lensFacing == CameraSelector.LENS_FACING_BACK && (!isHandSteady || currentSharpness < 0.22f)) {
+                val cam = cameraRef
+                if (cam != null && overlaySize.width > 0 && overlaySize.height > 0) {
+                    val cx = if (lockedCorners.size == 4) lockedCorners.map { it.x }.average().toFloat() else 0.5f
+                    val cy = if (lockedCorners.size == 4) lockedCorners.map { it.y }.average().toFloat() else 0.5f
+                    val pt = previewView.meteringPointFactory.createPoint(
+                        cx * overlaySize.width,
+                        cy * overlaySize.height
+                    )
+                    val action = FocusMeteringAction.Builder(
+                        pt,
+                        FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
+                    ).setAutoCancelDuration(2, TimeUnit.SECONDS).build()
+                    runCatching { cam.cameraControl.startFocusAndMetering(action) }
                 }
-
-                override fun onError(exception: ImageCaptureException) {
-                    isCapturing = false
+                var waitedMs = 0L
+                while (waitedMs < 340L) {
+                    delay(45L)
+                    waitedMs += 45L
+                    val settledSharp = (liveAnalysis?.sharpness ?: 0.35f) >= 0.22f
+                    if (gyroMotionLevel < 0.26f && settledSharp) break
                 }
             }
-        )
+
+            cap.takePicture(
+                captureExecutor,
+                object : ImageCapture.OnImageCapturedCallback() {
+                    override fun onCaptureSuccess(image: ImageProxy) {
+                        val finalBmp: Bitmap? = try {
+                            val buffer = image.planes.firstOrNull()?.buffer
+                            if (buffer == null) {
+                                null
+                            } else {
+                                val bytes = ByteArray(buffer.remaining())
+                                buffer.get(bytes)
+                                // Decode raw camera byte stream off main thread with ARGB_8888 fidelity
+                                val decodeOpts = BitmapFactory.Options().apply {
+                                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                                }
+                                val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+                                val rotated = if (decoded != null) {
+                                    NativeScannerEngine.rotateBitmap(
+                                        decoded,
+                                        image.imageInfo.rotationDegrees
+                                    ).also { if (it !== decoded) decoded.recycle() }
+                                } else {
+                                    null
+                                }
+                                if (rotated == null) {
+                                    null
+                                } else {
+                                    // Cap processed bitmap cleanly to user's selected MP tier without OOM
+                                    val maxDim = max(rotated.width, rotated.height)
+                                    if (maxDim > targetCap) {
+                                        val scale = targetCap.toFloat() / maxDim.toFloat()
+                                        val scaled = Bitmap.createScaledBitmap(
+                                            rotated,
+                                            max(1, (rotated.width * scale).roundToInt()),
+                                            max(1, (rotated.height * scale).roundToInt()),
+                                            true
+                                        )
+                                        rotated.recycle()
+                                        scaled
+                                    } else {
+                                        rotated
+                                    }
+                                }
+                            }
+                        } finally {
+                            image.close()
+                        }
+
+                        scope.launch(Dispatchers.Main) {
+                            isCapturing = false
+                            if (finalBmp == null) return@launch
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            shutterNonce++
+
+                            when (currentMode) {
+                                UnifiedCaptureMode.SINGLE -> onDocumentCaptured(finalBmp, lockedCorners)
+                                UnifiedCaptureMode.BATCH -> {
+                                    val queued = withContext(Dispatchers.IO) {
+                                        val savedPath = ScanStorage.saveBitmapFile(context, "src", finalBmp, 94)
+                                        val scale = 160f / max(1, max(finalBmp.width, finalBmp.height)).toFloat()
+                                        val thumb = Bitmap.createScaledBitmap(
+                                            finalBmp,
+                                            max(48, (finalBmp.width * scale).roundToInt()),
+                                            max(48, (finalBmp.height * scale).roundToInt()),
+                                            true
+                                        )
+                                        finalBmp.recycle()
+                                        BatchQueueEntry(
+                                            filePath = savedPath,
+                                            thumbnail = thumb,
+                                            detectedCorners = lockedCorners
+                                        )
+                                    }
+                                    batchQueue.add(queued)
+                                }
+                                UnifiedCaptureMode.ID_CARD -> {
+                                    val front = idFrontBitmap
+                                    if (front == null) {
+                                        idFrontBitmap = finalBmp
+                                    } else {
+                                        idFrontBitmap = null
+                                        onIdCardCaptured(front, finalBmp)
+                                    }
+                                }
+                                UnifiedCaptureMode.BOOK_SPLIT -> {
+                                    val splitPages = withContext(Dispatchers.Default) {
+                                        NativeScannerEngine.splitBookSpreadBitmap(finalBmp).also {
+                                            finalBmp.recycle()
+                                        }
+                                    }
+                                    onBookSpreadCaptured(splitPages)
+                                }
+                            }
+                        }
+                    }
+
+                    override fun onError(exception: ImageCaptureException) {
+                        scope.launch(Dispatchers.Main) {
+                            isCapturing = false
+                        }
+                    }
+                }
+            )
+        }
     }
 
     fun removeBatchItemAt(index: Int) {
@@ -510,7 +633,7 @@ fun ScannerScreen(
                 )
                 .build()
 
-            // High-DPI 4:3 document stream resolution for silky sharp live camera preview
+            // High-DPI 4:3 document stream resolution with Camera2 OIS & continuous AF
             val previewResolutionSelector = ResolutionSelector.Builder()
                 .setResolutionStrategy(
                     ResolutionStrategy(
@@ -520,17 +643,28 @@ fun ScannerScreen(
                 )
                 .build()
 
-            val preview = Preview.Builder()
+            val previewBuilder = Preview.Builder()
                 .setResolutionSelector(previewResolutionSelector)
-                .build().also {
-                    it.surfaceProvider = previewView.surfaceProvider
-                }
+            applyCamera2StabilityOptions(
+                extender = Camera2Interop.Extender(previewBuilder),
+                enableOis = oisSupported,
+                highQualityStill = false
+            )
+            val preview = previewBuilder.build().also {
+                it.surfaceProvider = previewView.surfaceProvider
+            }
 
-            val capture = ImageCapture.Builder()
+            // Full-quality JPEG builder configured with OIS, high-quality edge sharpening & clean denoise
+            val captureBuilder = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                 .setJpegQuality(98)
                 .setResolutionSelector(resolutionSelector)
-                .build()
+            applyCamera2StabilityOptions(
+                extender = Camera2Interop.Extender(captureBuilder),
+                enableOis = oisSupported,
+                highQualityStill = true
+            )
+            val capture = captureBuilder.build()
             imageCapture = capture
 
             val analyzer = ImageAnalysis.Builder()
@@ -647,7 +781,7 @@ fun ScannerScreen(
         }
     }
 
-    // Cleans up CameraX bindings, executor, ID front bitmap, and any abandoned batch temp files.
+    // Cleans up CameraX bindings, background executors, ID front bitmap, and temp batch files.
     DisposableEffect(Unit) {
         onDispose {
             runCatching {
@@ -655,6 +789,7 @@ fun ScannerScreen(
                 cameraProviderRef?.unbindAll()
                 cameraProviderRef = null
                 analysisExecutor.shutdown()
+                captureExecutor.shutdown()
             }
             idFrontBitmap?.let { if (!it.isRecycled) it.recycle() }
             batchQueue.forEach { item ->
@@ -667,7 +802,7 @@ fun ScannerScreen(
 
     val hasDoc = activeDetectedCorners.size == 4
     val isSharp = (liveAnalysis?.sharpness ?: 0.35f) >= 0.24f
-    val isLocked = hasDoc && isSharp && stabilityCount >= 2
+    val isLocked = hasDoc && isSharp && isHandSteady && stabilityCount >= 2
 
     // Pre-projects raw contour corners into unified view-space normalized coords (0..1)
     // before animating, eliminating jumps between resting brackets, YUV frames, and 850ms ML Kit passes.
@@ -1083,14 +1218,15 @@ fun ScannerScreen(
 
             val statusLabel = when {
                 isCapturing -> "Capturing ${activeResolution.mpShortLabel}…"
+                !isHandSteady -> "Hold steady…"
                 hasDoc && !isSharp -> "Focusing… hold steady"
                 isLocked && autoCaptureEnabled -> "Locked · Capturing"
                 captureMode == UnifiedCaptureMode.ID_CARD -> if (idFrontBitmap == null) "ID 1/2: Front" else "ID 2/2: Back"
                 captureMode == UnifiedCaptureMode.BOOK_SPLIT -> "Align book spine"
-                hasDoc && mlKitConfidenceActive -> "ML Kit contour ready"
-                hasDoc -> "Document ready"
+                hasDoc && mlKitConfidenceActive -> if (oisSupported) "OIS · Contour ready" else "Contour ready"
+                hasDoc -> if (oisSupported) "OIS · Document ready" else "Document ready"
                 captureMode == UnifiedCaptureMode.BATCH -> "Batch: ${batchQueue.size} queued"
-                else -> "Align document"
+                else -> if (oisSupported) "OIS · Align document" else "Align document"
             }
             Surface(
                 shape = RoundedCornerShape(50),
@@ -1592,3 +1728,39 @@ fun ScannerScreen(
         }
     }
 }
+
+// Applies hardware OIS, continuous AF, and high-quality edge/noise-reduction flags via Camera2 interop.
+@OptIn(ExperimentalCamera2Interop::class)
+private fun <T> applyCamera2StabilityOptions(
+    extender: Camera2Interop.Extender<T>,
+    enableOis: Boolean,
+    highQualityStill: Boolean
+) {
+    // Keep electronic video stabilization OFF so document perspective geometry remains uncropped
+    extender.setCaptureRequestOption(
+        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+    )
+    if (enableOis) {
+        extender.setCaptureRequestOption(
+            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+            CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+        )
+    }
+    extender.setCaptureRequestOption(
+        CaptureRequest.CONTROL_AF_MODE,
+        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+    )
+    if (highQualityStill) {
+        // Favor crisp printed text edge detail and high-quality noise reduction for still captures
+        extender.setCaptureRequestOption(
+            CaptureRequest.EDGE_MODE,
+            CaptureRequest.EDGE_MODE_HIGH_QUALITY
+        )
+        extender.setCaptureRequestOption(
+            CaptureRequest.NOISE_REDUCTION_MODE,
+            CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
+        )
+    }
+}
+

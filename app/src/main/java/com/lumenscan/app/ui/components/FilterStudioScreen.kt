@@ -661,45 +661,75 @@ fun FilterStudioScreen(
                     .padding(top = 52.dp, start = 12.dp, end = 64.dp)
             ) {
                 if (activeSuggestion != null) {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = Color(0xE80A1222),
-                        border = BorderStroke(1.dp, glossPalette.accent.copy(alpha = 0.65f)),
-                        shadowElevation = 6.dp,
-                        modifier = Modifier.testTag("smart_profile_chip")
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color(0xE80A1222),
+                            border = BorderStroke(1.dp, glossPalette.accent.copy(alpha = 0.65f)),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier.testTag("smart_profile_chip")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = null,
-                                tint = glossPalette.accent,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = "Apply ${activeSuggestion.profileLabel} · ${activeSuggestion.suggestedFilter.label}",
-                                color = Color.White,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .clickable { onApplySuggestedProfile(activeSuggestion) }
-                                    .padding(vertical = 6.dp)
-                            )
-                            IconButton(
-                                onClick = onDismissSuggestedProfile,
-                                modifier = Modifier.size(32.dp)
+                            Row(
+                                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "Dismiss suggestion",
-                                    tint = Color.White.copy(alpha = 0.72f),
-                                    modifier = Modifier.size(14.dp)
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = glossPalette.accent,
+                                    modifier = Modifier.size(15.dp)
                                 )
+                                Text(
+                                    text = "Apply ${activeSuggestion.profileLabel} · ${activeSuggestion.suggestedFilter.label}",
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .clickable { onApplySuggestedProfile(activeSuggestion) }
+                                        .padding(vertical = 6.dp)
+                                )
+                                IconButton(
+                                    onClick = onDismissSuggestedProfile,
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Dismiss suggestion",
+                                        tint = Color.White.copy(alpha = 0.72f),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (activeSuggestion.suggestedTags.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                activeSuggestion.suggestedTags.take(4).forEach { tag ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(0xD90A1222))
+                                            .border(0.8.dp, LumenSky.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = tag,
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

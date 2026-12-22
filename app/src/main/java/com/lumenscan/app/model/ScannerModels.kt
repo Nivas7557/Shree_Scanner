@@ -383,7 +383,8 @@ data class SavedDocument(
     val isImportant: Boolean = false,
     val expiresAt: Long? = null,
     val deletedAt: Long? = null,
-    val ocrSearchText: String = ""
+    val ocrSearchText: String = "",
+    val tags: List<String> = emptyList()
 ) {
     val isShortTerm: Boolean get() = expiresAt != null
     val isTrashed: Boolean get() = deletedAt != null

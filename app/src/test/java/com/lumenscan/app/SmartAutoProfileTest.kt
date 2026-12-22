@@ -51,4 +51,22 @@ class SmartAutoProfileTest {
         assertNull(SmartAutoProfile.suggest(ocrText = "hi"))
         assertNull(SmartAutoProfile.suggest(ocrText = "meeting notes for friday afternoon"))
     }
+
+    @Test
+    fun multilingualOcrTags_detectsTeluguHindiAndSemanticTags() {
+        val tags = SmartAutoProfile.extractMultilingualTags(
+            ocrText = "ఆధార్ గుర్తింపు సంఖ్య 1234 5678 9012 Unique Identification Authority",
+            pageCount = 2
+        )
+        assertTrue(tags.contains("తెలుగు"))
+        assertTrue(tags.contains("ID · గుర్తింపు"))
+        assertTrue(tags.contains("12-Digit ID"))
+        assertTrue(tags.contains("2 Pages"))
+
+        val hindiTags = SmartAutoProfile.extractMultilingualTags(
+            ocrText = "बैंक खाता विवरण IFSC: SBIN0001234"
+        )
+        assertTrue(hindiTags.contains("हिन्दी"))
+        assertTrue(hindiTags.contains("Bank · ఖాతా"))
+    }
 }

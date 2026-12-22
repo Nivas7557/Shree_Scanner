@@ -919,6 +919,11 @@ object ScanStorage {
         put("expiresAt", doc.expiresAt ?: -1L)
         put("deletedAt", doc.deletedAt ?: -1L)
         put("ocrSearchText", doc.ocrSearchText.take(4000))
+        put("tags", JSONArray().apply {
+            doc.tags.take(8).forEach { tag ->
+                if (tag.isNotBlank()) put(tag.trim())
+            }
+        })
         put("pages", JSONArray().apply {
             doc.pages.forEach { p ->
                 put(JSONObject().apply {
@@ -992,6 +997,14 @@ object ScanStorage {
         }
         val rawExpires = obj.optLong("expiresAt", -1L)
         val rawDeleted = obj.optLong("deletedAt", -1L)
+        val parsedTags = mutableListOf<String>()
+        val tagsArr = obj.optJSONArray("tags")
+        if (tagsArr != null) {
+            for (ti in 0 until tagsArr.length()) {
+                val t = tagsArr.optString(ti).trim()
+                if (t.isNotEmpty()) parsedTags.add(t)
+            }
+        }
         return SavedDocument(
             id = obj.getString("id"),
             title = obj.getString("title"),
@@ -1002,7 +1015,8 @@ object ScanStorage {
             isImportant = obj.optBoolean("isImportant", false),
             expiresAt = rawExpires.takeIf { it > 0L },
             deletedAt = rawDeleted.takeIf { it > 0L },
-            ocrSearchText = obj.optString("ocrSearchText", "")
+            ocrSearchText = obj.optString("ocrSearchText", ""),
+            tags = parsedTags
         )
     }
 }

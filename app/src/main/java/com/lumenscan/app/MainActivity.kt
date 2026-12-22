@@ -643,11 +643,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Quietly indexes inside-document OCR text in background so Full-Text Search works across saved scans
+            // Quietly indexes inside-document OCR text & smart multilingual tags in background for Library search
             fun indexDocumentOcrInBackground(docId: String, firstPagePath: String?) {
                 if (firstPagePath.isNullOrBlank()) return
                 scope.launch(Dispatchers.IO) {
-                    val bmp = ScanStorage.decodeSampledBitmap(firstPagePath, 1100) ?: return@launch
+                    val bmp = ScanStorage.decodeSampledBitmap(firstPagePath, 1600) ?: return@launch
                     val extracted = try {
                         OcrUtils.extractText(bmp).getOrNull().orEmpty()
                             .replace(Regex("\\s+"), " ")
@@ -658,7 +658,17 @@ class MainActivity : ComponentActivity() {
                     }
                     if (extracted.isNotBlank()) {
                         val updated = ScanStorage.updateDocumentIfPresent(this@MainActivity, docId) { match ->
-                            if (match.ocrSearchText != extracted) match.copy(ocrSearchText = extracted) else match
+                            val smartTags = SmartAutoProfile.extractMultilingualTags(
+                                ocrText = extracted,
+                                titleHint = match.title,
+                                pageCount = match.pages.size
+                            )
+                            val mergedTags = (smartTags + match.tags).distinct().take(5)
+                            if (match.ocrSearchText != extracted || match.tags != mergedTags) {
+                                match.copy(ocrSearchText = extracted, tags = mergedTags)
+                            } else {
+                                match
+                            }
                         }
                         if (updated != null) {
                             withContext(Dispatchers.Main) {
@@ -707,7 +717,8 @@ class MainActivity : ComponentActivity() {
                         isImportant = documentImportant,
                         expiresAt = documentExpiresAt,
                         driveFileId = existing?.driveFileId,
-                        ocrSearchText = existing?.ocrSearchText.orEmpty()
+                        ocrSearchText = existing?.ocrSearchText.orEmpty(),
+                        tags = existing?.tags.orEmpty()
                     )
                     withContext(Dispatchers.IO) { ScanStorage.saveDraft(this@MainActivity, draft) }
                 }
@@ -3240,18 +3251,25 @@ class MainActivity : ComponentActivity() {
                                             suggestedDocProfile = null
                                         },
                                         onFinishToExportHub = {
-                                            // Auto-save document into Library on Done (with Permanent/Short-Term/Important + OCR index)
+                                            // Auto-save document into Library on Done (with Permanent/Short-Term/Important + OCR tags)
                                             if (pages.isNotEmpty()) {
                                                 val existing = libraryDocs.firstOrNull { it.id == activeDocId }
+                                                val resolvedTitle = documentTitle.trim().ifEmpty { "Scanned Document" }
+                                                val baselineTags = SmartAutoProfile.extractMultilingualTags(
+                                                    ocrText = existing?.ocrSearchText.orEmpty(),
+                                                    titleHint = resolvedTitle,
+                                                    pageCount = pages.size
+                                                )
                                                 val saved = SavedDocument(
                                                     id = activeDocId,
-                                                    title = documentTitle.trim().ifEmpty { "Scanned Document" },
+                                                    title = resolvedTitle,
                                                     pages = pages,
                                                     folder = documentFolder,
                                                     isImportant = documentImportant,
                                                     expiresAt = documentExpiresAt,
                                                     driveFileId = existing?.driveFileId,
-                                                    ocrSearchText = existing?.ocrSearchText.orEmpty()
+                                                    ocrSearchText = existing?.ocrSearchText.orEmpty(),
+                                                    tags = (baselineTags + existing?.tags.orEmpty()).distinct().take(5)
                                                 )
                                                 libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
                                                 ScanStorage.saveDraft(this@MainActivity, null)
@@ -3291,15 +3309,22 @@ class MainActivity : ComponentActivity() {
                                                 val impSnapshot = documentImportant
                                                 val expSnapshot = documentExpiresAt
                                                 val existing = libraryDocs.firstOrNull { it.id == docIdSnapshot }
+                                                val nextTitle = newTitle.trim().ifEmpty { AppConstants.DEFAULT_DOC_PREFIX }
+                                                val refreshedTags = SmartAutoProfile.extractMultilingualTags(
+                                                    ocrText = existing?.ocrSearchText.orEmpty(),
+                                                    titleHint = nextTitle,
+                                                    pageCount = pagesSnapshot.size
+                                                )
                                                 val saved = SavedDocument(
                                                     id = docIdSnapshot,
-                                                    title = newTitle.trim().ifEmpty { AppConstants.DEFAULT_DOC_PREFIX },
+                                                    title = nextTitle,
                                                     pages = pagesSnapshot,
                                                     folder = folderSnapshot,
                                                     isImportant = impSnapshot,
                                                     expiresAt = expSnapshot,
                                                     driveFileId = existing?.driveFileId,
-                                                    ocrSearchText = existing?.ocrSearchText.orEmpty()
+                                                    ocrSearchText = existing?.ocrSearchText.orEmpty(),
+                                                    tags = (refreshedTags + existing?.tags.orEmpty()).distinct().take(5)
                                                 )
                                                 scope.launch(Dispatchers.IO) {
                                                     val updated = ScanStorage.saveDocument(this@MainActivity, saved)
@@ -3324,7 +3349,8 @@ class MainActivity : ComponentActivity() {
                                                     isImportant = impSnapshot,
                                                     expiresAt = expSnapshot,
                                                     driveFileId = existing?.driveFileId,
-                                                    ocrSearchText = existing?.ocrSearchText.orEmpty()
+                                                    ocrSearchText = existing?.ocrSearchText.orEmpty(),
+                                                    tags = existing?.tags.orEmpty()
                                                 )
                                                 scope.launch(Dispatchers.IO) {
                                                     val updated = ScanStorage.saveDocument(this@MainActivity, saved)
@@ -3349,7 +3375,8 @@ class MainActivity : ComponentActivity() {
                                                     isImportant = imp,
                                                     expiresAt = exp,
                                                     driveFileId = existing?.driveFileId,
-                                                    ocrSearchText = existing?.ocrSearchText.orEmpty()
+                                                    ocrSearchText = existing?.ocrSearchText.orEmpty(),
+                                                    tags = existing?.tags.orEmpty()
                                                 )
                                                 scope.launch(Dispatchers.IO) {
                                                     val updated = ScanStorage.saveDocument(this@MainActivity, saved)

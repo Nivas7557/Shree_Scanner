@@ -19,48 +19,99 @@ import kotlin.math.roundToInt
 object OcrUtils {
 
     // Extracts recognized text sorted in natural top-to-bottom, left-to-right reading order
+    // with automatic ink-contrast second-pass recovery when initial OCR yield is sparse.
     suspend fun extractText(bitmap: Bitmap): Result<String> = withContext(Dispatchers.Default) {
         runCatching {
-            // Ensure minimum resolution so small certificate fonts stay crisp for ML Kit
+            if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return@runCatching ""
             val maxDim = max(bitmap.width, bitmap.height)
-            val ocrBmp = if (maxDim in 1..1599) {
-                val scale = 1800f / maxDim
+            val ocrBmp = if (maxDim in 1..1799) {
+                val scale = 2000f / maxDim
                 Bitmap.createScaledBitmap(
                     bitmap,
-                    (bitmap.width * scale).roundToInt(),
-                    (bitmap.height * scale).roundToInt(),
+                    max(1, (bitmap.width * scale).roundToInt()),
+                    max(1, (bitmap.height * scale).roundToInt()),
                     true
                 )
             } else {
                 bitmap
             }
 
-            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            val image = InputImage.fromBitmap(ocrBmp, 0)
             try {
-                suspendCancellableCoroutine<String> { cont ->
-                    recognizer.process(image)
-                        .addOnSuccessListener { result ->
-                            val formatted = formatReadingOrder(result)
-                            if (cont.isActive) cont.resume(formatted)
-                        }
-                        .addOnFailureListener {
-                            if (cont.isActive) cont.resume("")
-                        }
-                        .addOnCanceledListener {
-                            if (cont.isActive) cont.cancel()
-                        }
-                        .addOnCompleteListener {
-                            runCatching { recognizer.close() }
-                            if (ocrBmp !== bitmap && !ocrBmp.isRecycled) ocrBmp.recycle()
-                        }
+                val firstPass = runMlKitTextPass(ocrBmp)
+                val meaningfulChars = firstPass.count { it.isLetterOrDigit() }
+                if (meaningfulChars >= 18) {
+                    return@runCatching firstPass
                 }
-            } catch (t: Throwable) {
-                runCatching { recognizer.close() }
+
+                // Second-pass recovery: enhance faint/shadowed ink contrast and re-run ML Kit
+                val enhancedBmp = buildInkContrastBitmap(ocrBmp)
+                val secondPass = try {
+                    runMlKitTextPass(enhancedBmp)
+                } finally {
+                    if (enhancedBmp !== ocrBmp && !enhancedBmp.isRecycled) enhancedBmp.recycle()
+                }
+                val secondChars = secondPass.count { it.isLetterOrDigit() }
+                if (secondChars > meaningfulChars) secondPass else firstPass
+            } finally {
                 if (ocrBmp !== bitmap && !ocrBmp.isRecycled) ocrBmp.recycle()
-                throw t
             }
         }
+    }
+
+    // Executes a single ML Kit Latin text-recognition pass and returns reading-order formatted text.
+    private suspend fun runMlKitTextPass(bitmap: Bitmap): String {
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        val image = InputImage.fromBitmap(bitmap, 0)
+        return try {
+            suspendCancellableCoroutine { cont ->
+                recognizer.process(image)
+                    .addOnSuccessListener { result ->
+                        val formatted = formatReadingOrder(result)
+                        if (cont.isActive) cont.resume(formatted)
+                    }
+                    .addOnFailureListener {
+                        if (cont.isActive) cont.resume("")
+                    }
+                    .addOnCanceledListener {
+                        if (cont.isActive) cont.cancel()
+                    }
+                    .addOnCompleteListener {
+                        runCatching { recognizer.close() }
+                    }
+            }
+        } catch (t: Throwable) {
+            runCatching { recognizer.close() }
+            throw t
+        }
+    }
+
+    // Creates a 1:1 high-contrast monochrome copy to improve OCR recognition on faint or shadowed ink.
+    internal fun buildInkContrastBitmap(source: Bitmap): Bitmap {
+        val w = source.width.coerceAtLeast(1)
+        val h = source.height.coerceAtLeast(1)
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(out)
+        val cm = android.graphics.ColorMatrix().apply {
+            setSaturation(0f)
+            // Boost local stroke contrast while pushing dim paper tones cleanly toward white
+            val contrast = 1.65f
+            val translate = (-0.5f * contrast + 0.5f) * 255f + 16f
+            postConcat(
+                android.graphics.ColorMatrix(
+                    floatArrayOf(
+                        contrast, 0f, 0f, 0f, translate,
+                        0f, contrast, 0f, 0f, translate,
+                        0f, 0f, contrast, 0f, translate,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+        }
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            colorFilter = android.graphics.ColorMatrixColorFilter(cm)
+        }
+        canvas.drawBitmap(source, 0f, 0f, paint)
+        return out
     }
 
     // Reconstructs recognized lines spatially top-to-bottom and left-to-right on the same visual row
@@ -132,41 +183,56 @@ object OcrUtils {
 
     suspend fun extractWordBoxes(bitmap: Bitmap): List<OcrWordBox> = withContext(Dispatchers.Default) {
         runCatching {
-            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            val image = InputImage.fromBitmap(bitmap, 0)
-            try {
-                suspendCancellableCoroutine<List<OcrWordBox>> { cont ->
-                    recognizer.process(image)
-                        .addOnSuccessListener { result ->
-                            val out = mutableListOf<OcrWordBox>()
-                            for (block in result.textBlocks) {
-                                for (line in block.lines) {
-                                    for (el in line.elements) {
-                                        val box = el.boundingBox ?: continue
-                                        val word = el.text.trim()
-                                        if (word.isNotEmpty()) {
-                                            out.add(OcrWordBox(word, box.left, box.top, box.right, box.bottom))
-                                        }
+            val firstWords = runMlKitWordBoxPass(bitmap)
+            if (firstWords.size >= 4) return@runCatching firstWords
+
+            // Preserve 1:1 pixel coordinates while recovering faint text with contrast stretch
+            val enhanced = buildInkContrastBitmap(bitmap)
+            val secondWords = try {
+                runMlKitWordBoxPass(enhanced)
+            } finally {
+                if (enhanced !== bitmap && !enhanced.isRecycled) enhanced.recycle()
+            }
+            if (secondWords.size > firstWords.size) secondWords else firstWords
+        }.getOrDefault(emptyList())
+    }
+
+    // Runs a single word bounding-box extraction pass at exact bitmap pixel dimensions.
+    private suspend fun runMlKitWordBoxPass(bitmap: Bitmap): List<OcrWordBox> {
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        val image = InputImage.fromBitmap(bitmap, 0)
+        return try {
+            suspendCancellableCoroutine { cont ->
+                recognizer.process(image)
+                    .addOnSuccessListener { result ->
+                        val out = mutableListOf<OcrWordBox>()
+                        for (block in result.textBlocks) {
+                            for (line in block.lines) {
+                                for (el in line.elements) {
+                                    val box = el.boundingBox ?: continue
+                                    val word = el.text.trim()
+                                    if (word.isNotEmpty()) {
+                                        out.add(OcrWordBox(word, box.left, box.top, box.right, box.bottom))
                                     }
                                 }
                             }
-                            if (cont.isActive) cont.resume(out)
                         }
-                        .addOnFailureListener {
-                            if (cont.isActive) cont.resume(emptyList())
-                        }
-                        .addOnCanceledListener {
-                            if (cont.isActive) cont.cancel()
-                        }
-                        .addOnCompleteListener {
-                            runCatching { recognizer.close() }
-                        }
-                }
-            } catch (t: Throwable) {
-                runCatching { recognizer.close() }
-                throw t
+                        if (cont.isActive) cont.resume(out)
+                    }
+                    .addOnFailureListener {
+                        if (cont.isActive) cont.resume(emptyList())
+                    }
+                    .addOnCanceledListener {
+                        if (cont.isActive) cont.cancel()
+                    }
+                    .addOnCompleteListener {
+                        runCatching { recognizer.close() }
+                    }
             }
-        }.getOrDefault(emptyList())
+        } catch (t: Throwable) {
+            runCatching { recognizer.close() }
+            throw t
+        }
     }
 
     // Estimates the median horizontal clockwise skew angle (in degrees) of printed text lines.
@@ -260,12 +326,16 @@ object OcrUtils {
             lower.contains("birth certificate") -> "Birth_Certificate"
             lower.contains("transfer certificate") -> "Transfer_Certificate"
             lower.contains("bonafide") -> "Bonafide_Certificate"
+            lower.contains("hall ticket") || lower.contains("admit card") -> "Hall_Ticket"
+            lower.contains("ration card") || lower.contains("civil supplies") -> "Ration_Card"
             lower.contains("aadhaar") || lower.contains("unique identification") -> "Aadhaar_Card"
             lower.contains("permanent account number") || lower.contains("income tax department") -> "PAN_Card"
             lower.contains("driving licence") || lower.contains("driving license") -> "Driving_License"
+            lower.contains("meeseva") || lower.contains("pahani") || lower.contains("adangal") -> "Revenue_Record"
+            lower.contains("passbook") || lower.contains("ifsc") -> "Bank_Statement"
             lower.contains("tax invoice") -> "Tax_Invoice"
             lower.contains("invoice") -> "Invoice"
-            lower.contains("receipt") -> "Receipt"
+            lower.contains("receipt") || lower.contains("challan") -> "Receipt"
             lower.contains("marks memo") || lower.contains("marksheet") || lower.contains("grade sheet") -> "Marks_Memo"
             lower.contains("agreement") || lower.contains("contract") -> "Agreement"
             lower.contains("prescription") || lower.contains("hospital") -> "Medical_Record"

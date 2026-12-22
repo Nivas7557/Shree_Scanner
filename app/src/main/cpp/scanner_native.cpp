@@ -2989,12 +2989,13 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
     }
 
     int bwRadius = std::max(14, static_cast<int>(std::min(dw, dh) * 0.026f));
+    int lceRadius = std::max(7, static_cast<int>(std::min(dw, dh) * 0.009f));
     float contrastFactor = (100.0f + contrast) / 100.0f;
     float brightOffset = brightness * 1.35f;
 
     std::vector<float> filteredRGB(dw * dh * 3, 255.0f);
 
-    // Stage 4: Optical Filter Rendering
+    // Stage 4: Optical Filter Rendering + Integral Local Contrast Enhancement (LCE)
     for (int y = 0; y < dh; ++y) {
         for (int x = 0; x < dw; ++x) {
             int idx = y * dw + x;
@@ -3006,56 +3007,58 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
             float outR = r, outG = g, outB = b;
 
             if (filterMode == 5) {
-                // PRINTER PRO v6 (Natural Flatbed Preservation + Gentle Illumination Cleanup):
-                // Uses wide illumination envelope + luminance-anchored white balance so:
-                // 1) Yellow/grey paper shadows brighten smoothly into clean white flatbed paper
-                // 2) Thin fonts, Telugu glyphs, pencil notes, shaded tables, logos & photos stay 100% natural!
+                // PRINTER PRO v7 (Natural Flatbed Preservation + Integral Local Ink Contrast):
+                // Balances per-channel white background cleanup with local neighborhood ink reinforcement
+                // so faint pencil/print text and fine regional glyphs stay razor-clear without darkening white paper.
                 float bgL = std::max(85.0f, sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh));
                 float bgR = std::max(85.0f, sampleLowResBg(localBgR, bgW, bgH, x, y, dw, dh));
                 float bgG = std::max(85.0f, sampleLowResBg(localBgG, bgW, bgH, x, y, dw, dh));
                 float bgB = std::max(85.0f, sampleLowResBg(localBgB, bgW, bgH, x, y, dw, dh));
 
-                // 55% per-channel paper cast neutralization + 45% luminance anchor prevents color inversion on photos/boxes
+                // Blend 55% per-channel cast neutralization with 45% luminance anchor to protect photos & stamps
                 float effBgR = bgR * 0.55f + bgL * 0.45f;
                 float effBgG = bgG * 0.55f + bgL * 0.45f;
                 float effBgB = bgB * 0.55f + bgL * 0.45f;
 
-                float rRat = r / effBgR;
-                float gRat = g / effBgG;
-                float bRat = b / effBgB;
+                float nr = clampf((r / effBgR) * 255.0f, 0.0f, 255.0f);
+                float ng = clampf((g / effBgG) * 255.0f, 0.0f, 255.0f);
+                float nb = clampf((b / effBgB) * 255.0f, 0.0f, 255.0f);
 
-                float nr = clampf(rRat * 255.0f, 0.0f, 255.0f);
-                float ng = clampf(gRat * 255.0f, 0.0f, 255.0f);
-                float nb = clampf(bRat * 255.0f, 0.0f, 255.0f);
+                // O(1) Integral Local Contrast Boost: reinforces strokes darker than local paper surroundings
+                float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
+                float strokeDeficit = localMeanL - luma;
+                if (strokeDeficit > 2.5f) {
+                    float lcePull = clampf((strokeDeficit - 2.5f) * 0.42f, 0.0f, 28.0f);
+                    float normScale = std::max(0.55f, 1.0f - lcePull / std::max(45.0f, localMeanL));
+                    nr = clampf(nr * normScale, 0.0f, 255.0f);
+                    ng = clampf(ng * normScale, 0.0f, 255.0f);
+                    nb = clampf(nb * normScale, 0.0f, 255.0f);
+                }
 
                 float normLuma = 0.299f * nr + 0.587f * ng + 0.114f * nb;
                 float maxC = std::max(nr, std::max(ng, nb));
                 float minC = std::min(nr, std::min(ng, nb));
                 float normChroma = maxC - minC;
 
-                // Adaptive white-floor lift: smoothly brightens shadowed indoor paper into clean flatbed white
-                // while neutral factor ensures colored text, blue pens, stamps, and photos stay vivid!
-                float paperLift = clampf((normLuma - 192.0f) / 44.0f, 0.0f, 1.0f);
+                // Smoothly lift clean neutral highlights to flatbed white while keeping colored ink untouched
+                float paperLift = clampf((normLuma - 190.0f) / 44.0f, 0.0f, 1.0f);
                 float neutralFactor = clampf((30.0f - normChroma) / 18.0f, 0.0f, 1.0f);
                 float whiteBlend = paperLift * paperLift * (3.0f - 2.0f * paperLift) * neutralFactor;
 
-                // Precision contrast curve: deepens printed and handwritten ink while keeping thin strokes intact
                 auto toneCurve = [](float v) -> float {
                     float t = clampf(v / 255.0f, 0.0f, 1.0f);
-                    // S-curve blend for punchy text contrast and smooth midtones
                     float s = t * t * (3.0f - 2.0f * t);
-                    float y = t * 0.52f + s * 0.48f;
-                    // Crisp laser-sharp ink pull at bottom + snow-white highlights
-                    return clampf((y - 0.04f) / 0.92f * 255.0f, 0.0f, 255.0f);
+                    float yVal = t * 0.48f + s * 0.52f;
+                    return clampf((yVal - 0.045f) / 0.91f * 255.0f, 0.0f, 255.0f);
                 };
 
                 float tr = toneCurve(nr);
                 float tg = toneCurve(ng);
                 float tb = toneCurve(nb);
 
-                // High-fidelity saturation preservation for official seals, color stamps, and signatures
+                // Preserve chroma vibrancy for official seals, signatures, and color marks
                 float meanC = (tr + tg + tb) / 3.0f;
-                float satBoost = (normChroma > 12.0f) ? 1.18f : 0.95f;
+                float satBoost = (normChroma > 12.0f) ? 1.20f : 0.95f;
                 float cr = clampf(meanC + (tr - meanC) * satBoost, 0.0f, 255.0f);
                 float cg = clampf(meanC + (tg - meanC) * satBoost, 0.0f, 255.0f);
                 float cb = clampf(meanC + (tb - meanC) * satBoost, 0.0f, 255.0f);
@@ -3064,9 +3067,8 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                 outG = cg + (255.0f - cg) * whiteBlend;
                 outB = cb + (255.0f - cb) * whiteBlend;
             } else if (filterMode == 6) {
-                // AI INK-PRESERVING OCR RENDER v3 (Per-Channel RGB Normalized):
-                // Eliminates colored paper casts while making blue/green/purple cursive handwriting just as
-                // dark, continuous, and crisp as black printed text against clean white paper!
+                // AI INK-PRESERVING OCR RENDER v4 (Per-Channel RGB Normalized + Local Stroke Boost):
+                // Neutralizes colored backgrounds and pulls faint blue/purple/grey glyphs deeper for ML Kit OCR.
                 float bgR = std::max(54.0f, sampleLowResBg(localBgR, bgW, bgH, x, y, dw, dh));
                 float bgG = std::max(54.0f, sampleLowResBg(localBgG, bgW, bgH, x, y, dw, dh));
                 float bgB = std::max(54.0f, sampleLowResBg(localBgB, bgW, bgH, x, y, dw, dh));
@@ -3081,24 +3083,30 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                     ? std::min(normLuma, minCh * 0.72f + normLuma * 0.28f)
                     : normLuma;
 
+                // Reinforce thin or faint text strokes relative to immediate local neighborhood
+                float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
+                float localStroke = localMeanL - luma;
+                if (localStroke > 3.0f) {
+                    inkLuma = clampf(inkLuma - (localStroke - 3.0f) * 0.65f, 0.0f, 255.0f);
+                }
+
                 float v;
-                if (inkLuma >= 228.0f && chroma < 16.0f) {
+                if (inkLuma >= 224.0f && chroma < 16.0f) {
                     v = 255.0f;
                 } else {
-                    v = clampf((inkLuma - 122.0f) * 1.24f + 132.0f, 0.0f, 255.0f);
+                    v = clampf((inkLuma - 122.0f) * 1.32f + 130.0f, 0.0f, 255.0f);
                 }
                 outR = v;
                 outG = v;
                 outB = v;
             } else if (filterMode == 1) {
-                // MAGIC COLOR v3 (Per-Channel White-Balanced Flatbed Vivid):
-                // Neutralizes blue/yellow paper cast & indoor lighting while keeping photos, IDs, and seals rich!
+                // MAGIC COLOR v4 (White-Balanced Flatbed Vivid + Local Contrast):
+                // Cleans indoor cast while boosting midtone micro-contrast on printed text and stamps.
                 float bgL = std::max(58.0f, sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh));
                 float bgR = std::max(54.0f, sampleLowResBg(localBgR, bgW, bgH, x, y, dw, dh));
                 float bgG = std::max(54.0f, sampleLowResBg(localBgG, bgW, bgH, x, y, dw, dh));
                 float bgB = std::max(54.0f, sampleLowResBg(localBgB, bgW, bgH, x, y, dw, dh));
 
-                // 82% per-channel white balance + 18% luminance anchor keeps skin tones & ID photos natural
                 float effBgR = bgR * 0.82f + bgL * 0.18f;
                 float effBgG = bgG * 0.82f + bgL * 0.18f;
                 float effBgB = bgB * 0.82f + bgL * 0.18f;
@@ -3106,41 +3114,48 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                 float nr = clampf((r / effBgR) * 255.0f, 0.0f, 255.0f);
                 float ng = clampf((g / effBgG) * 255.0f, 0.0f, 255.0f);
                 float nb = clampf((b / effBgB) * 255.0f, 0.0f, 255.0f);
+
+                // Subtle local stroke deepening preserves crisp lettering over tinted ID/certificate backdrops
+                float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
+                float localDelta = localMeanL - luma;
+                if (localDelta > 3.5f) {
+                    float pull = clampf((localDelta - 3.5f) * 0.30f, 0.0f, 20.0f);
+                    float scaleM = std::max(0.65f, 1.0f - pull / std::max(45.0f, localMeanL));
+                    nr = clampf(nr * scaleM, 0.0f, 255.0f);
+                    ng = clampf(ng * scaleM, 0.0f, 255.0f);
+                    nb = clampf(nb * scaleM, 0.0f, 255.0f);
+                }
+
                 float normL = 0.299f * nr + 0.587f * ng + 0.114f * nb;
                 float normChroma = std::max(nr, std::max(ng, nb)) - std::min(nr, std::min(ng, nb));
 
-                if (normL >= 208.0f && normChroma < 22.0f) {
-                    float t = clampf((normL - 208.0f) / 26.0f, 0.0f, 1.0f);
+                if (normL >= 206.0f && normChroma < 22.0f) {
+                    float t = clampf((normL - 206.0f) / 26.0f, 0.0f, 1.0f);
                     nr += (255.0f - nr) * t;
                     ng += (255.0f - ng) * t;
                     nb += (255.0f - nb) * t;
                 }
                 float meanC = (nr + ng + nb) / 3.0f;
-                float sat = (normChroma > 12.0f) ? 1.30f : 1.10f;
-                outR = clampf(((meanC + (nr - meanC) * sat) - 128.0f) * 1.18f + 132.0f, 0.0f, 255.0f);
-                outG = clampf(((meanC + (ng - meanC) * sat) - 128.0f) * 1.18f + 132.0f, 0.0f, 255.0f);
-                outB = clampf(((meanC + (nb - meanC) * sat) - 128.0f) * 1.18f + 132.0f, 0.0f, 255.0f);
+                float sat = (normChroma > 12.0f) ? 1.32f : 1.10f;
+                outR = clampf(((meanC + (nr - meanC) * sat) - 128.0f) * 1.20f + 132.0f, 0.0f, 255.0f);
+                outG = clampf(((meanC + (ng - meanC) * sat) - 128.0f) * 1.20f + 132.0f, 0.0f, 255.0f);
+                outB = clampf(((meanC + (nb - meanC) * sat) - 128.0f) * 1.20f + 132.0f, 0.0f, 255.0f);
             } else if (filterMode == 2) {
                 // B&W CRISP v3 (Sauvola Adaptive Local-Variance Threshold):
-                // Uses local mean & standard deviation so flat/textured paper backgrounds stay 100% spotless white
-                // (zero salt-and-pepper noise dots!) while thin text & blue pen ink stay jet-black!
+                // Keeps blank paper backgrounds spotless white while preserving thin ink & blue ballpoint pens.
                 float localMean = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, bwRadius));
                 float localMeanSq = static_cast<float>(queryIntegralMean(sqIntegral, dw, dh, x, y, bwRadius));
                 float variance = std::max(0.0f, localMeanSq - localMean * localMean);
                 float stdDev = std::sqrt(variance);
                 float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
 
-                // Sauvola threshold: drops safely below localMean in low-variance paper regions
                 float sauvolaT = localMean * (1.0f + 0.32f * ((stdDev / 128.0f) - 1.0f));
-                // Guard against high-contrast ink bleeding or faint fold triggers
                 float maxAllowedT = std::min(bg * 0.92f, localMean - 8.0f);
                 float thresh = std::min(sauvolaT, maxAllowedT);
 
-                // Include minimum RGB channel lightly so blue ballpoint ink doesn't drop out in B&W
                 float minRgb = std::min(r, std::min(g, b));
                 float effLuma = std::min(luma, luma * 0.72f + minRgb * 0.28f);
 
-                // Smooth 10-level anti-aliased transition eliminates jagged stair-step text edges
                 float diff = thresh - effLuma;
                 float t = clampf((diff + 4.0f) / 12.0f, 0.0f, 1.0f);
                 t = t * t * (3.0f - 2.0f * t);
@@ -3149,10 +3164,15 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                 outG = v;
                 outB = v;
             } else if (filterMode == 3) {
-                // GRAYSCALE: Flat illumination-normalized monochrome
+                // GRAYSCALE v2: Illumination-normalized monochrome with local ink contrast boost
                 float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
                 float norm = clampf((luma / std::max(60.0f, bg)) * 255.0f, 0.0f, 255.0f);
-                float v = clampf((norm - 128.0f) * 1.28f + 134.0f, 0.0f, 255.0f);
+                float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
+                float strokeDiff = localMeanL - luma;
+                if (strokeDiff > 3.0f) {
+                    norm = clampf(norm - (strokeDiff - 3.0f) * 0.45f, 0.0f, 255.0f);
+                }
+                float v = clampf((norm - 128.0f) * 1.32f + 134.0f, 0.0f, 255.0f);
                 outR = v;
                 outG = v;
                 outB = v;
@@ -3185,8 +3205,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
         }
     }
 
-    // Stage 5: Safe 2px crop fringe cleanup (no 4.8% edge-eating flood-fill, no double S-curve crushing,
-    // and no dot-eating despeckle on Printer Pro so punctuation & Telugu glyphs stay 100% intact!)
+    // Stage 5: Safe 2px crop fringe cleanup & dust suppression on B&W
     if (filterMode == 5 || filterMode == 2 || filterMode == 4) {
         cleanOuterBorderShadows(filteredRGB, gray, dw, dh);
     }
@@ -3194,33 +3213,70 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
         despeckleIsolatedDust(filteredRGB, dw, dh);
     }
 
-    // Stage 6: Natural Halo-Free Edge-Aware Unsharp Mask + RGBA output write
-    float sharpAmt = clampf(sharpness / 100.0f, 0.0f, 1.0f) * 0.56f;
-    if (filterMode == 6) sharpAmt = 0.16f; // Gentle clarity only for OCR
+    // Stage 6: Noise-Gated Two-Scale Edge Enhancement & Micro-Deblur Unsharp Mask + RGBA output
+    // Combines tight 3x3 detail with wider 5x5 stroke edge response, gated by a 2.0-level noise coring deadzone
+    // and asymmetric dark-ink boost to recover motion-softened details without creating white halos on paper.
+    float normSharp = clampf(sharpness / 100.0f, 0.0f, 1.0f);
+    float sharpAmt = (filterMode == 6)
+        ? 0.56f
+        : (filterMode == 0 && sharpness <= 0.5f ? 0.0f : (normSharp * 0.84f + (filterMode != 0 ? 0.14f : 0.0f)));
 
     for (int y = 0; y < dh; ++y) {
         uint8_t* dstRow = dstBytes + y * dStride;
-        int ym = std::max(0, y - 1);
-        int yp = std::min(dh - 1, y + 1);
+        int ym1 = std::max(0, y - 1);
+        int yp1 = std::min(dh - 1, y + 1);
+        int ym2 = std::max(0, y - 2);
+        int yp2 = std::min(dh - 1, y + 2);
         for (int x = 0; x < dw; ++x) {
-            int xm = std::max(0, x - 1);
-            int xp = std::min(dw - 1, x + 1);
+            int xm1 = std::max(0, x - 1);
+            int xp1 = std::min(dw - 1, x + 1);
+            int xm2 = std::max(0, x - 2);
+            int xp2 = std::min(dw - 1, x + 2);
             int idx = (y * dw + x) * 3;
             uint8_t* outP = dstRow + x * 4;
 
             if (sharpAmt > 0.02f) {
-                int iU = (ym * dw + x) * 3;
-                int iD = (yp * dw + x) * 3;
-                int iL = (y * dw + xm) * 3;
-                int iR = (y * dw + xp) * 3;
+                int iU1 = (ym1 * dw + x) * 3;
+                int iD1 = (yp1 * dw + x) * 3;
+                int iL1 = (y * dw + xm1) * 3;
+                int iR1 = (y * dw + xp1) * 3;
+                int iUL = (ym1 * dw + xm1) * 3;
+                int iUR = (ym1 * dw + xp1) * 3;
+                int iDL = (yp1 * dw + xm1) * 3;
+                int iDR = (yp1 * dw + xp1) * 3;
+
+                int iU2 = (ym2 * dw + x) * 3;
+                int iD2 = (yp2 * dw + x) * 3;
+                int iL2 = (y * dw + xm2) * 3;
+                int iR2 = (y * dw + xp2) * 3;
+
                 for (int c = 0; c < 3; ++c) {
                     float center = filteredRGB[idx + c];
-                    float blur = (filteredRGB[iU + c] + filteredRGB[iD + c] +
-                                  filteredRGB[iL + c] + filteredRGB[iR + c] + 4.0f * center) * 0.125f;
-                    float detail = center - blur;
-                    // Tight clamp prevents bright white ringing halos around printed letters
-                    detail = clampf(detail, -24.0f, 22.0f);
-                    outP[c] = clampByte(center + detail * sharpAmt * 1.15f);
+                    // 3x3 9-tap Gaussian-weighted inner blur catches micro focus/motion softness
+                    float blur3 = (
+                        4.0f * center +
+                        2.0f * (filteredRGB[iU1 + c] + filteredRGB[iD1 + c] + filteredRGB[iL1 + c] + filteredRGB[iR1 + c]) +
+                        (filteredRGB[iUL + c] + filteredRGB[iUR + c] + filteredRGB[iDL + c] + filteredRGB[iDR + c])
+                    ) * 0.0625f;
+                    // Wide 5x5 outer cross blur strengthens font boundary acutance
+                    float blur5 = (
+                        2.0f * center +
+                        filteredRGB[iU1 + c] + filteredRGB[iD1 + c] + filteredRGB[iL1 + c] + filteredRGB[iR1 + c] +
+                        filteredRGB[iU2 + c] + filteredRGB[iD2 + c] + filteredRGB[iL2 + c] + filteredRGB[iR2 + c]
+                    ) * 0.10f;
+
+                    float rawDetail = 0.68f * (center - blur3) + 0.32f * (center - blur5);
+                    // Noise coring deadzone keeps smooth paper margins free of grain
+                    constexpr float coring = 2.0f;
+                    float absDet = std::fabs(rawDetail);
+                    float detail = (absDet <= coring)
+                        ? 0.0f
+                        : (rawDetail > 0.0f ? (absDet - coring) : -(absDet - coring));
+
+                    // Asymmetric ink edge enhancement: deepen dark text edges more strongly than light halos
+                    float edgeBoost = (detail < 0.0f) ? (detail * 1.38f) : (detail * 0.85f);
+                    edgeBoost = clampf(edgeBoost, -38.0f, 18.0f);
+                    outP[c] = clampByte(center + edgeBoost * sharpAmt);
                 }
             } else {
                 outP[0] = clampByte(filteredRGB[idx]);

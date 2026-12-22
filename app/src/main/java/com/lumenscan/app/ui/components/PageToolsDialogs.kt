@@ -95,6 +95,7 @@ import com.lumenscan.app.utils.OcrHelper
 import com.lumenscan.app.utils.OcrLayoutResult
 import com.lumenscan.app.utils.OcrOutputFormat
 import com.lumenscan.app.utils.ScanStorage
+import com.lumenscan.app.utils.SmartAutoProfile
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -687,6 +688,35 @@ fun OcrTextResultDialog(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    // Display detected multilingual script & smart document tags above OCR text
+                    val detectedTags = remember(activeSourceText) {
+                        SmartAutoProfile.extractMultilingualTags(ocrText = activeSourceText)
+                    }
+                    if (detectedTags.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            detectedTags.forEach { tag ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(LumenSky.copy(alpha = 0.14f))
+                                        .border(0.8.dp, LumenSky.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = tag,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
+                                        color = LumenSky,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (layoutResult != null && !layoutResult.isEmpty) {
                         Row(
                             modifier = Modifier

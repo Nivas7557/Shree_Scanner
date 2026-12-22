@@ -70,7 +70,8 @@ object OcrHelper {
         val avgHeight: Float
     )
 
-    // Runs ML Kit Latin OCR on a bitmap and builds layout-preserving, plain, and structured outputs.
+    // Runs ML Kit Latin OCR on a bitmap and builds layout-preserving, plain, and structured outputs,
+    // automatically falling back to an ink-contrast pass if the raw scan yields sparse text.
     suspend fun extractWithLayout(bitmap: Bitmap): Result<OcrLayoutResult> =
         withContext(Dispatchers.Default) {
             runCatching {
@@ -78,37 +79,52 @@ object OcrHelper {
                     return@runCatching emptyResult()
                 }
                 val ocrBmp = upscaleIfNeeded(bitmap)
-                val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-                val image = InputImage.fromBitmap(ocrBmp, 0)
                 try {
-                    suspendCancellableCoroutine<OcrLayoutResult> { cont ->
-                        recognizer.process(image)
-                            .addOnSuccessListener { result ->
-                                val structured = buildLayoutResult(result)
-                                if (cont.isActive) cont.resume(structured)
-                            }
-                            .addOnFailureListener {
-                                if (cont.isActive) cont.resume(emptyResult())
-                            }
-                            .addOnCanceledListener {
-                                if (cont.isActive) cont.cancel()
-                            }
-                            .addOnCompleteListener {
-                                runCatching { recognizer.close() }
-                                if (ocrBmp !== bitmap && !ocrBmp.isRecycled) {
-                                    ocrBmp.recycle()
-                                }
-                            }
+                    val first = runLayoutPass(ocrBmp)
+                    val firstChars = first.plainText.count { it.isLetterOrDigit() }
+                    if (firstChars >= 18) return@runCatching first
+
+                    val enhanced = OcrUtils.buildInkContrastBitmap(ocrBmp)
+                    val second = try {
+                        runLayoutPass(enhanced)
+                    } finally {
+                        if (enhanced !== ocrBmp && !enhanced.isRecycled) enhanced.recycle()
                     }
-                } catch (t: Throwable) {
-                    runCatching { recognizer.close() }
+                    if (second.plainText.count { it.isLetterOrDigit() } > firstChars) second else first
+                } finally {
                     if (ocrBmp !== bitmap && !ocrBmp.isRecycled) {
                         ocrBmp.recycle()
                     }
-                    throw t
                 }
             }
         }
+
+    // Executes one ML Kit OCR pass and converts recognized blocks into structured layout output.
+    private suspend fun runLayoutPass(ocrBmp: Bitmap): OcrLayoutResult {
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        val image = InputImage.fromBitmap(ocrBmp, 0)
+        return try {
+            suspendCancellableCoroutine { cont ->
+                recognizer.process(image)
+                    .addOnSuccessListener { result ->
+                        val structured = buildLayoutResult(result)
+                        if (cont.isActive) cont.resume(structured)
+                    }
+                    .addOnFailureListener {
+                        if (cont.isActive) cont.resume(emptyResult())
+                    }
+                    .addOnCanceledListener {
+                        if (cont.isActive) cont.cancel()
+                    }
+                    .addOnCompleteListener {
+                        runCatching { recognizer.close() }
+                    }
+            }
+        } catch (t: Throwable) {
+            runCatching { recognizer.close() }
+            throw t
+        }
+    }
 
     // Convenience wrapper that returns only the exact pad-layout formatted text string.
     suspend fun extractFormattedText(bitmap: Bitmap): Result<String> =
@@ -151,8 +167,8 @@ object OcrHelper {
     // Upscales small captures so tiny receipt and certificate characters remain crisp for ML Kit.
     private fun upscaleIfNeeded(bitmap: Bitmap): Bitmap {
         val maxDim = max(bitmap.width, bitmap.height)
-        if (maxDim !in 1..1599) return bitmap
-        val scale = 1920f / maxDim
+        if (maxDim !in 1..1799) return bitmap
+        val scale = 2000f / maxDim
         return Bitmap.createScaledBitmap(
             bitmap,
             max(1, (bitmap.width * scale).roundToInt()),

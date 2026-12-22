@@ -303,6 +303,7 @@ fun LibraryScreen(
 
             val queryMatch = q.isBlank() ||
                 doc.title.contains(q, ignoreCase = true) ||
+                doc.tags.any { it.contains(q, ignoreCase = true) } ||
                 (doc.ocrSearchText.isNotBlank() && doc.ocrSearchText.contains(q, ignoreCase = true))
             if (!queryMatch) return@filter false
 
@@ -2565,7 +2566,7 @@ private fun LibraryDocCard(
     val q = searchQuery.trim()
     val matchedInOcrOnly = q.isNotBlank() &&
         !doc.title.contains(q, ignoreCase = true) &&
-        doc.ocrSearchText.contains(q, ignoreCase = true)
+        (doc.ocrSearchText.contains(q, ignoreCase = true) || doc.tags.any { it.contains(q, ignoreCase = true) })
 
     // Spring bounce animation when starring / unstarring
     val starScale by animateFloatAsState(
@@ -2755,6 +2756,22 @@ private fun LibraryDocCard(
                                 text = "OCR",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
                                 color = LumenEmerald
+                            )
+                        }
+                    }
+                    // Show up to 2 compact Smart Multilingual OCR Tags on the document card
+                    doc.tags.take(2).forEach { tag ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(LumenSky.copy(alpha = 0.14f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = tag,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Medium),
+                                color = LumenSky,
+                                maxLines = 1
                             )
                         }
                     }
