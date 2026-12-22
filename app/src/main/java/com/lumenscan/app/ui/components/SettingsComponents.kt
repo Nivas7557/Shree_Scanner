@@ -203,6 +203,20 @@ fun SettingsHeroBanner(
                         )
                     }
 
+                    storage?.let { s ->
+                        Text(
+                            text = if (s.isPublicStorage) {
+                                "📁 ${s.storagePathLabel}"
+                            } else {
+                                "⚠️ ${s.storagePathLabel} · Tap to move to DCIM/Camera"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = if (s.isPublicStorage) LumenEmerald else LumenAmber,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -241,7 +255,8 @@ fun SettingsHeroBanner(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        StorageLegendDot("Scans", storage?.scansBytes, palette.accent)
+                        StorageLegendDot("Raw", storage?.rawBytes, palette.accent.copy(alpha = 0.75f))
+                        StorageLegendDot("Scans", storage?.processedBytes, palette.accent)
                         StorageLegendDot("Cache", storage?.exportCacheBytes, LumenAmber)
                         StorageLegendDot("Logs", storage?.crashLogBytes, LumenRose)
                     }

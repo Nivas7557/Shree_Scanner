@@ -1,10 +1,18 @@
 package com.lumenscan.app.utils
 
+import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.DocumentsContract
+import androidx.core.content.ContextCompat
 import androidx.exifinterface.media.ExifInterface
 import com.lumenscan.app.model.AppSettings
 import com.lumenscan.app.model.BackupCompressionMode
@@ -48,48 +56,175 @@ data class StorageBreakdown(
     val scansBytes: Long,
     val exportCacheBytes: Long,
     val otherCacheBytes: Long,
-    val crashLogBytes: Long
+    val crashLogBytes: Long,
+    val rawBytes: Long = 0L,
+    val processedBytes: Long = 0L,
+    val isPublicStorage: Boolean = false,
+    val storagePathLabel: String = "App Sandbox (Hidden)",
+    val pendingSandboxBytes: Long = 0L
 ) {
     val totalBytes: Long
         get() = scansBytes + exportCacheBytes + otherCacheBytes + crashLogBytes
+
+    val hasPendingSandboxData: Boolean
+        get() = pendingSandboxBytes > 0L
 }
 
-// Local JSON + file storage for scanned documents, auto-saved drafts, and reusable E-Signature
+data class StorageMigrationResult(
+    val migrated: Boolean,
+    val documentCount: Int = 0,
+    val imageCount: Int = 0,
+    val bytesMoved: Long = 0L
+)
+
+// Local JSON + file storage for scanned documents, auto-saved drafts, and reusable E-Signature.
+// Stores files visibly in Internal Storage/DCIM/Camera/LumenScan (Raw/, Scans/, Index/, Cache/)
+// whenever All-Files access is enabled (API 30+) or legacy write access is granted (API <= 28).
+// Falls back safely to app-internal filesDir/scans until the user enables visible folder access.
 object ScanStorage {
 
     private val libraryLock = Any()
     private val draftLock = Any()
     private const val MAX_BACKUP_EXTRACT_BYTES = 1_500_000_000L // 1.5 GB total limit
     private const val MAX_BACKUP_ENTRY_BYTES = 120_000_000L // 120 MB single-file limit
+    private const val RAW_SUBDIR = "Raw"
+    private const val SCANS_SUBDIR = "Scans"
+    private const val INDEX_SUBDIR = "Index"
+    private const val CACHE_SUBDIR = "Cache"
+
+    private fun sandboxRoot(context: Context): File =
+        File(context.filesDir, "scans")
+
+    fun publicRelativePath(context: Context): String =
+        "${Environment.DIRECTORY_DCIM}/Camera/${AppConstants.folderName(context)}"
+
+    fun publicDisplayPath(context: Context): String =
+        "Internal Storage/${publicRelativePath(context)}"
+
+    fun publicStorageRoot(context: Context): File = File(
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM),
+        "Camera/${AppConstants.folderName(context)}"
+    )
+
+    fun canUsePublicStorage(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    fun isUsingPublicStorage(context: Context): Boolean {
+        if (!canUsePublicStorage(context)) return false
+        val root = publicStorageRoot(context)
+        return runCatching {
+            if (!root.exists()) root.mkdirs()
+            root.exists() && root.isDirectory && root.canWrite()
+        }.getOrDefault(false)
+    }
 
     private fun scansRoot(context: Context): File =
-        File(context.filesDir, "scans").apply { mkdirs() }
+        if (isUsingPublicStorage(context)) {
+            publicStorageRoot(context).apply { mkdirs() }
+        } else {
+            sandboxRoot(context).apply { mkdirs() }
+        }
+
+    private fun indexRoot(context: Context): File =
+        if (isUsingPublicStorage(context)) {
+            File(publicStorageRoot(context), INDEX_SUBDIR).apply { mkdirs() }
+        } else {
+            sandboxRoot(context).apply { mkdirs() }
+        }
+
+    fun rawImagesDir(context: Context): File =
+        if (isUsingPublicStorage(context)) {
+            File(publicStorageRoot(context), RAW_SUBDIR).apply { mkdirs() }
+        } else {
+            File(sandboxRoot(context), "images").apply { mkdirs() }
+        }
+
+    fun processedImagesDir(context: Context): File =
+        if (isUsingPublicStorage(context)) {
+            File(publicStorageRoot(context), SCANS_SUBDIR).apply { mkdirs() }
+        } else {
+            File(sandboxRoot(context), "images").apply { mkdirs() }
+        }
+
+    fun exportCacheDir(context: Context): File =
+        if (isUsingPublicStorage(context)) {
+            File(publicStorageRoot(context), "$CACHE_SUBDIR/exports").apply { mkdirs() }
+        } else {
+            File(context.cacheDir, "exports").apply { mkdirs() }
+        }
+
+    private fun isRawFileName(nameOrPrefix: String): Boolean {
+        val lower = nameOrPrefix.lowercase()
+        return lower.startsWith("src") || lower.startsWith("raw")
+    }
 
     private fun indexFile(context: Context): File =
-        File(scansRoot(context), "library.json")
+        File(indexRoot(context), "library.json")
 
     private fun indexBackupFile(context: Context): File =
-        File(scansRoot(context), "library.json.bak")
+        File(indexRoot(context), "library.json.bak")
 
     private fun draftFile(context: Context): File =
-        File(scansRoot(context), "active_draft.json")
+        File(indexRoot(context), "active_draft.json")
 
     private fun signatureFile(context: Context): File =
-        File(scansRoot(context), "saved_signature.png")
+        File(indexRoot(context), "saved_signature.png")
+
+    private fun notifyMediaScanner(context: Context, paths: List<String>) {
+        if (paths.isEmpty() || !isUsingPublicStorage(context)) return
+        runCatching {
+            MediaScannerConnection.scanFile(
+                context.applicationContext,
+                paths.toTypedArray(),
+                null,
+                null
+            )
+        }
+    }
 
     /**
-     * Saves a JPEG bitmap into the internal application cache storage.
-     * Validates that the bitmap is active (not already recycled) before compressing.
-     * Enforces JPEG quality bounds [10..100] to prevent compressor errors.
-     * Returns the absolute file path of the persisted image.
+     * Builds an Intent that opens the visible DCIM/Camera/LumenScan folder in the user's File Manager.
+     */
+    fun buildOpenStorageFolderIntent(context: Context): Intent? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val encoded = Uri.encode("primary:${publicRelativePath(context)}")
+            val docUri = Uri.parse("content://com.android.externalstorage.documents/document/$encoded")
+            return Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        return runCatching {
+            Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(Uri.fromFile(publicStorageRoot(context)), "resource/folder")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Saves a JPEG bitmap into DCIM/Camera/LumenScan/Raw (for raw src captures) or Scans/ (processed pages)
+     * when visible public storage is active, otherwise falls back to app-internal storage.
      */
     fun saveBitmapFile(context: Context, prefix: String, bitmap: Bitmap, quality: Int = 92): String {
         // Defensive check: prevent crash if bitmap was recycled on a background thread
         if (bitmap.isRecycled) return ""
-        val dir = File(scansRoot(context), "images").apply { mkdirs() }
+        val dir = if (isRawFileName(prefix)) rawImagesDir(context) else processedImagesDir(context)
         val file = File(dir, "${prefix}_${System.currentTimeMillis()}_${(1000..9999).random()}.jpg")
         FileOutputStream(file).use { fos ->
             bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(10, 100), fos)
+        }
+        if (isUsingPublicStorage(context)) {
+            notifyMediaScanner(context, listOf(file.absolutePath))
         }
         return file.absolutePath
     }
@@ -141,9 +276,15 @@ object ScanStorage {
     }
 
     // Safely purges unreferenced temp image JPEGs (older than 10 min) not used by Library or active draft
-    fun cleanupOrphanedImages(context: Context): Int {
-        val imgDir = File(scansRoot(context), "images")
-        if (!imgDir.exists() || !imgDir.isDirectory) return 0
+    fun cleanupOrphanedImages(context: Context): Int =
+        cleanupOrphanedImagesWithBytes(context).first
+
+    fun cleanupOrphanedImagesWithBytes(context: Context): Pair<Int, Long> {
+        val candidateDirs = if (isUsingPublicStorage(context)) {
+            listOf(rawImagesDir(context), processedImagesDir(context))
+        } else {
+            listOf(File(sandboxRoot(context), "images"))
+        }
         val referenced = HashSet<String>()
         loadLibrary(context).forEach { doc ->
             doc.pages.forEach { p ->
@@ -157,12 +298,147 @@ object ScanStorage {
         }
         val safeCutoffMs = System.currentTimeMillis() - 10L * 60L * 1000L
         var deleted = 0
-        imgDir.listFiles()?.forEach { file ->
-            if (file.isFile && file.lastModified() < safeCutoffMs && file.name !in referenced) {
-                if (file.delete()) deleted++
+        var freedBytes = 0L
+        candidateDirs.forEach { imgDir ->
+            if (!imgDir.exists() || !imgDir.isDirectory) return@forEach
+            imgDir.listFiles()?.forEach { file ->
+                if (file.isFile && file.lastModified() < safeCutoffMs && file.name !in referenced) {
+                    val size = file.length()
+                    if (file.delete()) {
+                        deleted++
+                        freedBytes += size
+                    }
+                }
             }
         }
-        return deleted
+        return deleted to freedBytes
+    }
+
+    /**
+     * Losslessly moves all existing scans, draft, and signature from the hidden app sandbox
+     * (filesDir/scans) into the user-visible folder (DCIM/Camera/LumenScan/{Raw,Scans,Index}).
+     * Every copied file is verified on disk before removing the sandbox copy.
+     */
+    fun migrateSandboxToPublic(context: Context): StorageMigrationResult = synchronized(libraryLock) {
+        if (!isUsingPublicStorage(context)) {
+            return StorageMigrationResult(migrated = false)
+        }
+        val oldRoot = sandboxRoot(context)
+        if (!oldRoot.exists() || !oldRoot.isDirectory) {
+            return StorageMigrationResult(migrated = false)
+        }
+        val oldLibFile = File(oldRoot, "library.json")
+        val oldBakFile = File(oldRoot, "library.json.bak")
+        val oldDraftFile = File(oldRoot, "active_draft.json")
+        val oldSigFile = File(oldRoot, "saved_signature.png")
+        val oldImgDir = File(oldRoot, "images")
+        val hasAnything = oldLibFile.exists() || oldBakFile.exists() || oldDraftFile.exists() ||
+            oldSigFile.exists() || (oldImgDir.exists() && oldImgDir.listFiles()?.isNotEmpty() == true)
+        if (!hasAnything) {
+            return StorageMigrationResult(migrated = false)
+        }
+
+        val targetRawDir = rawImagesDir(context)
+        val targetScansDir = processedImagesDir(context)
+        val targetIndexDir = indexRoot(context)
+        val pathMap = HashMap<String, String>()
+        val nameToNewPath = HashMap<String, String>()
+        val scannedPaths = mutableListOf<String>()
+        var bytesMoved = 0L
+        var copiedImages = 0
+        var allCopiesVerified = true
+
+        // 1. Copy every image from sandbox/images -> Raw/ or Scans/
+        if (oldImgDir.exists() && oldImgDir.isDirectory) {
+            oldImgDir.listFiles()?.forEach { src ->
+                if (!src.isFile) return@forEach
+                val destDir = if (isRawFileName(src.name)) targetRawDir else targetScansDir
+                val dest = File(destDir, src.name)
+                val ok = runCatching {
+                    if (!dest.exists() || dest.length() != src.length()) {
+                        src.copyTo(dest, overwrite = true)
+                    }
+                    dest.exists() && dest.length() == src.length()
+                }.getOrDefault(false)
+                if (ok) {
+                    pathMap[src.absolutePath] = dest.absolutePath
+                    nameToNewPath[src.name] = dest.absolutePath
+                    scannedPaths.add(dest.absolutePath)
+                    bytesMoved += dest.length()
+                    copiedImages++
+                } else {
+                    allCopiesVerified = false
+                }
+            }
+        }
+
+        fun remapPath(rawPath: String): String {
+            pathMap[rawPath]?.let { return it }
+            val name = File(rawPath).name
+            nameToNewPath[name]?.let { return it }
+            val expectedDir = if (isRawFileName(name)) targetRawDir else targetScansDir
+            val candidate = File(expectedDir, name)
+            return if (candidate.exists()) candidate.absolutePath else rawPath
+        }
+
+        fun remapDocument(doc: SavedDocument): SavedDocument = doc.copy(
+            pages = doc.pages.map { p ->
+                p.copy(
+                    sourcePath = remapPath(p.sourcePath),
+                    processedPath = remapPath(p.processedPath)
+                )
+            }
+        )
+
+        // 2. Merge sandbox library into public Index/library.json
+        val oldDocs = parseLibraryFile(oldLibFile) ?: parseLibraryFile(oldBakFile) ?: emptyList()
+        val existingPublic = parseLibraryFile(indexFile(context)) ?: parseLibraryFile(indexBackupFile(context)) ?: emptyList()
+        val mergedById = LinkedHashMap<String, SavedDocument>()
+        existingPublic.forEach { mergedById[it.id] = it }
+        oldDocs.forEach { oldDoc ->
+            val remapped = remapDocument(oldDoc)
+            val current = mergedById[remapped.id]
+            if (current == null || remapped.updatedAt >= current.updatedAt) {
+                mergedById[remapped.id] = remapped
+            }
+        }
+        val mergedDocs = mergedById.values.sortedByDescending { it.updatedAt }
+        if (mergedDocs.isNotEmpty() || oldLibFile.exists()) {
+            val writeOk = runCatching {
+                writeTextAtomically(indexFile(context), serializeLibrary(mergedDocs), indexBackupFile(context))
+                true
+            }.getOrDefault(false)
+            if (!writeOk) allCopiesVerified = false
+        }
+
+        // 3. Migrate active draft if present and no newer draft exists in public Index/
+        val publicDraft = File(targetIndexDir, "active_draft.json")
+        if (oldDraftFile.exists() && !publicDraft.exists()) {
+            runCatching {
+                val parsed = parseDocument(JSONObject(oldDraftFile.readText(Charsets.UTF_8)))
+                writeTextAtomically(publicDraft, serializeDocument(remapDocument(parsed)).toString(), null)
+            }.onFailure { allCopiesVerified = false }
+        }
+
+        // 4. Migrate reusable signature PNG
+        val publicSig = File(targetIndexDir, "saved_signature.png")
+        if (oldSigFile.exists() && !publicSig.exists()) {
+            runCatching {
+                oldSigFile.copyTo(publicSig, overwrite = true)
+            }.onFailure { allCopiesVerified = false }
+        }
+
+        // 5. Only delete old hidden sandbox copies after every file is verified in DCIM/Camera/LumenScan
+        if (allCopiesVerified) {
+            runCatching { oldRoot.deleteRecursively() }
+        }
+        notifyMediaScanner(context, scannedPaths)
+        return StorageMigrationResult(
+            migrated = copiedImages > 0 || oldDocs.isNotEmpty(),
+            documentCount = oldDocs.size,
+            imageCount = copiedImages,
+            bytesMoved = bytesMoved
+        )
     }
 
     fun loadLibrary(context: Context): List<SavedDocument> = synchronized(libraryLock) {
@@ -178,6 +454,12 @@ object ScanStorage {
                 runCatching { writeTextAtomically(file, serializeLibrary(recovered), backup) }
                 return recovered
             }
+        }
+        // Seamless fallback: if public storage was just unlocked and hasn't migrated yet, read sandbox library
+        if (isUsingPublicStorage(context)) {
+            val oldRoot = sandboxRoot(context)
+            parseLibraryFile(File(oldRoot, "library.json"))?.let { return it }
+            parseLibraryFile(File(oldRoot, "library.json.bak"))?.let { return it }
         }
         return emptyList()
     }
@@ -425,16 +707,51 @@ object ScanStorage {
             f.isDirectory -> f.listFiles()?.sumOf { dirSize(it) } ?: 0L
             else -> f.length()
         }
-        val scans = dirSize(scansRoot(context))
-        val exports = dirSize(File(context.cacheDir, "exports"))
-        val totalCache = dirSize(context.cacheDir)
-        val otherCache = (totalCache - exports).coerceAtLeast(0L)
+        val publicActive = isUsingPublicStorage(context)
+        val rawBytes: Long
+        val processedBytes: Long
+        val scansTotal: Long
+        val pendingSandbox: Long
+
+        if (publicActive) {
+            val pubRoot = publicStorageRoot(context)
+            rawBytes = dirSize(File(pubRoot, RAW_SUBDIR))
+            processedBytes = dirSize(File(pubRoot, SCANS_SUBDIR))
+            val indexBytes = dirSize(File(pubRoot, INDEX_SUBDIR))
+            scansTotal = rawBytes + processedBytes + indexBytes
+            pendingSandbox = dirSize(sandboxRoot(context))
+        } else {
+            val sbRoot = sandboxRoot(context)
+            val imgDir = File(sbRoot, "images")
+            var rSum = 0L
+            var pSum = 0L
+            imgDir.listFiles()?.forEach { f ->
+                if (f.isFile) {
+                    if (isRawFileName(f.name)) rSum += f.length() else pSum += f.length()
+                }
+            }
+            rawBytes = rSum
+            processedBytes = pSum
+            scansTotal = dirSize(sbRoot)
+            pendingSandbox = scansTotal
+        }
+
+        val publicCacheBytes = if (publicActive) dirSize(File(publicStorageRoot(context), CACHE_SUBDIR)) else 0L
+        val internalExportsBytes = dirSize(File(context.cacheDir, "exports"))
+        val exports = publicCacheBytes + internalExportsBytes
+        val totalInternalCache = dirSize(context.cacheDir)
+        val otherCache = (totalInternalCache - internalExportsBytes).coerceAtLeast(0L)
         val crashLogs = CrashLogger.calculateLogBytes(context)
         return StorageBreakdown(
-            scansBytes = scans,
+            scansBytes = scansTotal,
             exportCacheBytes = exports,
             otherCacheBytes = otherCache,
-            crashLogBytes = crashLogs
+            crashLogBytes = crashLogs,
+            rawBytes = rawBytes,
+            processedBytes = processedBytes,
+            isPublicStorage = publicActive,
+            storagePathLabel = if (publicActive) publicDisplayPath(context) else "App Sandbox (Hidden)",
+            pendingSandboxBytes = pendingSandbox
         )
     }
 
@@ -442,17 +759,24 @@ object ScanStorage {
         calculateStorageBreakdown(context).totalBytes
 
     fun clearExportCache(context: Context): Long {
-        val exports = File(context.cacheDir, "exports")
         fun dirBytes(f: File): Long = when {
             !f.exists() -> 0L
             f.isDirectory -> f.listFiles()?.sumOf { dirBytes(it) } ?: 0L
             else -> f.length()
         }
-        val freed = if (exports.exists()) {
-            val bytes = dirBytes(exports)
-            exports.deleteRecursively()
-            bytes
-        } else 0L
+        var freed = 0L
+        val targets = buildList {
+            add(File(context.cacheDir, "exports"))
+            if (isUsingPublicStorage(context)) {
+                add(File(publicStorageRoot(context), CACHE_SUBDIR))
+            }
+        }
+        targets.forEach { dir ->
+            if (dir.exists()) {
+                freed += dirBytes(dir)
+                dir.deleteRecursively()
+            }
+        }
         return freed
     }
 
@@ -474,6 +798,9 @@ object ScanStorage {
             }
         }
         pruneDir(File(context.cacheDir, "exports"))
+        if (isUsingPublicStorage(context)) {
+            pruneDir(File(publicStorageRoot(context), CACHE_SUBDIR))
+        }
         // Also prune leftover temporary cloud preview / restore files in cacheDir root
         context.cacheDir.listFiles()?.forEach { f ->
             if (f.isFile &&
@@ -700,7 +1027,10 @@ object ScanStorage {
     ): BackupResult {
         val stageDir = File(context.cacheDir, "restore_stage_${System.currentTimeMillis()}").apply { mkdirs() }
         val stageCanonical = stageDir.canonicalPath + File.separator
-        val imagesTargetDir = File(scansRoot(context), "images").apply { mkdirs() }
+        val rawTargetDir = rawImagesDir(context)
+        val processedTargetDir = processedImagesDir(context)
+        val restoredNameToPath = HashMap<String, String>()
+        val scannedPaths = mutableListOf<String>()
         val buffer = ByteArray(16 * 1024)
 
         try {
@@ -745,18 +1075,22 @@ object ScanStorage {
                 throw IllegalArgumentException("Invalid backup archive: library.json not found")
             }
 
-            // Copy extracted images into local scans/images directory
+            // Copy extracted images into visible Raw/ vs Scans/ folders (or sandbox images/ fallback)
             var copiedImages = 0
             val stagedImagesDir = File(stageDir, "images")
             if (stagedImagesDir.exists() && stagedImagesDir.isDirectory) {
                 stagedImagesDir.listFiles()?.forEach { img ->
                     if (img.isFile) {
-                        val dest = File(imagesTargetDir, img.name)
+                        val destDir = if (isRawFileName(img.name)) rawTargetDir else processedTargetDir
+                        val dest = File(destDir, img.name)
                         img.copyTo(dest, overwrite = true)
+                        restoredNameToPath[img.name] = dest.absolutePath
+                        scannedPaths.add(dest.absolutePath)
                         copiedImages++
                     }
                 }
             }
+            notifyMediaScanner(context, scannedPaths)
 
             // Restore E-Signature PNG if included
             val stagedSig = File(stageDir, "saved_signature.png")
@@ -764,7 +1098,7 @@ object ScanStorage {
                 stagedSig.copyTo(signatureFile(context), overwrite = true)
             }
 
-            // Parse restored library and remap sourcePath / processedPath to this device's filesDir
+            // Parse restored library and remap sourcePath / processedPath to this device's active storage folders
             val libArr = JSONArray(stagedLib.readText())
             val restoredDocs = (0 until libArr.length()).mapNotNull { idx ->
                 runCatching {
@@ -772,9 +1106,13 @@ object ScanStorage {
                     val remappedPages = parsed.pages.map { p ->
                         val srcName = File(p.sourcePath).name
                         val procName = File(p.processedPath).name
+                        val srcDest = restoredNameToPath[srcName]
+                            ?: File(if (isRawFileName(srcName)) rawTargetDir else processedTargetDir, srcName).absolutePath
+                        val procDest = restoredNameToPath[procName]
+                            ?: File(if (isRawFileName(procName)) rawTargetDir else processedTargetDir, procName).absolutePath
                         p.copy(
-                            sourcePath = File(imagesTargetDir, srcName).absolutePath,
-                            processedPath = File(imagesTargetDir, procName).absolutePath
+                            sourcePath = srcDest,
+                            processedPath = procDest
                         )
                     }.filter { File(it.processedPath).exists() || File(it.sourcePath).exists() }
                     if (remappedPages.isEmpty()) null else parsed.copy(pages = remappedPages)

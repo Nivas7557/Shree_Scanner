@@ -122,6 +122,11 @@ import com.lumenscan.app.utils.CrashLogEntry
 import com.lumenscan.app.utils.CrashLogger
 import com.lumenscan.app.utils.CrashSeverity
 import com.lumenscan.app.utils.DeviceDiagnostics
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.lumenscan.app.utils.FolderImportUtils
 import com.lumenscan.app.utils.PdfUtils
 import com.lumenscan.app.utils.ScanStorage
 import com.lumenscan.app.utils.StorageBreakdown
@@ -186,6 +191,10 @@ fun SettingsScreen(
         }
     }
 
+    var migratingStorage by remember { mutableStateOf(false) }
+    var cleaningOrphans by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
     fun refreshDynamicTelemetry() {
         scope.launch {
             val (nextStorage, nextLogs, nextDiag, nextHints) = withContext(Dispatchers.IO) {
@@ -201,6 +210,58 @@ fun SettingsScreen(
             diagnostics = nextDiag
             autoHintsActive = nextHints
         }
+    }
+
+    fun triggerPublicStorageMigration() {
+        if (migratingStorage) return
+        migratingStorage = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                ScanStorage.migrateSandboxToPublic(context)
+            }
+            refreshDynamicTelemetry()
+            migratingStorage = false
+            if (result.migrated) {
+                onClearCacheFeedback(
+                    "Moved ${result.documentCount} scan(s) (${PdfUtils.formatBytes(result.bytesMoved)}) to ${ScanStorage.publicRelativePath(context)}"
+                )
+            } else if (ScanStorage.isUsingPublicStorage(context)) {
+                onClearCacheFeedback("Storage active at ${ScanStorage.publicDisplayPath(context)}")
+            }
+        }
+    }
+
+    val legacyWriteLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            triggerPublicStorageMigration()
+        } else {
+            onClearCacheFeedback("Storage permission needed to use DCIM/Camera/$appFolder")
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshDynamicTelemetry()
+                if (ScanStorage.isUsingPublicStorage(context)) {
+                    scope.launch {
+                        val moved = withContext(Dispatchers.IO) {
+                            ScanStorage.migrateSandboxToPublic(context)
+                        }
+                        if (moved.migrated) {
+                            refreshDynamicTelemetry()
+                            onClearCacheFeedback(
+                                "Moved ${moved.imageCount} file(s) to ${ScanStorage.publicRelativePath(context)}"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(Unit) {
@@ -660,11 +721,177 @@ fun SettingsScreen(
                 item(key = "storage") {
                     SettingsSectionCard(
                         title = "Storage, Bin & Backup",
-                        subtitle = "Retention lifecycle, offline ZIP backups, and export cache",
+                        subtitle = "Visible folder control, retention lifecycle, and offline backups",
                         icon = Icons.Default.Storage,
                         darkTheme = settings.darkTheme,
                         testTag = "settings_section_storage"
                     ) {
+                        val isPublic = storage?.isPublicStorage == true
+                        val publicRel = remember(context) { ScanStorage.publicRelativePath(context) }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .embeddedWell(
+                                    darkTheme = settings.darkTheme,
+                                    cornerRadius = 14.dp,
+                                    tint = if (isPublic) LumenEmerald else LumenAmber
+                                )
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.FolderOpen,
+                                            contentDescription = null,
+                                            tint = if (isPublic) LumenEmerald else LumenAmber,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Raw & Scans Folder",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = (if (isPublic) LumenEmerald else LumenAmber).copy(alpha = 0.16f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            (if (isPublic) LumenEmerald else LumenAmber).copy(alpha = 0.45f)
+                                        )
+                                    ) {
+                                        Text(
+                                            text = if (isPublic) "Visible" else "Hidden Sandbox",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (isPublic) LumenEmerald else LumenAmber,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = if (isPublic) {
+                                        "Internal Storage/$publicRel\nSubfolders: Raw/ (${PdfUtils.formatBytes(storage?.rawBytes ?: 0L)}) · Scans/ (${PdfUtils.formatBytes(storage?.processedBytes ?: 0L)}) · Index/ · Cache/"
+                                    } else {
+                                        "Currently in hidden app sandbox (${PdfUtils.formatBytes(storage?.scansBytes ?: 0L)}). Enable access to move all raw & processed scans visibly into Internal Storage/$publicRel with zero hiding."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (isPublic) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                val intent = ScanStorage.buildOpenStorageFolderIntent(context)
+                                                val opened = intent != null && runCatching {
+                                                    context.startActivity(intent)
+                                                    true
+                                                }.getOrDefault(false)
+                                                if (!opened) {
+                                                    onClearCacheFeedback("Open File Manager → Internal Storage/$publicRel")
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("settings_open_storage_folder")
+                                        ) {
+                                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Open Folder", color = Color.White, maxLines = 1)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (cleaningOrphans) return@OutlinedButton
+                                                cleaningOrphans = true
+                                                scope.launch {
+                                                    val (count, freed) = withContext(Dispatchers.IO) {
+                                                        ScanStorage.cleanupOrphanedImagesWithBytes(context)
+                                                    }
+                                                    refreshDynamicTelemetry()
+                                                    cleaningOrphans = false
+                                                    onClearCacheFeedback(
+                                                        if (count > 0) "Removed $count unused raw file(s) (${PdfUtils.formatBytes(freed)})"
+                                                        else "No orphaned raw files found"
+                                                    )
+                                                }
+                                            },
+                                            enabled = !cleaningOrphans,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("settings_clean_orphans_button")
+                                        ) {
+                                            Text(
+                                                text = if (cleaningOrphans) "Scanning…" else "Clean Unused",
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    if (storage?.hasPendingSandboxData == true) {
+                                        OutlinedButton(
+                                            onClick = { triggerPublicStorageMigration() },
+                                            enabled = !migratingStorage,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                if (migratingStorage) "Moving files…"
+                                                else "Finish Moving Remaining Sandbox Files (${PdfUtils.formatBytes(storage?.pendingSandboxBytes ?: 0L)})",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                                val ok = runCatching {
+                                                    context.startActivity(FolderImportUtils.buildAllFilesAccessIntent(context))
+                                                    true
+                                                }.getOrDefault(false)
+                                                if (!ok) {
+                                                    onClearCacheFeedback("Enable All files access in Android Settings → Apps → $appName")
+                                                }
+                                            } else {
+                                                legacyWriteLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                            }
+                                        },
+                                        enabled = !migratingStorage,
+                                        colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("settings_move_to_public_storage")
+                                    ) {
+                                        if (migratingStorage) {
+                                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                        } else {
+                                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "Move to $publicRel",
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         SettingsChipRow(
                             label = "Expiry Bin Validity",
                             options = listOf(7, 15, 30, 60, 90, 0),

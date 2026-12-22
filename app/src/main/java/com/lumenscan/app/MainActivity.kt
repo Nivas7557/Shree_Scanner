@@ -742,6 +742,21 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Auto-migrate existing sandbox scans into visible DCIM/Camera/LumenScan whenever access is available
+            LaunchedEffect(retentionResumeTick) {
+                if (ScanStorage.isUsingPublicStorage(this@MainActivity)) {
+                    val result = withContext(Dispatchers.IO) {
+                        ScanStorage.migrateSandboxToPublic(this@MainActivity)
+                    }
+                    if (result.migrated) {
+                        libraryDocs = withContext(Dispatchers.IO) { ScanStorage.loadLibrary(this@MainActivity) }
+                        showToast(
+                            "Moved ${result.documentCount} scan(s) (${PdfUtils.formatBytes(result.bytesMoved)}) to ${ScanStorage.publicRelativePath(this@MainActivity)}"
+                        )
+                    }
+                }
+            }
+
             // Check for an unsaved scan draft once on startup + clean up orphaned temp images in background
             LaunchedEffect(Unit) {
                 val draft = withContext(Dispatchers.IO) { ScanStorage.loadDraft(this@MainActivity) }
@@ -4364,7 +4379,7 @@ class MainActivity : ComponentActivity() {
 
                                 BackupDestination.GOOGLE_DRIVE -> {
                                     val launchDriveUpload: (String) -> Unit = { initialToken ->
-                                        val exportDir = File(cacheDir, "exports").apply { mkdirs() }
+                                        val exportDir = ScanStorage.exportCacheDir(this@MainActivity)
                                         val tempZip = File(exportDir, fileName)
                                         val uploadId = "backup_gdrive_${System.currentTimeMillis()}"
                                         activeTransferFilePaths.add(tempZip.absolutePath)
@@ -4441,7 +4456,7 @@ class MainActivity : ComponentActivity() {
 
                                 BackupDestination.MEGA -> {
                                     val launchMegaUpload: (MegaSession) -> Unit = { initialSession ->
-                                        val exportDir = File(cacheDir, "exports").apply { mkdirs() }
+                                        val exportDir = ScanStorage.exportCacheDir(this@MainActivity)
                                         val tempZip = File(exportDir, fileName)
                                         val uploadId = "backup_mega_${System.currentTimeMillis()}"
                                         activeTransferFilePaths.add(tempZip.absolutePath)
@@ -4562,7 +4577,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onSelectCloudBackup = { option ->
-                            val exportDir = File(cacheDir, "exports").apply { mkdirs() }
+                            val exportDir = ScanStorage.exportCacheDir(this@MainActivity)
                             val tempZip = File(exportDir, "restore_${option.name}")
                             val transferId = "restore_cloud_${option.id}"
                             transferController.enqueue(
