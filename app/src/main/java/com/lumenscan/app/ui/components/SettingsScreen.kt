@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -77,6 +78,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -163,6 +165,11 @@ fun SettingsScreen(
     var autoHintsActive by remember { mutableStateOf(true) }
     var showResetConfirm by remember { mutableStateOf(false) }
     var showClearLogsConfirm by remember { mutableStateOf(false) }
+    var adminTapCount by remember { mutableIntStateOf(0) }
+    var adminUnlocked by rememberSaveable { mutableStateOf(false) }
+    val appSha1 = remember(adminUnlocked) {
+        if (adminUnlocked) com.lumenscan.app.drive.GoogleDriveService.getAppSigningSha1(context) ?: "Unavailable" else ""
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -963,12 +970,95 @@ fun SettingsScreen(
                             }
                         }
                         Text(
-                            text = "$appName $versionDisplay · ${context.packageName}",
+                            text = "$appName $versionDisplay",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    if (!adminUnlocked) {
+                                        adminTapCount++
+                                        if (adminTapCount >= 7) {
+                                            adminUnlocked = true
+                                            onClearCacheFeedback("Admin developer info unlocked")
+                                        } else if (adminTapCount >= 4) {
+                                            onClearCacheFeedback("${7 - adminTapCount} taps left for admin info")
+                                        }
+                                    }
+                                }
+                                .padding(vertical = 4.dp, horizontal = 2.dp)
                         )
+                        if (adminUnlocked) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .embeddedWell(darkTheme = settings.darkTheme, cornerRadius = 12.dp, tint = glossPalette.accent)
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Admin · OAuth Signing Info",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = glossPalette.accent
+                                    )
+                                    TextButton(onClick = { adminUnlocked = false; adminTapCount = 0 }) {
+                                        Text("Hide", fontSize = 11.sp)
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            copyToClipboard(context, "Package Name", context.packageName)
+                                            onClearCacheFeedback("Copied package name")
+                                        }
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Package", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(context.packageName, style = MaterialTheme.typography.labelSmall, color = glossPalette.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy package name", tint = glossPalette.accent, modifier = Modifier.size(16.dp))
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            copyToClipboard(context, "APK SHA-1", appSha1)
+                                            onClearCacheFeedback("Copied APK SHA-1 fingerprint")
+                                        }
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("APK SHA-1 Fingerprint", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(appSha1, style = MaterialTheme.typography.labelSmall, color = glossPalette.accent, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy SHA-1", tint = glossPalette.accent, modifier = Modifier.size(16.dp))
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://console.cloud.google.com/apis/credentials"))
+                                                    .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Open Cloud Console", maxLines = 1)
+                                }
+                            }
+                        }
                     }
                 }
             }

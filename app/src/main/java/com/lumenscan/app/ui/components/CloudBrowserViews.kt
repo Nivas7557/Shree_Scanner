@@ -319,6 +319,7 @@ internal fun CloudSearchHeaderBar(
 internal fun CloudAccountStrip(
     email: String,
     accent: Color,
+    summaryText: String = "",
     quota: MegaQuotaInfo? = null,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
@@ -363,39 +364,440 @@ internal fun CloudAccountStrip(
                 )
             }
         }
-        if (quota != null && quota.totalBytes > 0L) {
-            val fraction = (quota.usedBytes.toFloat() / quota.totalBytes.toFloat()).coerceIn(0f, 1f)
+        if ((quota != null && quota.totalBytes > 0L) || summaryText.isNotEmpty()) {
+            val fraction = if (quota != null && quota.totalBytes > 0L) {
+                (quota.usedBytes.toFloat() / quota.totalBytes.toFloat()).coerceIn(0f, 1f)
+            } else 0f
             val pct = (fraction * 100f).toInt()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
-                ) {
+                if (quota != null && quota.totalBytes > 0L) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(fraction.coerceAtLeast(0.015f))
+                            .weight(1f)
                             .height(3.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(if (fraction > 0.85f) LumenRose else accent)
+                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(fraction.coerceAtLeast(0.015f))
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(if (fraction > 0.85f) LumenRose else accent)
+                        )
+                    }
+                    Text(
+                        text = "${formatCompactStorage(quota.usedBytes)} / ${formatCompactStorage(quota.totalBytes)} ($pct%)",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+                if (summaryText.isNotEmpty()) {
+                    Text(
+                        text = summaryText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = accent.copy(alpha = 0.9f),
+                        maxLines = 1
                     )
                 }
+            }
+        }
+    }
+}
+
+private fun formatCompactStorage(bytes: Long): String {
+    val gb = bytes / (1024.0 * 1024.0 * 1024.0)
+    return if (gb >= 1.0) {
+        String.format(Locale.US, "%.1f GB", gb)
+    } else {
+        PdfUtils.formatBytes(bytes)
+    }
+}
+
+@Composable
+internal fun CloudSubfolderBreadcrumbStrip(
+    breadcrumbs: List<CloudBreadcrumb>,
+    accent: Color,
+    darkTheme: Boolean,
+    accessSummary: String,
+    onBreadcrumbClick: (index: Int) -> Unit,
+    onOpenAccessControls: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .embeddedWell(darkTheme = darkTheme, cornerRadius = 10.dp)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            breadcrumbs.forEachIndexed { idx, crumb ->
+                val isLast = idx == breadcrumbs.lastIndex
                 Text(
-                    text = "${PdfUtils.formatBytes(quota.usedBytes)} / ${PdfUtils.formatBytes(quota.totalBytes)} ($pct%)",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    text = crumb.label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium,
+                        fontSize = 11.5.sp
+                    ),
+                    color = if (isLast) MaterialTheme.colorScheme.onSurface else accent,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = !isLast) { onBreadcrumbClick(idx) }
+                        .padding(horizontal = 5.dp, vertical = 4.dp)
+                )
+                if (!isLast) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
+        Text(
+            text = accessSummary,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = accent.copy(alpha = 0.9f),
+            maxLines = 1,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onOpenAccessControls)
+                .padding(horizontal = 4.dp, vertical = 3.dp)
+        )
+    }
+}
+
+/**
+ * Ultra-compact 2-row floating bottom thumb-zone dock for Cloud browsing (~90dp total height).
+ * Row 1: Recessed Search + Grid/List + Refresh + Access Filter icon.
+ * Row 2: Inline Provider toggle (Drive | MEGA) + Scope toggle (Lumen | Docs).
+ */
+@Composable
+internal fun CloudCompactThumbDock(
+    selectedProvider: CloudProvider,
+    driveConnected: Boolean,
+    megaConnected: Boolean,
+    folderOnly: Boolean,
+    query: String,
+    placeholder: String,
+    isGridView: Boolean,
+    loading: Boolean,
+    hasCustomAccessRules: Boolean,
+    accent: Color,
+    megaAccent: Color,
+    darkTheme: Boolean,
+    onSelectProvider: (CloudProvider) -> Unit,
+    onSelectScope: (folderOnly: Boolean) -> Unit,
+    onQueryChange: (String) -> Unit,
+    onSearchSubmit: () -> Unit,
+    onToggleView: () -> Unit,
+    onRefresh: () -> Unit,
+    onOpenAccessControls: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalGlossPalette.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .raisedBevel(
+                darkTheme = darkTheme,
+                cornerRadius = 16.dp,
+                topColor = palette.panelTop,
+                bottomColor = palette.panelBottom,
+                accentRim = if (selectedProvider == CloudProvider.MEGA) megaAccent.copy(alpha = 0.38f) else palette.rimTop,
+                borderWidth = 0.9.dp,
+                lipDepth = 1.8.dp
+            )
+            .padding(horizontal = 7.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // Row 1: Compact 38dp Search well + inline utility icons
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(38.dp)
+                .embeddedWell(
+                    darkTheme = darkTheme,
+                    cornerRadius = 11.dp,
+                    accentBorder = if (query.isNotEmpty()) accent else null
+                )
+                .padding(start = 10.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    cursorBrush = SolidColor(accent),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cloud_search_input")
+                )
+            }
+            if (query.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .clickable { onQueryChange("") }
+                        .testTag("cloud_search_clear"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Clear search",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onToggleView)
+                    .testTag("cloud_toggle_view"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isGridView) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
+                    contentDescription = if (isGridView) "Switch to list view" else "Switch to grid view",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = !loading, onClick = onRefresh)
+                    .testTag("cloud_refresh_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = "Refresh cloud files",
+                    tint = if (loading) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            if (!folderOnly) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onOpenAccessControls)
+                        .testTag("cloud_access_controls_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = "Folder and file type access",
+                        tint = if (hasCustomAccessRules) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    if (hasCustomAccessRules) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(6.dp)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(accent)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Row 2: Single sleek line combining Provider Switch (Drive | MEGA) + Scope Switch (App | Docs)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1.12f)
+                    .embeddedWell(darkTheme = darkTheme, cornerRadius = 11.dp)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                MiniDockPill(
+                    label = "Drive",
+                    selected = selectedProvider == CloudProvider.GOOGLE_DRIVE,
+                    dotColor = when {
+                        driveConnected -> LumenEmerald
+                        selectedProvider == CloudProvider.GOOGLE_DRIVE -> LumenSky
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    },
+                    accent = LumenSky,
+                    darkTheme = darkTheme,
+                    tag = "cloud_tab_google_drive",
+                    onClick = { onSelectProvider(CloudProvider.GOOGLE_DRIVE) },
+                    modifier = Modifier.weight(1f)
+                )
+                MiniDockPill(
+                    label = "MEGA",
+                    selected = selectedProvider == CloudProvider.MEGA,
+                    dotColor = when {
+                        megaConnected -> LumenEmerald
+                        selectedProvider == CloudProvider.MEGA -> megaAccent
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    },
+                    accent = megaAccent,
+                    darkTheme = darkTheme,
+                    tag = "cloud_tab_mega",
+                    onClick = { onSelectProvider(CloudProvider.MEGA) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .weight(0.95f)
+                    .embeddedWell(darkTheme = darkTheme, cornerRadius = 11.dp)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                MiniDockPill(
+                    label = "Lumen",
+                    selected = folderOnly,
+                    dotColor = null,
+                    accent = accent,
+                    darkTheme = darkTheme,
+                    tag = "cloud_scope_lumen",
+                    onClick = { onSelectScope(true) },
+                    modifier = Modifier.weight(1f)
+                )
+                MiniDockPill(
+                    label = "Docs",
+                    selected = !folderOnly,
+                    dotColor = null,
+                    accent = accent,
+                    darkTheme = darkTheme,
+                    tag = "cloud_scope_docs",
+                    onClick = { onSelectScope(false) },
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun MiniDockPill(
+    label: String,
+    selected: Boolean,
+    dotColor: Color?,
+    accent: Color,
+    darkTheme: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalGlossPalette.current
+    val mod = if (selected) {
+        modifier
+            .minimumInteractiveComponentSize()
+            .height(30.dp)
+            .raisedBevel(
+                darkTheme = darkTheme,
+                cornerRadius = 8.dp,
+                topColor = if (darkTheme) accent.copy(alpha = 0.30f) else palette.panelTop,
+                bottomColor = if (darkTheme) accent.copy(alpha = 0.14f) else palette.panelBottom,
+                accentRim = accent,
+                borderWidth = 0.85.dp,
+                lipDepth = 1.2.dp
+            )
+    } else {
+        modifier
+            .minimumInteractiveComponentSize()
+            .height(30.dp)
+            .clip(RoundedCornerShape(8.dp))
+    }
+    Row(
+        modifier = mod
+            .clickable(onClick = onClick)
+            .testTag(tag)
+            .padding(horizontal = 6.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (dotColor != null) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                fontSize = 11.5.sp
+            ),
+            color = if (selected) {
+                if (darkTheme) Color.White else accent
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

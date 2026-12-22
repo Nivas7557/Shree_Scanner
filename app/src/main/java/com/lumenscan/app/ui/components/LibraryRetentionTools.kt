@@ -125,10 +125,18 @@ fun isBinDocExpiringToday(doc: SavedDocument, binValidityDays: Int, now: Long = 
     return rem <= DAY_MS
 }
 
-// Formats remaining Short-Term countdown label (e.g. "Expires Today", "3d left", "14d left")
+// Formats remaining Short-Term countdown label (e.g. "45s left", "12m left", "Today · 3h", "3d left")
 fun formatShortTermBadge(expiresAt: Long, now: Long = System.currentTimeMillis()): Pair<String, Boolean> {
     val rem = expiresAt - now
     if (rem <= 0L) return "Expired" to true
+    if (rem < 60_000L) {
+        val secs = ceil(rem / 1_000.0).toInt().coerceAtLeast(1)
+        return "${secs}s left" to true
+    }
+    if (rem < 3_600_000L) {
+        val mins = ceil(rem / 60_000.0).toInt().coerceAtLeast(1)
+        return "${mins}m left" to true
+    }
     if (rem <= DAY_MS) {
         val hrs = ceil(rem / 3_600_000.0).toInt().coerceAtLeast(1)
         return "Today · ${hrs}h" to true

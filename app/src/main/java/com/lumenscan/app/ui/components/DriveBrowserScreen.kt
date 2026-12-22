@@ -153,26 +153,6 @@ fun DriveConnectPanel(
     var mode by remember { mutableStateOf(DriveAuthMode.AUTOMATIC) }
     var manualEmail by remember { mutableStateOf("") }
     var manualToken by remember { mutableStateOf("") }
-    var showManualSetupGuide by remember { mutableStateOf(false) }
-    val appSha1 = remember {
-        GoogleDriveService.getAppSigningSha1(context)
-            ?: "0A:81:39:5F:2A:57:C3:98:C1:5C:BB:F5:87:FB:92:44:7B:1C:B7:FC"
-    }
-
-    val isConfigErrorDetected = remember(authError) {
-        val msg = authError.orEmpty()
-        msg.contains("unregistered", ignoreCase = true) ||
-            msg.contains("api_console", ignoreCase = true) ||
-            msg.contains("apiconsole", ignoreCase = true) ||
-            msg.contains("Error 8", ignoreCase = true) ||
-            msg.contains("Error 10", ignoreCase = true) ||
-            msg.contains("DEVELOPER_ERROR", ignoreCase = true) ||
-            msg.contains("28444") ||
-            msg.contains("SHA-1", ignoreCase = true) ||
-            msg.contains("Google Cloud Setup", ignoreCase = true) ||
-            msg.contains("Setup Required", ignoreCase = true)
-    }
-    val needsOAuthRegistrationHelp = showManualSetupGuide || isConfigErrorDetected
     val palette = LocalGlossPalette.current
 
     Box(
@@ -418,73 +398,8 @@ fun DriveConnectPanel(
                 }
             }
 
-            if (needsOAuthRegistrationHelp) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .embeddedWell(darkTheme = darkTheme, cornerRadius = 13.dp, tint = LumenSky)
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "OAuth Client Setup Details",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = LumenSky
-                    )
-                    KeyCopyRow(
-                        label = "Package Name",
-                        value = context.packageName,
-                        darkTheme = darkTheme,
-                        onCopy = {
-                            copyToClipboard(context, "Package Name", context.packageName)
-                            onCopyFeedback("Copied package name: ${context.packageName}")
-                        }
-                    )
-                    KeyCopyRow(
-                        label = "APK SHA-1 Fingerprint",
-                        value = appSha1,
-                        darkTheme = darkTheme,
-                        onCopy = {
-                            copyToClipboard(context, "LumenScan SHA-1", appSha1)
-                            onCopyFeedback("Copied APK SHA-1 fingerprint")
-                        }
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            runCatching {
-                                val intent = Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse("https://console.cloud.google.com/apis/credentials")
-                                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                                context.startActivity(intent)
-                            }.onFailure {
-                                onCopyFeedback("Open console.cloud.google.com in browser")
-                            }
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(
-                            Icons.Default.OpenInBrowser,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Open Cloud Console", maxLines = 1)
-                    }
-                }
-            } else {
-                TextButton(onClick = { showManualSetupGuide = true }) {
-                    Icon(
-                        Icons.Default.Info,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                        tint = LumenSky
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("OAuth Setup & SHA-1 Keys", color = LumenSky, fontSize = 12.sp)
-                }
-            }
+            // Developer OAuth keys & SHA-1 fingerprints are never exposed on the public sign-in screen.
+            // Admins can unlock developer OAuth details via Settings → Diagnostics (7 taps on version).
 
             EmbeddedGrooveDivider(darkTheme = darkTheme)
 
@@ -1169,6 +1084,7 @@ fun DriveBrowserScreen(
                 CloudAccountStrip(
                     email = accountInfo?.email ?: "Google Drive",
                     accent = LumenSky,
+                    summaryText = formatEntrySummary(visibleDriveEntries),
                     onSignOut = onSignOut
                 )
                 if (gLoading) {
@@ -1301,6 +1217,7 @@ fun DriveBrowserScreen(
                 CloudAccountStrip(
                     email = megaSession.email,
                     accent = MegaCrimson,
+                    summaryText = formatEntrySummary(visibleMegaEntries),
                     quota = mQuota,
                     onSignOut = onSignOutMega
                 )
@@ -1418,102 +1335,82 @@ fun DriveBrowserScreen(
             }
         }
 
-        // Bottom Thumb-Zone Dock: Scope/Breadcrumbs + Search + Provider Switcher within one-handed reach
+        // Ultra-compact Bottom Thumb-Zone Dock (~90dp) — saves over 55% vertical height
         val isActiveSignedIn = (selectedProvider == CloudProvider.GOOGLE_DRIVE && accessToken != null) ||
             (selectedProvider == CloudProvider.MEGA && megaSession != null)
         if (isActiveSignedIn) {
+            val isDrive = selectedProvider == CloudProvider.GOOGLE_DRIVE
+            val activeAccent = if (isDrive) LumenSky else MegaCrimson
+            val activeFolderOnly = if (isDrive) gFolderOnly else mFolderOnly
+            val activeBreadcrumbs = if (isDrive) gBreadcrumbs else mBreadcrumbs
+            val activeConfig = if (isDrive) gAccessConfig else mAccessConfig
+            val hasCustomRules = activeConfig.restrictToSelectedFolders || !activeConfig.allTypesSelected
+
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .raisedBevel(
-                        darkTheme = darkTheme,
-                        cornerRadius = 18.dp,
-                        topColor = glossPalette.panelTop,
-                        bottomColor = glossPalette.panelBottom,
-                        accentRim = if (selectedProvider == CloudProvider.MEGA) MegaCrimson.copy(alpha = 0.4f) else glossPalette.rimTop,
-                        borderWidth = 0.95.dp,
-                        lipDepth = 2.dp
-                    )
-                    .padding(horizontal = 9.dp, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                if (selectedProvider == CloudProvider.GOOGLE_DRIVE) {
-                    CloudScopeAndBreadcrumbsBar(
-                        folderOnly = gFolderOnly,
-                        accent = LumenSky,
+                // Only show breadcrumb strip when browsing inside a subfolder (zero clutter at root)
+                if (!activeFolderOnly && activeBreadcrumbs.size > 1) {
+                    CloudSubfolderBreadcrumbStrip(
+                        breadcrumbs = activeBreadcrumbs,
+                        accent = activeAccent,
                         darkTheme = darkTheme,
-                        accessConfig = gAccessConfig,
-                        breadcrumbs = gBreadcrumbs,
-                        summaryText = formatEntrySummary(visibleDriveEntries),
-                        onSelectScope = { onlyLumen ->
-                            gFolderOnly = onlyLumen
-                            if (!onlyLumen) {
-                                gBreadcrumbs = listOf(CloudBreadcrumb(null, "Supported Docs"))
-                            }
+                        accessSummary = activeConfig.typesSummaryLabel(),
+                        onBreadcrumbClick = { idx ->
+                            if (isDrive) gBreadcrumbs = gBreadcrumbs.take(idx + 1)
+                            else mBreadcrumbs = mBreadcrumbs.take(idx + 1)
                         },
                         onOpenAccessControls = {
-                            accessDialogProvider = CloudProvider.GOOGLE_DRIVE
-                            if (gTopFolders.isEmpty() && !gFoldersLoading) {
+                            accessDialogProvider = selectedProvider
+                            if (isDrive && gTopFolders.isEmpty() && !gFoldersLoading) {
                                 loadGoogleTopFolders()
                             }
-                        },
-                        onBreadcrumbClick = { idx ->
-                            gBreadcrumbs = gBreadcrumbs.take(idx + 1)
                         }
                     )
-                    CloudSearchHeaderBar(
-                        query = gSearchQuery,
-                        placeholder = "Search Google Drive docs…",
-                        isGridView = isGridView,
-                        loading = gLoading,
-                        accent = LumenSky,
-                        darkTheme = darkTheme,
-                        onQueryChange = { gSearchQuery = it },
-                        onSearchSubmit = { refreshGoogleDrive() },
-                        onRefresh = { refreshGoogleDrive() },
-                        onToggleView = { isGridView = !isGridView }
-                    )
-                } else {
-                    CloudScopeAndBreadcrumbsBar(
-                        folderOnly = mFolderOnly,
-                        accent = MegaCrimson,
-                        darkTheme = darkTheme,
-                        accessConfig = mAccessConfig,
-                        breadcrumbs = mBreadcrumbs,
-                        summaryText = formatEntrySummary(visibleMegaEntries),
-                        onSelectScope = { onlyLumen ->
+                }
+
+                CloudCompactThumbDock(
+                    selectedProvider = selectedProvider,
+                    driveConnected = accessToken != null,
+                    megaConnected = megaSession != null,
+                    folderOnly = activeFolderOnly,
+                    query = if (isDrive) gSearchQuery else mSearchQuery,
+                    placeholder = if (isDrive) "Search Drive…" else "Search MEGA…",
+                    isGridView = isGridView,
+                    loading = if (isDrive) gLoading else mLoading,
+                    hasCustomAccessRules = hasCustomRules,
+                    accent = activeAccent,
+                    megaAccent = MegaCrimson,
+                    darkTheme = darkTheme,
+                    onSelectProvider = { selectedProvider = it },
+                    onSelectScope = { onlyLumen ->
+                        if (isDrive) {
+                            gFolderOnly = onlyLumen
+                            if (!onlyLumen) gBreadcrumbs = listOf(CloudBreadcrumb(null, "Supported Docs"))
+                        } else {
                             mFolderOnly = onlyLumen
                             if (!onlyLumen && mSnapshot?.rootHandle != null) {
                                 mBreadcrumbs = listOf(CloudBreadcrumb(mSnapshot?.rootHandle, "Supported Docs"))
                             }
-                        },
-                        onOpenAccessControls = {
-                            accessDialogProvider = CloudProvider.MEGA
-                        },
-                        onBreadcrumbClick = { idx ->
-                            mBreadcrumbs = mBreadcrumbs.take(idx + 1)
                         }
-                    )
-                    CloudSearchHeaderBar(
-                        query = mSearchQuery,
-                        placeholder = "Search MEGA docs & folders…",
-                        isGridView = isGridView,
-                        loading = mLoading,
-                        accent = MegaCrimson,
-                        darkTheme = darkTheme,
-                        onQueryChange = { mSearchQuery = it },
-                        onSearchSubmit = { /* live local filter */ },
-                        onRefresh = { refreshMegaCloud() },
-                        onToggleView = { isGridView = !isGridView }
-                    )
-                }
-                CloudProviderSegmentedBar(
-                    selectedProvider = selectedProvider,
-                    driveConnected = accessToken != null,
-                    megaConnected = megaSession != null,
-                    megaAccent = MegaCrimson,
-                    darkTheme = darkTheme,
-                    onSelect = { selectedProvider = it }
+                    },
+                    onQueryChange = { q ->
+                        if (isDrive) gSearchQuery = q else mSearchQuery = q
+                    },
+                    onSearchSubmit = {
+                        if (isDrive) refreshGoogleDrive()
+                    },
+                    onToggleView = { isGridView = !isGridView },
+                    onRefresh = {
+                        if (isDrive) refreshGoogleDrive() else refreshMegaCloud()
+                    },
+                    onOpenAccessControls = {
+                        accessDialogProvider = selectedProvider
+                        if (isDrive && gTopFolders.isEmpty() && !gFoldersLoading) {
+                            loadGoogleTopFolders()
+                        }
+                    }
                 )
             }
         } else {

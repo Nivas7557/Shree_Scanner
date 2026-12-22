@@ -216,7 +216,7 @@ class GoogleDriveAuthManager(
             when {
                 isUnregistered ->
                     DriveAuthResult.Failed(
-                        message = "Google Cloud Setup Required: This APK's package (${appContext.packageName}) & SHA-1 must be added as an Android OAuth Client in Google Cloud Console. Copy the SHA-1 below or use MEGA Cloud.",
+                        message = "Google Drive sign-in is temporarily unavailable for this build. Use MEGA Cloud or import files from your phone.",
                         isOAuthConfigError = true
                     )
                 raw.contains("Unknown", ignoreCase = true) ||
@@ -294,24 +294,24 @@ class GoogleDriveAuthManager(
         if (t is ApiException) {
             return when {
                 t.statusCode == 8 || isUnregistered ->
-                    "Google Drive Setup Required: Package ${appContext.packageName} & SHA-1 must be registered in Google Cloud Console (Error 8 / UnregisteredOnApiConsole). Copy details below." to true
+                    "Google Drive sign-in is temporarily unavailable for this build. Use MEGA Cloud or import files from your phone." to true
                 t.statusCode == 10 || t.statusCode == 28444 ->
-                    "Google Drive Setup Required: Android OAuth Client ID is not registered for package ${appContext.packageName} + SHA-1 (Error ${t.statusCode}). Copy details below." to true
+                    "Google Drive sign-in is temporarily unavailable for this build. Use MEGA Cloud or import files from your phone." to true
                 t.statusCode == 16 ->
                     "Google Drive sign-in was cancelled." to false
                 t.statusCode == 7 ->
                     "Network error while signing in to Google Drive. Check your internet connection." to false
                 else ->
-                    "Google Drive sign-in failed (Error ${t.statusCode}): ${raw.ifBlank { "Unknown error" }}" to false
+                    "Google Drive sign-in failed. Please try again or use MEGA Cloud." to false
             }
         }
         val isConfig = isUnregistered ||
             raw.contains("DEVELOPER_ERROR", ignoreCase = true) ||
             raw.contains("SHA-1", ignoreCase = true)
         val msg = if (isUnregistered) {
-            "Google Drive Setup Required: Package ${appContext.packageName} & SHA-1 must be added in Google Cloud Console as an Android OAuth Client. See guide below."
+            "Google Drive sign-in is temporarily unavailable for this build. Use MEGA Cloud or import files from your phone."
         } else {
-            raw.ifBlank { "Google Drive sign-in failed." }
+            "Google Drive sign-in failed. Please try again."
         }
         return msg to isConfig
     }

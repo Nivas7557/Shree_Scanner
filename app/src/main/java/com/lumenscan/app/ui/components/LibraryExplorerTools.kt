@@ -512,6 +512,7 @@ fun LibraryDocGridCard(
     onShareClick: () -> Unit,
     onDeleteClick: () -> Unit,
     enableSharedElement: Boolean = false,
+    nowMillis: Long = System.currentTimeMillis(),
     modifier: Modifier = Modifier
 ) {
     val firstPage = doc.pages.firstOrNull()
@@ -539,8 +540,7 @@ fun LibraryDocGridCard(
         animationSpec = tween(180),
         label = "gridCardBorder"
     )
-    val now = remember(doc.expiresAt) { System.currentTimeMillis() }
-    val expDaysLeft = doc.expiresAt?.let { (((it - now) + 86_399_999L) / 86_400_000L).toInt().coerceAtLeast(0) }
+    val shortTermBadge = doc.expiresAt?.let { formatShortTermBadge(it, nowMillis) }
 
     val gridPalette = LocalGlossPalette.current
     Box(
@@ -663,9 +663,9 @@ fun LibraryDocGridCard(
                     }
                 }
 
-                // Bottom-left: Short-Term expiry pill if set
-                if (expDaysLeft != null) {
-                    val urgent = expDaysLeft <= 1
+                // Bottom-left: Live Short-Term expiry pill if set
+                if (shortTermBadge != null) {
+                    val (expLabel, urgent) = shortTermBadge
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
@@ -684,7 +684,7 @@ fun LibraryDocGridCard(
                             modifier = Modifier.size(10.dp)
                         )
                         Text(
-                            text = if (expDaysLeft == 0) "Today" else "${expDaysLeft}d",
+                            text = expLabel,
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.SemiBold

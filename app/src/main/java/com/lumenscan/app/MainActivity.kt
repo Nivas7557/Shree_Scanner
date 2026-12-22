@@ -682,17 +682,53 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Automatic retention maintenance: moves expired Short-Term scans to Expiry Bin & purges Bin past validity
-            LaunchedEffect(appSettings.binValidityDays) {
-                val (updated, counts) = withContext(Dispatchers.IO) {
-                    ScanStorage.runRetentionMaintenance(this@MainActivity, appSettings.binValidityDays)
+            // Refresh retention sweep immediately when returning to the app
+            var retentionResumeTick by remember { mutableIntStateOf(0) }
+            DisposableEffect(appLifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        retentionResumeTick++
+                    }
                 }
-                libraryDocs = updated
-                val (movedToBin, purged) = counts
-                if (movedToBin > 0) {
-                    showToast("$movedToBin expired Short-Term scan(s) moved to Expiry Bin")
-                } else if (purged > 0) {
-                    showToast("Cleared $purged expired scan(s) from Expiry Bin")
+                appLifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { appLifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
+            // Automatic live retention maintenance: sweeps on start/resume and sleeps until the exact next expiry deadline
+            LaunchedEffect(appSettings.binValidityDays, libraryDocs, retentionResumeTick) {
+                val binLimitMs = appSettings.binValidityDays.toLong() * 86_400_000L
+                while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true) {
+                    val (updated, counts) = withContext(Dispatchers.IO) {
+                        ScanStorage.runRetentionMaintenance(this@MainActivity, appSettings.binValidityDays)
+                    }
+                    val (movedToBin, purged) = counts
+                    if (movedToBin > 0 || purged > 0) {
+                        libraryDocs = updated
+                        if (movedToBin > 0) {
+                            showToast("$movedToBin expired Short-Term scan(s) moved to Expiry Bin")
+                        } else {
+                            showToast("Cleared $purged expired scan(s) from Expiry Bin")
+                        }
+                        break
+                    }
+                    val nowMs = System.currentTimeMillis()
+                    val nextShortTerm = updated
+                        .asSequence()
+                        .filter { !it.isTrashed && !it.isImportant && it.expiresAt != null }
+                        .mapNotNull { it.expiresAt }
+                        .filter { it > nowMs }
+                        .minOrNull()
+                    val nextBinPurge = if (appSettings.binValidityDays > 0) {
+                        updated
+                            .asSequence()
+                            .filter { it.isTrashed && it.deletedAt != null }
+                            .mapNotNull { it.deletedAt?.plus(binLimitMs) }
+                            .filter { it > nowMs }
+                            .minOrNull()
+                    } else null
+                    val nextDeadline = listOfNotNull(nextShortTerm, nextBinPurge).minOrNull() ?: break
+                    val sleepMs = (nextDeadline - nowMs + 250L).coerceIn(1_000L, 3_600_000L)
+                    delay(sleepMs)
                 }
             }
 

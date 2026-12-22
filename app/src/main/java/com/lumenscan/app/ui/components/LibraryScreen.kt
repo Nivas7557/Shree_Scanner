@@ -107,6 +107,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -155,6 +156,8 @@ import com.lumenscan.app.ui.theme.raisedAccentButton
 import com.lumenscan.app.ui.theme.raisedBevel
 import com.lumenscan.app.utils.PdfUtils
 import com.lumenscan.app.utils.ScanStorage
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.DateFormat
@@ -251,10 +254,26 @@ fun LibraryScreen(
     var showBulkMoveDialog by remember { mutableStateOf(false) }
     var showBulkRenameDialog by remember { mutableStateOf(false) }
 
-    // Precompute duplicate IDs & short-term expiring-today flag
-    val now = remember(documents) { System.currentTimeMillis() }
+    // Precompute duplicate IDs, live clock ticker & short-term expiring-today flag
+    var liveNowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(documents) {
+        liveNowMillis = System.currentTimeMillis()
+        while (isActive) {
+            val cur = System.currentTimeMillis()
+            val nearestRemaining = documents
+                .asSequence()
+                .filter { !it.isImportant && it.expiresAt != null }
+                .mapNotNull { it.expiresAt?.minus(cur) }
+                .filter { it > 0L }
+                .minOrNull() ?: break
+            val waitMs = if (nearestRemaining <= 120_000L) 1_000L else 30_000L
+            delay(waitMs)
+            liveNowMillis = System.currentTimeMillis()
+        }
+    }
+    val now = liveNowMillis
     val duplicateIds = remember(documents) { findDuplicateDocIds(documents) }
-    val hasShortTermExpiringToday = remember(documents) {
+    val hasShortTermExpiringToday = remember(documents, now) {
         documents.any { d -> d.expiresAt != null && (d.expiresAt - now) <= DAY_MS_LIB }
     }
 
@@ -283,10 +302,11 @@ fun LibraryScreen(
         onTabTargetConsumed()
     }
 
-    // Keep bottom thumb-zone group pill synced & visible whenever user swipes left/right
-    LaunchedEffect(pagerState.currentPage, allGroups.size) {
+    // Keep bottom thumb-zone group pill synced while keeping ⭐ Important (index 0) visible on default "All" focus
+    LaunchedEffect(pagerState.currentPage, allGroups.size, allTabIndex) {
         val safeIdx = pagerState.currentPage.coerceIn(0, (allGroups.size - 1).coerceAtLeast(0))
-        groupStripState.animateScrollToItem(safeIdx)
+        val targetScrollIdx = if (safeIdx <= allTabIndex) 0 else (safeIdx - 1).coerceAtLeast(0)
+        groupStripState.animateScrollToItem(targetScrollIdx)
     }
 
     fun filterAndSortForGroup(groupName: String): List<SavedDocument> {
@@ -840,6 +860,7 @@ fun LibraryScreen(
                                                     onShareClick = { onShareDocument(doc) },
                                                     onDeleteClick = { deletingDoc = doc },
                                                     enableSharedElement = pageIdx == pagerState.currentPage,
+                                                    nowMillis = liveNowMillis,
                                                     modifier = Modifier.weight(1f)
                                                 )
                                             }
@@ -895,6 +916,7 @@ fun LibraryScreen(
                                             onCompressClick = { onCompressLargeDoc(doc) },
                                             onDeleteClick = { deletingDoc = doc },
                                             enableSharedElement = pageIdx == pagerState.currentPage,
+                                            nowMillis = liveNowMillis,
                                             modifier = Modifier.animateItem()
                                         )
                                     }
@@ -944,6 +966,7 @@ fun LibraryScreen(
                                             onShareClick = { onShareDocument(doc) },
                                             onDeleteClick = { deletingDoc = doc },
                                             enableSharedElement = pageIdx == pagerState.currentPage,
+                                            nowMillis = liveNowMillis,
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
@@ -999,6 +1022,7 @@ fun LibraryScreen(
                                     onCompressClick = { onCompressLargeDoc(doc) },
                                     onDeleteClick = { deletingDoc = doc },
                                     enableSharedElement = pageIdx == pagerState.currentPage,
+                                    nowMillis = liveNowMillis,
                                     modifier = Modifier.animateItem()
                                 )
                             }
@@ -1828,7 +1852,7 @@ fun LibraryScreen(
                     val expTargetAt = expTarget.expiresAt
                     Text(
                         text = if (expTarget.isShortTerm && expTargetAt != null) {
-                            val (lbl, _) = formatShortTermBadge(expTargetAt)
+                            val (lbl, _) = formatShortTermBadge(expTargetAt, liveNowMillis)
                             "Currently Short-Term ($lbl). When it expires, it moves safely to Expiry Bin."
                         } else {
                             "Currently Permanent. Set a Short-Term timer to auto-move to Expiry Bin after use."
@@ -2586,6 +2610,7 @@ private fun LibraryDocCard(
     onDeleteClick: () -> Unit,
     enableSharedElement: Boolean = false,
     showCloudDot: Boolean = false,
+    nowMillis: Long = System.currentTimeMillis(),
     modifier: Modifier = Modifier
 ) {
     val coverPath = doc.pages.firstOrNull()?.processedPath
@@ -2778,7 +2803,7 @@ private fun LibraryDocCard(
                     )
                     val docExpiresAt = doc.expiresAt
                     if (doc.isShortTerm && docExpiresAt != null) {
-                        val (expText, urgent) = formatShortTermBadge(docExpiresAt)
+                        val (expText, urgent) = formatShortTermBadge(docExpiresAt, nowMillis)
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(5.dp))
