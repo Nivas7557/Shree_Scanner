@@ -1,5 +1,7 @@
 package com.lumenscan.app.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -23,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Delete
@@ -32,6 +35,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
@@ -60,11 +64,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lumenscan.app.drive.CloudAccessConfig
@@ -490,8 +497,8 @@ internal fun CloudSubfolderBreadcrumbStrip(
 
 /**
  * Ultra-compact 2-row floating bottom thumb-zone dock for Cloud browsing (~90dp total height).
- * Row 1: Recessed Search + Grid/List + Refresh + Access Filter icon.
- * Row 2: Inline Provider toggle (Drive | MEGA) + Scope toggle (Lumen | Docs).
+ * Row 1: Recessed Search + Grid/List + Refresh.
+ * Row 2: Roll-up Provider dropdown (GDrive / MEGA) | Folder scope track (Lumen | Docs) | Access settings button.
  */
 @Composable
 internal fun CloudCompactThumbDock(
@@ -517,6 +524,19 @@ internal fun CloudCompactThumbDock(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalGlossPalette.current
+    var providerMenuExpanded by remember { mutableStateOf(false) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (providerMenuExpanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "providerChevron"
+    )
+    val isDriveSelected = selectedProvider == CloudProvider.GOOGLE_DRIVE
+    val activeDotColor = when {
+        isDriveSelected && driveConnected -> LumenEmerald
+        !isDriveSelected && megaConnected -> LumenEmerald
+        else -> accent
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -525,14 +545,14 @@ internal fun CloudCompactThumbDock(
                 cornerRadius = 16.dp,
                 topColor = palette.panelTop,
                 bottomColor = palette.panelBottom,
-                accentRim = if (selectedProvider == CloudProvider.MEGA) megaAccent.copy(alpha = 0.38f) else palette.rimTop,
+                accentRim = if (!isDriveSelected) megaAccent.copy(alpha = 0.38f) else palette.rimTop,
                 borderWidth = 0.9.dp,
                 lipDepth = 1.8.dp
             )
             .padding(horizontal = 7.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Row 1: Compact 38dp Search well + inline utility icons
+        // Row 1: Roomy 38dp Search well + Grid/List + Refresh
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -631,90 +651,123 @@ internal fun CloudCompactThumbDock(
                     modifier = Modifier.size(18.dp)
                 )
             }
-            if (!folderOnly) {
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onOpenAccessControls)
-                        .testTag("cloud_access_controls_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = "Folder and file type access",
-                        tint = if (hasCustomAccessRules) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    if (hasCustomAccessRules) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(6.dp)
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(accent)
-                        )
-                    }
-                }
-            }
         }
 
-        // Row 2: Single sleek line combining Provider Switch (Drive | MEGA) + Scope Switch (App | Docs)
+        // Row 2: Roll-up Provider Switcher | Folder Scope Tabs | Access Settings
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier
-                    .weight(1.12f)
-                    .embeddedWell(darkTheme = darkTheme, cornerRadius = 11.dp)
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                MiniDockPill(
-                    label = "Drive",
-                    selected = selectedProvider == CloudProvider.GOOGLE_DRIVE,
-                    dotColor = when {
-                        driveConnected -> LumenEmerald
-                        selectedProvider == CloudProvider.GOOGLE_DRIVE -> LumenSky
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                    },
-                    accent = LumenSky,
-                    darkTheme = darkTheme,
-                    tag = "cloud_tab_google_drive",
-                    onClick = { onSelectProvider(CloudProvider.GOOGLE_DRIVE) },
-                    modifier = Modifier.weight(1f)
-                )
-                MiniDockPill(
-                    label = "MEGA",
-                    selected = selectedProvider == CloudProvider.MEGA,
-                    dotColor = when {
-                        megaConnected -> LumenEmerald
-                        selectedProvider == CloudProvider.MEGA -> megaAccent
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                    },
-                    accent = megaAccent,
-                    darkTheme = darkTheme,
-                    tag = "cloud_tab_mega",
-                    onClick = { onSelectProvider(CloudProvider.MEGA) },
-                    modifier = Modifier.weight(1f)
-                )
+            // Distinct raised roll-up dropdown for switching between Google Drive & MEGA
+            Box {
+                Row(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .height(36.dp)
+                        .raisedBevel(
+                            darkTheme = darkTheme,
+                            cornerRadius = 11.dp,
+                            topColor = if (darkTheme) accent.copy(alpha = 0.28f) else palette.panelTop,
+                            bottomColor = if (darkTheme) accent.copy(alpha = 0.14f) else palette.panelBottom,
+                            accentRim = accent.copy(alpha = if (providerMenuExpanded) 0.95f else 0.65f),
+                            borderWidth = 0.95.dp,
+                            lipDepth = 1.5.dp
+                        )
+                        .clickable { providerMenuExpanded = true }
+                        .testTag("cloud_provider_dropdown")
+                        .padding(start = 10.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(activeDotColor)
+                    )
+                    Text(
+                        text = if (isDriveSelected) "GDrive" else "MEGA",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        ),
+                        color = if (darkTheme) Color.White else accent,
+                        maxLines = 1
+                    )
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowUp,
+                        contentDescription = "Switch cloud provider",
+                        tint = if (darkTheme) Color.White.copy(alpha = 0.85f) else accent,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .graphicsLayer { rotationZ = chevronRotation }
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = providerMenuExpanded,
+                    onDismissRequest = { providerMenuExpanded = false },
+                    offset = DpOffset(x = 0.dp, y = (-8).dp),
+                    containerColor = palette.panelTop,
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    ProviderRollUpMenuItem(
+                        title = "Google Drive",
+                        subtitle = if (driveConnected) "Connected" else "Tap to sign in",
+                        connected = driveConnected,
+                        selected = isDriveSelected,
+                        accent = LumenSky,
+                        darkTheme = darkTheme,
+                        tag = "cloud_tab_google_drive",
+                        onClick = {
+                            providerMenuExpanded = false
+                            onSelectProvider(CloudProvider.GOOGLE_DRIVE)
+                        }
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                        thickness = 0.6.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    )
+                    ProviderRollUpMenuItem(
+                        title = "MEGA Cloud",
+                        subtitle = if (megaConnected) "Connected" else "Tap to sign in",
+                        connected = megaConnected,
+                        selected = !isDriveSelected,
+                        accent = megaAccent,
+                        darkTheme = darkTheme,
+                        tag = "cloud_tab_mega",
+                        onClick = {
+                            providerMenuExpanded = false
+                            onSelectProvider(CloudProvider.MEGA)
+                        }
+                    )
+                }
             }
 
+            // Subtle vertical groove separating provider menu from folder scope controls
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(20.dp)
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = if (darkTheme) 0.14f else 0.10f))
+            )
+
+            // Recessed Folder Scope Track: Lumen | Docs
             Row(
                 modifier = Modifier
-                    .weight(0.95f)
+                    .weight(1f)
+                    .height(36.dp)
                     .embeddedWell(darkTheme = darkTheme, cornerRadius = 11.dp)
                     .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 MiniDockPill(
                     label = "Lumen",
+                    icon = Icons.Default.Folder,
                     selected = folderOnly,
-                    dotColor = null,
                     accent = accent,
                     darkTheme = darkTheme,
                     tag = "cloud_scope_lumen",
@@ -723,8 +776,8 @@ internal fun CloudCompactThumbDock(
                 )
                 MiniDockPill(
                     label = "Docs",
+                    icon = Icons.Default.Description,
                     selected = !folderOnly,
-                    dotColor = null,
                     accent = accent,
                     darkTheme = darkTheme,
                     tag = "cloud_scope_docs",
@@ -732,15 +785,109 @@ internal fun CloudCompactThumbDock(
                     modifier = Modifier.weight(1f)
                 )
             }
+
+            // Fixed Access Settings button (never jumps or disappears between tabs)
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(36.dp)
+                    .raisedBevel(
+                        darkTheme = darkTheme,
+                        cornerRadius = 11.dp,
+                        topColor = if (hasCustomAccessRules) accent.copy(alpha = if (darkTheme) 0.28f else 0.14f) else palette.panelTop,
+                        bottomColor = if (hasCustomAccessRules) accent.copy(alpha = if (darkTheme) 0.14f else 0.08f) else palette.panelBottom,
+                        accentRim = if (hasCustomAccessRules) accent else palette.rimTop,
+                        borderWidth = if (hasCustomAccessRules) 0.95.dp else 0.85.dp,
+                        lipDepth = 1.4.dp
+                    )
+                    .clickable(onClick = onOpenAccessControls)
+                    .testTag("cloud_access_controls_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Tune,
+                    contentDescription = "Access settings",
+                    tint = if (hasCustomAccessRules) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                if (hasCustomAccessRules) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(accent)
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
+private fun ProviderRollUpMenuItem(
+    title: String,
+    subtitle: String,
+    connected: Boolean,
+    selected: Boolean,
+    accent: Color,
+    darkTheme: Boolean,
+    tag: String,
+    onClick: () -> Unit
+) {
+    DropdownMenuItem(
+        modifier = Modifier.testTag(tag),
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 13.sp
+                    ),
+                    color = if (selected) (if (darkTheme) Color.White else accent) else MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = if (connected) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        leadingIcon = {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            connected -> LumenEmerald
+                            selected -> accent
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                        }
+                    )
+            )
+        },
+        trailingIcon = if (selected) {
+            {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = "Selected",
+                    tint = accent,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+        } else null,
+        onClick = onClick
+    )
+}
+
+@Composable
 private fun MiniDockPill(
     label: String,
+    icon: ImageVector,
     selected: Boolean,
-    dotColor: Color?,
     accent: Color,
     darkTheme: Boolean,
     tag: String,
@@ -775,15 +922,17 @@ private fun MiniDockPill(
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (dotColor != null) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-            )
-            Spacer(modifier = Modifier.width(5.dp))
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (selected) {
+                if (darkTheme) Color.White else accent
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+            },
+            modifier = Modifier.size(13.dp)
+        )
+        Spacer(modifier = Modifier.width(5.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(
