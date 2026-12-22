@@ -5,7 +5,22 @@ plugins {
 }
 
 val buildRunNumber = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1).coerceAtLeast(1)
-val computedVersionName = "${buildRunNumber / 100}.${(buildRunNumber / 10) % 10}.${buildRunNumber % 10}"
+val computedVersionCode = (System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: buildRunNumber).coerceAtLeast(1)
+val computedVersionName = System.getenv("APP_VERSION_NAME")?.trim()?.takeIf { it.isNotBlank() }
+    ?: "${buildRunNumber / 100}.${(buildRunNumber / 10) % 10}.${buildRunNumber % 10}"
+val defaultUpdateRepo = System.getenv("GITHUB_REPOSITORY")?.trim().orEmpty()
+val officialCertSha256 = System.getenv("OFFICIAL_CERT_SHA256")?.replace(":", "")?.trim()?.uppercase().orEmpty()
+val reportWebhookUrl = System.getenv("REPORT_WEBHOOK_URL")?.trim().orEmpty()
+val rawBuildChangelog = System.getenv("BUILD_CHANGELOG")?.trim().orEmpty().take(900)
+val escapedBuildChangelog = rawBuildChangelog
+    .replace("\\", "\\\\")
+    .replace("&", "&amp;")
+    .replace("<", "&lt;")
+    .replace(">", "&gt;")
+    .replace("\"", "\\\"")
+    .replace("'", "\\'")
+    .replace("\r\n", "\n")
+    .replace("\n", "\\n")
 val releaseKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")
 val releaseKeystorePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
 val releaseKeyAlias = System.getenv("RELEASE_KEY_ALIAS")
@@ -28,12 +43,17 @@ android {
         applicationId = "com.lumenscan.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = buildRunNumber
+        versionCode = computedVersionCode
         versionName = computedVersionName
+        resValue("string", "default_update_repo", defaultUpdateRepo)
+        resValue("string", "official_cert_sha256", officialCertSha256)
+        resValue("string", "report_webhook_url", reportWebhookUrl)
+        resValue("string", "build_changelog", escapedBuildChangelog)
 
         externalNativeBuild {
             cmake {
                 cppFlags += listOf("-std=c++17", "-O3", "-ffast-math")
+                arguments += listOf("-DOFFICIAL_CERT_SHA256=$officialCertSha256")
             }
         }
 
@@ -105,6 +125,7 @@ android {
 
     buildFeatures {
         compose = true
+        resValues = true
     }
 
     externalNativeBuild {

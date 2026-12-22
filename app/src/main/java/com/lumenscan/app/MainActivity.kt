@@ -177,10 +177,21 @@ import com.lumenscan.app.ui.theme.LumenScanTheme
 import com.lumenscan.app.ui.theme.LumenSkyDeep
 import com.lumenscan.app.ui.theme.raisedBevel
 import com.lumenscan.app.utils.AppConstants
+import com.lumenscan.app.utils.AppIntegrityGuard
 import com.lumenscan.app.utils.AppPreferences
+import com.lumenscan.app.utils.AppUpdateManager
 import com.lumenscan.app.utils.BiometricVault
 import com.lumenscan.app.utils.CameraResolutionCatalog
+import com.lumenscan.app.utils.CrashLogEntry
 import com.lumenscan.app.utils.CrashLogger
+import com.lumenscan.app.utils.ReleaseUpdateInfo
+import com.lumenscan.app.utils.UpdateCheckOutcome
+import com.lumenscan.app.ui.components.AdminErrorReportDialog
+import com.lumenscan.app.ui.components.ReleaseChangelogAndAuthorDialog
+import com.lumenscan.app.ui.components.TamperedBuildDummyScreen
+import com.lumenscan.app.ui.components.UnexpectedCrashReportDialog
+import com.lumenscan.app.ui.components.UpdateAvailableDialog
+import com.lumenscan.app.ui.components.UpdateReadyInstallDialog
 import com.lumenscan.app.utils.DocumentAutoProfile
 import com.lumenscan.app.utils.ExpiryReminderScheduler
 import com.lumenscan.app.utils.FolderImportUtils
@@ -222,6 +233,8 @@ class MainActivity : ComponentActivity() {
         else -> null
     }
 
+    private val pendingOpenUpdateInstall = mutableStateOf(false)
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -230,6 +243,9 @@ class MainActivity : ComponentActivity() {
             incomingSharedUris.value = uris
         }
         extractShortcutAction(intent)?.let { pendingShortcutAction.value = it }
+        if (intent.getBooleanExtra(AppUpdateManager.EXTRA_OPEN_UPDATE_INSTALL, false)) {
+            pendingOpenUpdateInstall.value = true
+        }
     }
 
     /**
@@ -358,6 +374,16 @@ class MainActivity : ComponentActivity() {
             var showBackupBuilderDialog by remember { mutableStateOf(false) }
             var showRestoreSourceDialog by remember { mutableStateOf(false) }
             val megaBackupNodeCache = remember { mutableMapOf<String, com.lumenscan.app.drive.MegaFileNode>() }
+            var availableUpdateInfo by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
+            var readyUpdateInstall by remember { mutableStateOf<Pair<ReleaseUpdateInfo, File>?>(null) }
+            var showReadyInstallDialog by remember { mutableStateOf(false) }
+            var updateCheckBusy by remember { mutableStateOf(false) }
+            var updateStatusText by remember { mutableStateOf<String?>(null) }
+            val integrityReport = remember { AppIntegrityGuard.verify(this@MainActivity) }
+            var pendingFatalCrash by remember { mutableStateOf<CrashLogEntry?>(null) }
+            var pendingAdminError by remember { mutableStateOf<CrashLogEntry?>(null) }
+            var showReleaseNotesDialog by remember { mutableStateOf(false) }
+            var includeAuthorNoteInDialog by remember { mutableStateOf(false) }
             var pendingBackupOptions by remember { mutableStateOf(BackupOptions()) }
             var readyBackupFile by remember { mutableStateOf<ReadyBackupFile?>(null) }
             var backupSavedLocal by remember { mutableStateOf(false) }
@@ -588,6 +614,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Show What's New Changelog on first Settings open for both Stable & Beta;
+            // show Author's Note ONLY on Stable versions (never repeated on Beta builds).
+            LaunchedEffect(activeTab) {
+                if (activeTab == AppTab.SETTINGS &&
+                    !integrityReport.isTampered &&
+                    AppPreferences.shouldShowChangelogOnSettingsOpen(this@MainActivity)
+                ) {
+                    includeAuthorNoteInDialog = AppPreferences.shouldIncludeAuthorNote(this@MainActivity)
+                    AppPreferences.markReleaseNotesSeen(this@MainActivity)
+                    showReleaseNotesDialog = true
+                }
+            }
+
             fun showToast(msg: String, durationMs: Long = 2000L) {
                 toastController.show(text = msg, durationMs = durationMs)
             }
@@ -757,8 +796,28 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Check for an unsaved scan draft once on startup + clean up orphaned temp images in background
+            // Check for an unsaved scan draft once on startup + clean up orphaned temp images & stale update APKs
             LaunchedEffect(Unit) {
+                if (integrityReport.isTampered) {
+                    withContext(Dispatchers.IO) {
+                        CrashLogger.recordTamperSecurityEvent(this@MainActivity, integrityReport)
+                        CrashLogger.sendWebhookReportAsync(
+                            context = this@MainActivity,
+                            eventType = "tamper_detected",
+                            title = "[Security] Tampered / Ad-Injected APK ($packageName)",
+                            details = integrityReport.reasons.joinToString("\n")
+                        )
+                    }
+                    return@LaunchedEffect
+                }
+                pendingFatalCrash = withContext(Dispatchers.IO) {
+                    CrashLogger.consumePendingFatalCrash(this@MainActivity)
+                }
+                if (pendingFatalCrash == null) {
+                    pendingAdminError = withContext(Dispatchers.IO) {
+                        CrashLogger.consumePendingAdminError(this@MainActivity)
+                    }
+                }
                 val draft = withContext(Dispatchers.IO) { ScanStorage.loadDraft(this@MainActivity) }
                 if (draft != null && incomingSharedUris.value.isEmpty() && pages.isEmpty()) {
                     recoverableDraft = draft
@@ -766,6 +825,28 @@ class MainActivity : ComponentActivity() {
                 withContext(Dispatchers.IO) {
                     ScanStorage.cleanupOrphanedImages(this@MainActivity)
                     ScanStorage.cleanupStaleExports(this@MainActivity)
+                    AppUpdateManager.cleanupStaleUpdateApks(this@MainActivity)
+                }
+                // Quiet startup release check honoring user's Stable/Beta/Off setting (no duplicate popups)
+                when (val outcome = AppUpdateManager.checkForUpdate(this@MainActivity, appSettings, manualCheck = false)) {
+                    is UpdateCheckOutcome.Available -> {
+                        availableUpdateInfo = outcome.info
+                        updateStatusText = "Update available: ${outcome.info.tagName}"
+                    }
+                    is UpdateCheckOutcome.UpToDate -> {
+                        updateStatusText = "Up to date (${outcome.currentVersion})"
+                    }
+                    else -> Unit
+                }
+            }
+
+            // Re-open install confirmation dialog if user tapped the "Update ready" system notification
+            LaunchedEffect(pendingOpenUpdateInstall.value) {
+                if (pendingOpenUpdateInstall.value) {
+                    pendingOpenUpdateInstall.value = false
+                    if (readyUpdateInstall != null) {
+                        showReadyInstallDialog = true
+                    }
                 }
             }
 
@@ -2282,6 +2363,54 @@ class MainActivity : ComponentActivity() {
                 val glossPalette = LocalGlossPalette.current
                 val navUnselectedColor = MaterialTheme.colorScheme.onSurfaceVariant
 
+                if (integrityReport.isTampered) {
+                    LumenGlossBackdrop(modifier = Modifier.fillMaxSize()) {
+                        val repoSlug = remember(appSettings.updateRepoSlug) {
+                            AppUpdateManager.resolveRepoSlug(this@MainActivity, appSettings)
+                        }
+                        TamperedBuildDummyScreen(
+                            report = integrityReport,
+                            darkTheme = appSettings.darkTheme,
+                            hasRepoConfigured = repoSlug.contains('/'),
+                            onOpenOfficialReleases = {
+                                if (repoSlug.contains('/')) {
+                                    runCatching {
+                                        startActivity(
+                                            Intent(
+                                                Intent.ACTION_VIEW,
+                                                Uri.parse("https://github.com/$repoSlug/releases/latest")
+                                            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                        )
+                                    }
+                                }
+                            },
+                            onReportCloneToGitHub = {
+                                val body = buildString {
+                                    appendLine("Unofficial / Ad-Modified LumenScan APK detected:")
+                                    appendLine("Package: $packageName")
+                                    appendLine("Version: ${AppConstants.versionDisplay(this@MainActivity)}")
+                                    appendLine("Live Cert SHA-256: ${integrityReport.liveCertSha256}")
+                                    appendLine("Expected Cert SHA-256: ${integrityReport.expectedCertSha256}")
+                                    appendLine("Reasons:")
+                                    integrityReport.reasons.forEach { appendLine("- $it") }
+                                }
+                                CrashLogger.sendWebhookReportAsync(
+                                    context = this@MainActivity,
+                                    eventType = "user_tamper_report",
+                                    title = "[Security] Unofficial / Tampered APK ($packageName)",
+                                    details = body
+                                )
+                                CrashLogger.buildGitHubIssueIntent(
+                                    context = this@MainActivity,
+                                    settings = appSettings,
+                                    title = "[Security] Unofficial / Ad-Modified APK ($packageName)",
+                                    body = body,
+                                    labels = "security,unofficial-build"
+                                )?.let { intent -> runCatching { startActivity(intent) } }
+                            }
+                        )
+                    }
+                } else {
                 LumenGlossBackdrop(modifier = Modifier.fillMaxSize()) {
                     Scaffold(
                         containerColor = Color.Transparent,
@@ -4322,6 +4451,43 @@ class MainActivity : ComponentActivity() {
                                 onResetAllSettings = {
                                     updateSettings(AppPreferences.resetPreferencesPreservingLibrary(appSettings))
                                     showToast("Preferences reset to defaults")
+                                },
+                                updateCheckBusy = updateCheckBusy,
+                                updateStatusText = updateStatusText,
+                                onCheckForUpdates = {
+                                    if (updateCheckBusy) return@SettingsScreen
+                                    updateCheckBusy = true
+                                    updateStatusText = "Checking for updates…"
+                                    scope.launch {
+                                        val outcome = AppUpdateManager.checkForUpdate(
+                                            this@MainActivity,
+                                            appSettings,
+                                            manualCheck = true
+                                        )
+                                        updateCheckBusy = false
+                                        when (outcome) {
+                                            is UpdateCheckOutcome.Available -> {
+                                                updateStatusText = "Update available: ${outcome.info.tagName}"
+                                                availableUpdateInfo = outcome.info
+                                            }
+                                            is UpdateCheckOutcome.UpToDate -> {
+                                                updateStatusText = "Up to date (${outcome.currentVersion})"
+                                                showToast("You're on the latest ${appSettings.updateChannel.label} release")
+                                            }
+                                            is UpdateCheckOutcome.Disabled -> {
+                                                updateStatusText = outcome.message
+                                                showToast("Select Stable or Beta channel to check updates")
+                                            }
+                                            is UpdateCheckOutcome.NotConfigured -> {
+                                                updateStatusText = outcome.message
+                                                showToast(outcome.message)
+                                            }
+                                            is UpdateCheckOutcome.Error -> {
+                                                updateStatusText = outcome.message
+                                                showToast(outcome.message)
+                                            }
+                                        }
+                                    }
                                 }
                             )
                             }
@@ -4636,6 +4802,75 @@ class MainActivity : ComponentActivity() {
                         },
                         onDismiss = { showRestoreSourceDialog = false }
                     )
+                }
+
+                // Startup / Manual Update Available Popup (respects Stable/Beta channel & Skip duplicate guard)
+                availableUpdateInfo?.let { updateInfo ->
+                    UpdateAvailableDialog(
+                        info = updateInfo,
+                        currentVersionLabel = AppUpdateManager.currentVersionLabel(this@MainActivity),
+                        darkTheme = appSettings.darkTheme,
+                        onDismissLater = { availableUpdateInfo = null },
+                        onSkipVersion = {
+                            updateSettings(appSettings.copy(skippedUpdateTag = updateInfo.tagName))
+                            availableUpdateInfo = null
+                            showToast("Skipped ${updateInfo.tagName} — won't prompt again")
+                        },
+                        onDownloadUpdate = {
+                            availableUpdateInfo = null
+                            val apkFile = File(
+                                AppUpdateManager.updatesDir(this@MainActivity),
+                                updateInfo.assetName.ifBlank { "LumenScan-${updateInfo.tagName}.apk" }
+                            )
+                            transferController.enqueue(
+                                id = "app_update_${updateInfo.tagName}",
+                                title = "Updating to ${updateInfo.tagName}",
+                                subtitle = "Downloading ${if (updateInfo.isBeta) "Beta" else "Stable"} APK…",
+                                totalBytes = updateInfo.assetSizeBytes,
+                                canPauseResume = true,
+                                onCancelCleanup = { runCatching { apkFile.delete() } }
+                            ) { onProgress ->
+                                AppUpdateManager.downloadApk(
+                                    context = this@MainActivity,
+                                    info = updateInfo,
+                                    destFile = apkFile
+                                ) { frac, done, _ ->
+                                    onProgress(frac, done, "Downloading ${updateInfo.tagName}…")
+                                }
+                                readyUpdateInstall = updateInfo to apkFile
+                                AppUpdateManager.showInstallReadyNotification(this@MainActivity, updateInfo)
+                                showReadyInstallDialog = true
+                            }
+                            showToast("Downloading ${updateInfo.tagName} — check notification panel or top-right ring")
+                        }
+                    )
+                }
+
+                // Ready-to-Install Confirmation Popup
+                if (showReadyInstallDialog) {
+                    readyUpdateInstall?.let { (info, apkFile) ->
+                        val needsPerm = !AppUpdateManager.canRequestPackageInstalls(this@MainActivity)
+                        UpdateReadyInstallDialog(
+                            info = info,
+                            darkTheme = appSettings.darkTheme,
+                            needsPermission = needsPerm,
+                            onInstallNow = {
+                                AppUpdateManager.dismissInstallReadyNotification(this@MainActivity)
+                                if (!AppUpdateManager.canRequestPackageInstalls(this@MainActivity)) {
+                                    runCatching {
+                                        startActivity(AppUpdateManager.buildUnknownSourcesSettingsIntent(this@MainActivity))
+                                    }
+                                    showToast("Enable \"Install unknown apps\" for LumenScan, then tap Install")
+                                } else {
+                                    showReadyInstallDialog = false
+                                    if (!AppUpdateManager.launchApkInstaller(this@MainActivity, apkFile)) {
+                                        showToast("Could not open installer for ${info.tagName}")
+                                    }
+                                }
+                            },
+                            onLater = { showReadyInstallDialog = false }
+                        )
+                    }
                 }
 
                 // Backup Ready -> Local Storage or Cloud (Google Drive / MEGA Cloud) Picker
@@ -5352,6 +5587,104 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     )
+                }
+
+                // Startup Fatal Crash Prompt -> GitHub Inbox
+                pendingFatalCrash?.let { fatal ->
+                    val repoSlug = remember(appSettings.updateRepoSlug) {
+                        AppUpdateManager.resolveRepoSlug(this@MainActivity, appSettings)
+                    }
+                    UnexpectedCrashReportDialog(
+                        entry = fatal,
+                        darkTheme = appSettings.darkTheme,
+                        hasRepoConfigured = repoSlug.contains('/'),
+                        onReportToGitHub = {
+                            pendingFatalCrash = null
+                            val body = CrashLogger.buildCombinedReport(this@MainActivity, listOf(fatal))
+                            val issueTitle = "[FATAL] ${fatal.exceptionType} (${fatal.appVersion})"
+                            CrashLogger.sendWebhookReportAsync(
+                                context = this@MainActivity,
+                                eventType = "fatal_crash_report",
+                                title = issueTitle,
+                                details = body
+                            )
+                            CrashLogger.buildGitHubIssueIntent(
+                                context = this@MainActivity,
+                                settings = appSettings,
+                                title = issueTitle,
+                                body = body,
+                                labels = "bug,crash-report"
+                            )?.let { intent ->
+                                showToast("Crash log copied — opening GitHub Issues")
+                                runCatching { startActivity(intent) }
+                            }
+                        },
+                        onShareOffline = {
+                            pendingFatalCrash = null
+                            CrashLogger.createShareReportIntent(this@MainActivity, listOf(fatal))?.let { intent ->
+                                runCatching { startActivity(Intent.createChooser(intent, "Share Crash Log")) }
+                            }
+                        },
+                        onDismiss = { pendingFatalCrash = null }
+                    )
+                }
+
+                // One-Time Service / HTTP Error Prompt (deduplicated per version & error code)
+                if (pendingFatalCrash == null) {
+                    pendingAdminError?.let { adminErr ->
+                        val repoSlug = remember(appSettings.updateRepoSlug) {
+                            AppUpdateManager.resolveRepoSlug(this@MainActivity, appSettings)
+                        }
+                        AdminErrorReportDialog(
+                            entry = adminErr,
+                            darkTheme = appSettings.darkTheme,
+                            hasRepoConfigured = repoSlug.contains('/'),
+                            onReportToGitHub = {
+                                pendingAdminError = null
+                                val body = CrashLogger.buildCombinedReport(this@MainActivity, listOf(adminErr))
+                                val issueTitle = "[Service] ${adminErr.exceptionType} (${adminErr.appVersion})"
+                                CrashLogger.buildGitHubIssueIntent(
+                                    context = this@MainActivity,
+                                    settings = appSettings,
+                                    title = issueTitle,
+                                    body = body,
+                                    labels = "bug,service-error"
+                                )?.let { intent ->
+                                    showToast("Error log copied — opening GitHub Issues")
+                                    runCatching { startActivity(intent) }
+                                }
+                            },
+                            onDismiss = { pendingAdminError = null }
+                        )
+                    }
+                }
+
+                // First-Open Settings Release Changelog (Stable + Beta) & Stable-Only Author's Note
+                if (showReleaseNotesDialog) {
+                    val repoSlug = remember(appSettings.updateRepoSlug) {
+                        AppUpdateManager.resolveRepoSlug(this@MainActivity, appSettings)
+                    }
+                    ReleaseChangelogAndAuthorDialog(
+                        versionDisplay = AppConstants.versionDisplay(this@MainActivity),
+                        channelLabel = AppUpdateManager.currentChannelLabel(this@MainActivity),
+                        isBeta = AppUpdateManager.isBetaBuild(this@MainActivity),
+                        changelogText = AppUpdateManager.resolveBuildChangelog(this@MainActivity),
+                        showAuthorNote = includeAuthorNoteInDialog,
+                        darkTheme = appSettings.darkTheme,
+                        hasRepoConfigured = repoSlug.contains('/'),
+                        onSendFeedback = {
+                            showReleaseNotesDialog = false
+                            CrashLogger.buildGitHubIssueIntent(
+                                context = this@MainActivity,
+                                settings = appSettings,
+                                title = "[Feedback] LumenScan ${AppConstants.versionDisplay(this@MainActivity)}",
+                                body = CrashLogger.buildCombinedReport(this@MainActivity, emptyList()),
+                                labels = "enhancement"
+                            )?.let { intent -> runCatching { startActivity(intent) } }
+                        },
+                        onDismiss = { showReleaseNotesDialog = false }
+                    )
+                }
                 }
             }
         }

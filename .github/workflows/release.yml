@@ -1,0 +1,336 @@
+name: Publish LumenScan Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Release channel'
+        required: true
+        type: choice
+        default: 'beta'
+        options:
+          - stable
+          - beta
+      release_notes:
+        description: 'Optional release summary / changelog notes'
+        required: false
+        type: string
+        default: ''
+      build_all_abis:
+        description: 'Build arm64-v8a + armeabi-v7a + universal APKs'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: lumenscan-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  release:
+    name: Build & Publish ${{ inputs.channel }} Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Compute Independent Stable/Beta Version & Prevent Duplicates
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ inputs.channel }}
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          # Read latest successful main CI build number as the original build suffix
+          ORIG_BUILD="$(gh api "repos/${REPO}/actions/workflows/android-apk.yml/runs?status=success&per_page=1" \
+            --jq '.workflow_runs[0].run_number // empty' 2>/dev/null || true)"
+          if [ -z "$ORIG_BUILD" ]; then
+            ORIG_BUILD="$(git rev-list --count HEAD)"
+          fi
+          ORIG_BUILD="$(echo "$ORIG_BUILD" | tr -cd '0-9')"
+          ORIG_BUILD="${ORIG_BUILD:-1}"
+
+          RELEASES_JSON="$(gh api "repos/${REPO}/releases?per_page=100" 2>/dev/null || echo '[]')"
+
+          # Find highest Stable workflow number from tags matching v<S>.0.<B>
+          MAX_STABLE="$(echo "$RELEASES_JSON" | jq -r '
+            [.[].tag_name
+              | select(test("^v[0-9]+\\.0\\.[0-9]+$"))
+              | capture("^v(?<s>[0-9]+)\\.0\\.[0-9]+$").s
+              | tonumber]
+            | max // 0
+          ')"
+
+          # Also check latest release in the SAME channel to prevent duplicate commit/build releases
+          if [ "$CHANNEL" = "stable" ]; then
+            LAST_SAME_TAG="$(echo "$RELEASES_JSON" | jq -r '[.[] | select(.prerelease == false)][0].tag_name // ""')"
+            LAST_SAME_SHA="$(echo "$RELEASES_JSON" | jq -r '[.[] | select(.prerelease == false)][0].target_commitish // ""')"
+            NEXT_STABLE=$((MAX_STABLE + 1))
+            NEXT_BETA=0
+            VERSION_NAME="${NEXT_STABLE}.0.${ORIG_BUILD}"
+            PRERELEASE="false"
+            CHANNEL_LABEL="Stable"
+          else
+            LAST_SAME_TAG="$(echo "$RELEASES_JSON" | jq -r '[.[] | select(.prerelease == true)][0].tag_name // ""')"
+            LAST_SAME_SHA="$(echo "$RELEASES_JSON" | jq -r '[.[] | select(.prerelease == true)][0].target_commitish // ""')"
+            MAX_BETA="$(echo "$RELEASES_JSON" | jq -r --arg s "$MAX_STABLE" '
+              [.[].tag_name
+                | select(test("^v" + $s + "\\.b[0-9]+\\.[0-9]+$"))
+                | capture("^v[0-9]+\\.b(?<b>[0-9]+)\\.[0-9]+$").b
+                | tonumber]
+              | max // 0
+            ')"
+            NEXT_STABLE="$MAX_STABLE"
+            NEXT_BETA=$((MAX_BETA + 1))
+            VERSION_NAME="${NEXT_STABLE}.b${NEXT_BETA}.${ORIG_BUILD}"
+            PRERELEASE="true"
+            CHANNEL_LABEL="Beta"
+          fi
+
+          TAG_NAME="v${VERSION_NAME}"
+
+          # Duplicate guard 1: Exact tag already exists
+          if echo "$RELEASES_JSON" | jq -e --arg t "$TAG_NAME" 'any(.[]; .tag_name == $t)' >/dev/null; then
+            echo "::error::Duplicate release blocked: ${TAG_NAME} already exists."
+            exit 1
+          fi
+
+          # Duplicate guard 2: Same channel already released this exact commit SHA
+          if [ -n "$LAST_SAME_SHA" ] && [ "$LAST_SAME_SHA" = "$COMMIT_SHA" ]; then
+            echo "::error::Duplicate release blocked: ${CHANNEL_LABEL} release ${LAST_SAME_TAG} already targets commit ${COMMIT_SHA:0:7}."
+            exit 1
+          fi
+
+          # Strictly monotonic Android versionCode encoding: S * 1,000,000 + B_seq * 1,000 + (origBuild % 1000)
+          VERSION_CODE=$((NEXT_STABLE * 1000000 + NEXT_BETA * 1000 + (ORIG_BUILD % 1000)))
+          if [ "$VERSION_CODE" -lt 1 ]; then
+            VERSION_CODE=1
+          fi
+
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "channel_label=${CHANNEL_LABEL}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "orig_build=${ORIG_BUILD}" >> "$GITHUB_OUTPUT"
+          echo "APP_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "APP_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "Publishing ${CHANNEL_LABEL} release ${TAG_NAME} (versionCode=${VERSION_CODE}, originalBuild=${ORIG_BUILD})"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Configure Android SDK, NDK & CMake
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDK_MGR="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          PRE_NDK=""
+          if [ -d "$SDK_ROOT/ndk" ]; then
+            for d in "$SDK_ROOT"/ndk/*; do
+              if [ -f "$d/source.properties" ]; then
+                PRE_NDK="$(printf '%s\n%s\n' "$PRE_NDK" "$(basename "$d")" | sed '/^$/d' | sort -V | tail -n 1)"
+              fi
+            done
+          fi
+
+          PRE_CMAKE=""
+          if [ -d "$SDK_ROOT/cmake" ]; then
+            for d in "$SDK_ROOT"/cmake/*; do
+              if [ -x "$d/bin/cmake" ]; then
+                PRE_CMAKE="$(printf '%s\n%s\n' "$PRE_CMAKE" "$(basename "$d")" | sed '/^$/d' | sort -V | tail -n 1)"
+              fi
+            done
+          fi
+
+          MISSING=""
+          if [ -n "$PRE_NDK" ]; then
+            echo "ANDROID_NDK_VERSION=$PRE_NDK" >> "$GITHUB_ENV"
+          else
+            MISSING="$MISSING ndk;26.3.11579264"
+            echo "ANDROID_NDK_VERSION=26.3.11579264" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$PRE_CMAKE" ]; then
+            echo "ANDROID_CMAKE_VERSION=$PRE_CMAKE" >> "$GITHUB_ENV"
+          else
+            MISSING="$MISSING cmake;3.22.1"
+            echo "ANDROID_CMAKE_VERSION=3.22.1" >> "$GITHUB_ENV"
+          fi
+          if [ ! -d "$SDK_ROOT/platforms/android-35" ]; then
+            MISSING="$MISSING platforms;android-35"
+          fi
+          if [ ! -d "$SDK_ROOT/build-tools/35.0.0" ]; then
+            MISSING="$MISSING build-tools;35.0.0"
+          fi
+          if [ -n "$MISSING" ]; then
+            set +o pipefail
+            yes | "$SDK_MGR" --licenses >/dev/null 2>&1 || true
+            "$SDK_MGR" --install $MISSING
+          fi
+
+      - name: Cache Native C++ Build (.cxx)
+        uses: actions/cache@v4
+        with:
+          path: app/.cxx
+          key: lumenscan-cxx-${{ env.ANDROID_NDK_VERSION }}-${{ env.ANDROID_CMAKE_VERSION }}-${{ inputs.build_all_abis || 'false' }}-${{ hashFiles('app/src/main/cpp/**') }}
+
+      - name: Restore Permanent Release Signing Keystore
+        env:
+          PAT_TOKEN: ${{ secrets.TESTER_REPO_TOKEN }}
+          PRIVATE_REPO: 'Nivas7557/My_Generated_Apks'
+          PRIVATE_BRANCH: 'main'
+          SECRET_KS_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          SECRET_KS_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          KS_DIR="$HOME/.android/lumenscan-release-keystore"
+          mkdir -p "$KS_DIR"
+          KS_FILE="$KS_DIR/lumenscan_release.jks"
+          PASS_FILE="$KS_DIR/lumenscan_release.pass"
+
+          if [ -n "${SECRET_KS_B64:-}" ]; then
+            echo "$SECRET_KS_B64" | base64 -d > "$KS_FILE"
+            KS_PASS="${SECRET_KS_PASS}"
+            KEY_ALIAS="${SECRET_KEY_ALIAS:-lumenscan}"
+            KEY_PASS="${SECRET_KEY_PASS:-$SECRET_KS_PASS}"
+          else
+            PAT_TOKEN="$(printf '%s' "${PAT_TOKEN:-}" | tr -d '[:space:]')"
+            if [ -z "$PAT_TOKEN" ]; then
+              echo "::error::Missing signing keystore secrets (TESTER_REPO_TOKEN or RELEASE_KEYSTORE_BASE64)."
+              exit 1
+            fi
+            B64_AUTH="$(printf 'x-access-token:%s' "$PAT_TOKEN" | base64 -w0)"
+            echo "::add-mask::$B64_AUTH"
+            REPO_URL="https://github.com/${PRIVATE_REPO}.git"
+            GIT_AUTH_ARG="http.https://github.com/.extraheader=AUTHORIZATION: basic ${B64_AUTH}"
+            rm -rf private_apk_repo_ks
+            git -c "$GIT_AUTH_ARG" clone --depth 1 --filter=blob:none --no-checkout --branch "$PRIVATE_BRANCH" "$REPO_URL" private_apk_repo_ks
+            git -c "$GIT_AUTH_ARG" -C private_apk_repo_ks sparse-checkout init --cone
+            git -c "$GIT_AUTH_ARG" -C private_apk_repo_ks sparse-checkout set _signing
+            git -c "$GIT_AUTH_ARG" -C private_apk_repo_ks checkout "$PRIVATE_BRANCH"
+            cp private_apk_repo_ks/_signing/lumenscan_release.jks "$KS_FILE"
+            cp private_apk_repo_ks/_signing/lumenscan_release.pass "$PASS_FILE"
+            rm -rf private_apk_repo_ks
+            KS_PASS="$(tr -d '[:space:]' < "$PASS_FILE")"
+            KEY_ALIAS="lumenscan"
+            KEY_PASS="$KS_PASS"
+          fi
+
+          echo "::add-mask::$KS_PASS"
+          echo "::add-mask::$KEY_PASS"
+          echo "RELEASE_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+          echo "RELEASE_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+          echo "RELEASE_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "RELEASE_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+          SHA256_FP="$(keytool -list -v -keystore "$KS_FILE" -storepass "$KS_PASS" -alias "$KEY_ALIAS" | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d ': ' | tr '[:lower:]' '[:upper:]')"
+          echo "OFFICIAL_CERT_SHA256=${SHA256_FP}" >> "$GITHUB_ENV"
+          echo "Signing Certificate SHA-256 (embedded build seal): ${SHA256_FP}"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.10.2'
+          cache-read-only: false
+
+      - name: Generate Release Changelog (Stable & Beta)
+        id: changelog
+        env:
+          CUSTOM_NOTES: ${{ inputs.release_notes }}
+          CHANNEL: ${{ steps.ver.outputs.channel_label }}
+        run: |
+          set -euo pipefail
+          if [ -n "${CUSTOM_NOTES// }" ]; then
+            CHANGELOG="$CUSTOM_NOTES"
+          else
+            PREV_TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+            if [ -n "$PREV_TAG" ]; then
+              LOGS="$(git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:'• %s' -n 10 || true)"
+            else
+              LOGS="$(git log -n 8 --no-merges --pretty=format:'• %s' || true)"
+            fi
+            if [ -z "${LOGS// }" ]; then
+              LOGS="• Latest $CHANNEL improvements and stability updates"
+            fi
+            CHANGELOG="$LOGS"
+          fi
+          {
+            echo "BUILD_CHANGELOG<<EOF_CHANGELOG"
+            printf '%s\n' "$CHANGELOG"
+            echo "EOF_CHANGELOG"
+          } >> "$GITHUB_ENV"
+
+      - name: Build Signed Release APK
+        env:
+          BUILD_ALL_ABIS: ${{ inputs.build_all_abis || 'false' }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          REPORT_WEBHOOK_URL: ${{ secrets.REPORT_WEBHOOK_URL || '' }}
+        run: gradle assembleRelease --build-cache --parallel --no-daemon --stacktrace
+
+      - name: Prepare & Verify Release APK
+        id: apk
+        env:
+          TAG_NAME: ${{ steps.ver.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="app/build/outputs/apk/release"
+          SRC_APK=""
+          if [ -f "${RELEASE_DIR}/app-universal-release.apk" ]; then
+            SRC_APK="${RELEASE_DIR}/app-universal-release.apk"
+          elif [ -f "${RELEASE_DIR}/app-release.apk" ]; then
+            SRC_APK="${RELEASE_DIR}/app-release.apk"
+          else
+            SRC_APK="$(find "${RELEASE_DIR}" -maxdepth 1 -name '*.apk' | sort | head -n 1 || true)"
+          fi
+          if [ -z "$SRC_APK" ] || [ ! -s "$SRC_APK" ]; then
+            echo "::error::No valid APK generated."
+            exit 1
+          fi
+          OUT_APK="${RELEASE_DIR}/LumenScan-${TAG_NAME}.apk"
+          cp "$SRC_APK" "$OUT_APK"
+          AAPT2="$(find "${ANDROID_HOME}/build-tools" -name "aapt2" | sort -V | tail -n 1 || true)"
+          if [ -n "$AAPT2" ]; then
+            "$AAPT2" dump badging "$OUT_APK" >/dev/null
+          fi
+          echo "apk_path=${OUT_APK}" >> "$GITHUB_OUTPUT"
+          echo "apk_size=$(du -h "$OUT_APK" | cut -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Create & Publish GitHub Release
+        env:
+          CUSTOM_NOTES: ${{ inputs.release_notes }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag_name }}
+          name: "LumenScan ${{ steps.ver.outputs.tag_name }} (${{ steps.ver.outputs.channel_label }})"
+          prerelease: ${{ steps.ver.outputs.prerelease }}
+          generate_release_notes: true
+          target_commitish: ${{ github.sha }}
+          body: |
+            ### What's New (${{ steps.ver.outputs.channel_label }})
+            ${{ env.BUILD_CHANGELOG }}
+
+            - **Channel:** `${{ steps.ver.outputs.channel_label }}`
+            - **Version:** `${{ steps.ver.outputs.version_name }}`
+            - **APK Size:** `${{ steps.apk.outputs.apk_size }}`
+          files: |
+            ${{ steps.apk.outputs.apk_path }}

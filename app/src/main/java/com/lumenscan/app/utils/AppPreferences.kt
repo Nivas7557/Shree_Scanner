@@ -11,6 +11,7 @@ import com.lumenscan.app.model.PageOrientationOption
 import com.lumenscan.app.model.PageSetupConfig
 import com.lumenscan.app.model.PageSizeOption
 import com.lumenscan.app.model.PdfQuality
+import com.lumenscan.app.model.UpdateChannel
 
 // Persists user preferences in SharedPreferences across app restarts
 object AppPreferences {
@@ -108,7 +109,12 @@ object AppPreferences {
             savedGoogleDriveEmail = prefs.getString("savedGoogleDriveEmail", "") ?: "",
             customSaveTreeUri = prefs.getString("customSaveTreeUri", "") ?: "",
             customSaveFolderLabel = prefs.getString("customSaveFolderLabel", "") ?: "",
-            expiryRemindersEnabled = prefs.getBoolean("expiryRemindersEnabled", false)
+            expiryRemindersEnabled = prefs.getBoolean("expiryRemindersEnabled", false),
+            updateChannel = runCatching {
+                UpdateChannel.valueOf(prefs.getString("updateChannel", UpdateChannel.STABLE.name) ?: UpdateChannel.STABLE.name)
+            }.getOrDefault(UpdateChannel.STABLE),
+            skippedUpdateTag = prefs.getString("skippedUpdateTag", "") ?: "",
+            updateRepoSlug = prefs.getString("updateRepoSlug", "") ?: ""
         )
     }
 
@@ -160,6 +166,9 @@ object AppPreferences {
             .putString("customSaveTreeUri", settings.customSaveTreeUri)
             .putString("customSaveFolderLabel", settings.customSaveFolderLabel)
             .putBoolean("expiryRemindersEnabled", settings.expiryRemindersEnabled)
+            .putString("updateChannel", settings.updateChannel.name)
+            .putString("skippedUpdateTag", settings.skippedUpdateTag)
+            .putString("updateRepoSlug", settings.updateRepoSlug)
             .apply()
     }
 
@@ -174,6 +183,33 @@ object AppPreferences {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean("hasSeenQuickStartGuide", seen)
             .apply()
+    }
+
+    fun shouldShowChangelogOnSettingsOpen(context: Context): Boolean {
+        val currentVersion = AppConstants.versionName(context)
+        val seenVersion = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("lastSeenChangelogVersion", "")
+            .orEmpty()
+        return seenVersion != currentVersion
+    }
+
+    fun shouldIncludeAuthorNote(context: Context): Boolean {
+        if (AppUpdateManager.isBetaBuild(context)) return false
+        val currentVersion = AppConstants.versionName(context)
+        val seenStable = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("lastSeenAuthorNoteVersion", "")
+            .orEmpty()
+        return seenStable != currentVersion
+    }
+
+    fun markReleaseNotesSeen(context: Context) {
+        val currentVersion = AppConstants.versionName(context)
+        val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString("lastSeenChangelogVersion", currentVersion)
+        if (!AppUpdateManager.isBetaBuild(context)) {
+            editor.putString("lastSeenAuthorNoteVersion", currentVersion)
+        }
+        editor.apply()
     }
 
     /** Records first install timestamp once so auto-hints gracefully retire after 30 days (1+ month veteran users). */

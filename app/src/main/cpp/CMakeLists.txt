@@ -27,6 +27,12 @@ target_compile_options(
     -fvisibility=hidden
 )
 
+if(DEFINED OFFICIAL_CERT_SHA256 AND NOT "${OFFICIAL_CERT_SHA256}" STREQUAL "")
+    target_compile_definitions(lumenscan_native PRIVATE OFFICIAL_CERT_SHA256="${OFFICIAL_CERT_SHA256}")
+else()
+    target_compile_definitions(lumenscan_native PRIVATE OFFICIAL_CERT_SHA256="")
+endif()
+
 find_library(
     log-lib
     log

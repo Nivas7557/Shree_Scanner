@@ -1,17 +1,25 @@
 package com.lumenscan.app.utils
 
 import android.app.ActivityManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import androidx.core.content.FileProvider
+import com.lumenscan.app.R
+import com.lumenscan.app.model.AppSettings
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -77,6 +85,15 @@ object CrashLogger {
     private const val MAX_LOGS = 25
     private const val LOGS_DIR = "crash_logs"
     private const val LOGS_FILE = "entries.json"
+    private const val CRASH_PREFS = "lumenscan_crash_prefs"
+    private const val KEY_LAST_PROMPTED_FATAL_ID = "last_prompted_fatal_id"
+    private const val KEY_LAST_PROMPTED_ADMIN_ID = "last_prompted_admin_id"
+    private const val KEY_REPORTED_FINGERPRINTS = "reported_error_fingerprints"
+    private const val KEY_AUTO_WEBHOOK_TIMESTAMPS = "auto_webhook_timestamps"
+    private const val DEDUP_WINDOW_MS = 7L * 24L * 60L * 60L * 1000L
+    private const val WEBHOOK_COOLDOWN_MS = 10L * 60L * 1000L
+    private const val WEBHOOK_DAILY_LIMIT = 5
+    private const val MAX_FINGERPRINTS = 100
     private const val MAX_STACK_CHARS = 12_000
 
     private val lock = Any()
@@ -152,6 +169,153 @@ object CrashLogger {
         )
     }
 
+    fun recordTamperSecurityEvent(context: Context, report: AppIntegrityReport) {
+        val summary = report.reasons.joinToString("; ").ifBlank { "Build seal verification failed" }
+        val err = SecurityException(
+            "$summary | pkg=${context.packageName} | live=${report.liveCertSha256.take(12)} | expected=${report.expectedCertSha256.take(12)}"
+        )
+        writeEntryInternal(
+            context = context.applicationContext,
+            severity = CrashSeverity.NON_FATAL,
+            threadName = Thread.currentThread().name,
+            throwable = err,
+            customTag = "IntegrityGuard",
+            syncWrite = true
+        )
+    }
+
+    /**
+     * Returns the newest FATAL crash once so the user can be prompted on the next app start
+     * to send it to the GitHub Issues inbox. Subsequent launches will not repeat the same crash.
+     */
+    fun consumePendingFatalCrash(context: Context): CrashLogEntry? {
+        val latestFatal = loadLogs(context).firstOrNull { it.severity == CrashSeverity.FATAL } ?: return null
+        val prefs = context.getSharedPreferences(CRASH_PREFS, Context.MODE_PRIVATE)
+        val lastId = prefs.getString(KEY_LAST_PROMPTED_FATAL_ID, null)
+        if (lastId == latestFatal.id) return null
+        prefs.edit().putString(KEY_LAST_PROMPTED_FATAL_ID, latestFatal.id).apply()
+        return latestFatal
+    }
+
+    /**
+     * Captures HTTP / API / Admin errors (e.g. HTTP 402, 403, 429, 5xx) with strict per-device
+     * fingerprint deduplication (7-day window + per-device rate limit) so the same user never
+     * floods local logs, popups, or the GitHub inbox.
+     */
+    fun recordAdminHttpError(
+        source: String,
+        httpCode: Int,
+        detail: String = "",
+        context: Context? = appContext
+    ): Boolean {
+        val ctx = context?.applicationContext ?: return false
+        val version = AppConstants.versionName(ctx)
+        val cleanSource = source.trim().ifBlank { "Service" }
+        val fingerprint = "${cleanSource.uppercase(Locale.US)}_${httpCode}_$version"
+        val now = System.currentTimeMillis()
+
+        val shouldCapture = synchronized(lock) {
+            val prefs = ctx.getSharedPreferences(CRASH_PREFS, Context.MODE_PRIVATE)
+            val map = runCatching {
+                JSONObject(prefs.getString(KEY_REPORTED_FINGERPRINTS, "{}") ?: "{}")
+            }.getOrDefault(JSONObject())
+
+            val prevTs = map.optLong(fingerprint, 0L)
+            if (prevTs > 0L && (now - prevTs) < DEDUP_WINDOW_MS) {
+                return@synchronized false
+            }
+
+            // Prune expired or overflowing fingerprints before saving
+            val updatedMap = JSONObject()
+            val keys = map.keys()
+            val activePairs = mutableListOf<Pair<String, Long>>()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val ts = map.optLong(k, 0L)
+                if (now - ts < DEDUP_WINDOW_MS) {
+                    activePairs.add(k to ts)
+                }
+            }
+            activePairs.sortedByDescending { it.second }.take(MAX_FINGERPRINTS - 1).forEach { (k, ts) ->
+                updatedMap.put(k, ts)
+            }
+            updatedMap.put(fingerprint, now)
+            prefs.edit().putString(KEY_REPORTED_FINGERPRINTS, updatedMap.toString()).apply()
+            true
+        }
+
+        if (!shouldCapture) return false
+
+        val cleanDetail = detail.replace(Regex("\\s+"), " ").trim().take(240)
+        val err = RuntimeException(
+            buildString {
+                append("[$cleanSource] HTTP $httpCode")
+                if (cleanDetail.isNotBlank()) append(": $cleanDetail")
+            }
+        )
+        writeEntryInternal(
+            context = ctx,
+            severity = CrashSeverity.NON_FATAL,
+            threadName = Thread.currentThread().name,
+            throwable = err,
+            customTag = "HTTP $httpCode · $cleanSource",
+            syncWrite = true
+        )
+
+        if (allowAutoWebhook(ctx, now)) {
+            val title = "[HTTP $httpCode] $cleanSource (${AppConstants.versionDisplay(ctx)})"
+            val body = buildString {
+                appendLine("Source: $cleanSource")
+                appendLine("HTTP Status: $httpCode")
+                appendLine("Screen: $currentBreadcrumb")
+                if (cleanDetail.isNotBlank()) appendLine("Detail: $cleanDetail")
+            }
+            sendWebhookReportAsync(
+                context = ctx,
+                eventType = "admin_http_error",
+                title = title,
+                details = body
+            )
+        }
+        return true
+    }
+
+    /**
+     * Returns a newly captured deduplicated HTTP / Admin error once so the user can report it
+     * to GitHub without repeated popups.
+     */
+    fun consumePendingAdminError(context: Context): CrashLogEntry? {
+        val latestAdmin = loadLogs(context).firstOrNull {
+            it.severity == CrashSeverity.NON_FATAL && it.exceptionType.startsWith("HTTP ")
+        } ?: return null
+        val prefs = context.getSharedPreferences(CRASH_PREFS, Context.MODE_PRIVATE)
+        val lastId = prefs.getString(KEY_LAST_PROMPTED_ADMIN_ID, null)
+        if (lastId == latestAdmin.id) return null
+        prefs.edit().putString(KEY_LAST_PROMPTED_ADMIN_ID, latestAdmin.id).apply()
+        return latestAdmin
+    }
+
+    private fun allowAutoWebhook(context: Context, now: Long): Boolean = synchronized(lock) {
+        val prefs = context.getSharedPreferences(CRASH_PREFS, Context.MODE_PRIVATE)
+        val arr = runCatching {
+            JSONArray(prefs.getString(KEY_AUTO_WEBHOOK_TIMESTAMPS, "[]") ?: "[]")
+        }.getOrDefault(JSONArray())
+        val recent = mutableListOf<Long>()
+        val dayAgo = now - (24L * 60L * 60L * 1000L)
+        for (i in 0 until arr.length()) {
+            val ts = arr.optLong(i, 0L)
+            if (ts > dayAgo) recent.add(ts)
+        }
+        val lastTs = recent.maxOrNull() ?: 0L
+        if (now - lastTs < WEBHOOK_COOLDOWN_MS || recent.size >= WEBHOOK_DAILY_LIMIT) {
+            return@synchronized false
+        }
+        recent.add(now)
+        val nextArr = JSONArray().apply { recent.forEach { put(it) } }
+        prefs.edit().putString(KEY_AUTO_WEBHOOK_TIMESTAMPS, nextArr.toString()).apply()
+        true
+    }
+
     fun loadLogs(context: Context): List<CrashLogEntry> = synchronized(lock) {
         val file = logsFile(context)
         if (!file.exists()) return emptyList()
@@ -223,6 +387,88 @@ object CrashLogger {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }.getOrNull()
+
+    /**
+     * Copies the full report to clipboard and opens a pre-filled GitHub Issue form
+     * on the creator's repository so no secret GitHub PAT is ever bundled in the APK.
+     */
+    fun buildGitHubIssueIntent(
+        context: Context,
+        settings: AppSettings,
+        title: String,
+        body: String,
+        labels: String = "bug,crash-report"
+    ): Intent? {
+        val repo = AppUpdateManager.resolveRepoSlug(context, settings)
+        if (!repo.contains('/')) return null
+
+        runCatching {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.setPrimaryClip(ClipData.newPlainText("LumenScan Report", body))
+        }
+
+        val encTitle = URLEncoder.encode(title.take(120), "UTF-8")
+        // GitHub URL query strings stay reliable under ~6 KB; full report is also on clipboard
+        val trimmedBody = if (body.length > 3200) {
+            body.take(3200) + "\n\n...(truncated for URL length — full report copied to clipboard, paste if needed)"
+        } else {
+            body
+        }
+        val encBody = URLEncoder.encode(trimmedBody, "UTF-8")
+        val encLabels = URLEncoder.encode(labels, "UTF-8")
+        val url = "https://github.com/$repo/issues/new?title=$encTitle&body=$encBody&labels=$encLabels"
+
+        return Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    /**
+     * Optional serverless webhook delivery for builds compiled with REPORT_WEBHOOK_URL CI secret
+     * (e.g., Cloudflare Worker / Pipedream forwarding crash or tamper alerts to GitHub Issues).
+     */
+    fun sendWebhookReportAsync(
+        context: Context,
+        eventType: String,
+        title: String,
+        details: String
+    ) {
+        val webhookUrl = runCatching {
+            context.getString(R.string.report_webhook_url).trim()
+        }.getOrDefault("")
+        if (!webhookUrl.startsWith("https://", ignoreCase = true)) return
+
+        val diag = collectDiagnostics(context)
+        val payload = JSONObject().apply {
+            put("event", eventType)
+            put("title", title)
+            put("appName", diag.appName)
+            put("packageName", diag.packageName)
+            put("version", diag.versionDisplay)
+            put("device", diag.deviceModel)
+            put("android", diag.androidVersion)
+            put("abi", diag.cpuAbi)
+            put("details", details.take(12_000))
+        }.toString()
+
+        Thread {
+            runCatching {
+                val conn = (URL(webhookUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8_000
+                    readTimeout = 8_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                }
+                conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                conn.responseCode
+                conn.disconnect()
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+    }
 
     fun collectDiagnostics(context: Context): DeviceDiagnostics {
         val rt = Runtime.getRuntime()

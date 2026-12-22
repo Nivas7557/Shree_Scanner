@@ -328,6 +328,12 @@ data class BackupOptions(
     val compressionMode: BackupCompressionMode = BackupCompressionMode.SMART_COMPACT
 )
 
+enum class UpdateChannel(val label: String, val summary: String) {
+    STABLE("Stable", "Only new stable releases (v1.0.x, v2.0.x)"),
+    BETA("Beta", "Both beta (v1.b1.x) and stable releases"),
+    OFF("Off", "Manual checks only")
+}
+
 data class AppSettings(
     val darkTheme: Boolean = true,
     val glossThemeStyle: GlossThemeStyle = GlossThemeStyle.LIQUID_GLASS,
@@ -356,7 +362,11 @@ data class AppSettings(
     val customSaveTreeUri: String = "",
     val customSaveFolderLabel: String = "",
     // Opt-in local reminder notification fired 24h before Short-Term scans expire
-    val expiryRemindersEnabled: Boolean = false
+    val expiryRemindersEnabled: Boolean = false,
+    // GitHub Releases self-update channel preference & duplicate-suppression state
+    val updateChannel: UpdateChannel = UpdateChannel.STABLE,
+    val skippedUpdateTag: String = "",
+    val updateRepoSlug: String = ""
 )
 
 data class ScanPage(

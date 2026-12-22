@@ -684,6 +684,11 @@ object MegaCloudService {
             val upCode = conn.responseCode
             val resp = readStream(if (upCode in 200..299) conn.inputStream else conn.errorStream).trim()
             if (upCode !in 200..299 || resp.isBlank() || resp.startsWith("-")) {
+                com.lumenscan.app.utils.CrashLogger.recordAdminHttpError(
+                    source = "MEGA Upload",
+                    httpCode = upCode,
+                    detail = resp
+                )
                 throw RuntimeException("MEGA upload failed ($upCode): $resp")
             }
             resp
@@ -760,6 +765,11 @@ object MegaCloudService {
         try {
             val code = conn.responseCode
             if (code !in 200..299) {
+                com.lumenscan.app.utils.CrashLogger.recordAdminHttpError(
+                    source = "MEGA Download",
+                    httpCode = code,
+                    detail = "Chunk download failed"
+                )
                 throw RuntimeException("MEGA download failed ($code)")
             }
 
@@ -918,8 +928,18 @@ object MegaCloudService {
 
             if (code !in 200..299) {
                 if (code == 402) {
+                    com.lumenscan.app.utils.CrashLogger.recordAdminHttpError(
+                        source = "MEGA Security Check",
+                        httpCode = 402,
+                        detail = "HTTP 402 X-Hashcash challenge unresolved after $hashcashAttempts attempt(s)"
+                    )
                     throw RuntimeException("MEGA security check did not complete. Please sign in once at mega.nz in your browser, then retry.")
                 }
+                com.lumenscan.app.utils.CrashLogger.recordAdminHttpError(
+                    source = "MEGA API",
+                    httpCode = code,
+                    detail = body
+                )
                 throw RuntimeException("MEGA network error (HTTP $code). Check your internet connection.")
             }
             if (body.isEmpty()) {

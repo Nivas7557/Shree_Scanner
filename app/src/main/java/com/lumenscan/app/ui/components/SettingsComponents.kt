@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.FilterChip
@@ -500,6 +501,7 @@ fun CrashLogEntryCard(
     darkTheme: Boolean,
     onCopy: () -> Unit,
     onShare: () -> Unit,
+    onReport: (() -> Unit)? = null,
     onDelete: () -> Unit
 ) {
     var expanded by rememberSaveable(entry.id) { mutableStateOf(false) }
@@ -649,6 +651,17 @@ fun CrashLogEntryCard(
                             Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Share")
+                        }
+                        if (onReport != null) {
+                            TextButton(
+                                onClick = onReport,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("report_crash_log_${entry.id}")
+                            ) {
+                                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("GitHub")
+                            }
                         }
                         IconButton(
                             onClick = onDelete,

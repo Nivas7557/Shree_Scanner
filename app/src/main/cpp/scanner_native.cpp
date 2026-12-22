@@ -2,12 +2,20 @@
 #include <android/bitmap.h>
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <queue>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#ifndef OFFICIAL_CERT_SHA256
+#define OFFICIAL_CERT_SHA256 ""
+#endif
+
+static std::atomic<bool> gNativeSealBroken{false};
 
 namespace {
 
@@ -2745,6 +2753,9 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
     jfloat manualSkewDeg,
     jobject outBitmap
 ) {
+    if (gNativeSealBroken.load()) {
+        return;
+    }
     AndroidBitmapInfo srcInfo, dstInfo;
     void* srcPixels = nullptr;
     void* dstPixels = nullptr;
@@ -4831,6 +4842,52 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeEnhanceCapturedBit
     });
 
     AndroidBitmap_unlockPixels(env, outBitmap);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeCheckBuildSeal(
+    JNIEnv* env,
+    jobject /* this */,
+    jstring jCertSha256,
+    jstring jPackageName
+) {
+    const char* expectedHex = OFFICIAL_CERT_SHA256;
+    if (expectedHex == nullptr || expectedHex[0] == '\0') {
+        gNativeSealBroken.store(false);
+        return JNI_TRUE;
+    }
+
+    if (jCertSha256 == nullptr || jPackageName == nullptr) {
+        gNativeSealBroken.store(true);
+        return JNI_FALSE;
+    }
+
+    const char* liveCert = env->GetStringUTFChars(jCertSha256, nullptr);
+    const char* livePkg = env->GetStringUTFChars(jPackageName, nullptr);
+    bool pkgOk = (livePkg != nullptr && std::strcmp(livePkg, "com.lumenscan.app") == 0);
+    bool certOk = false;
+
+    if (liveCert != nullptr) {
+        size_t expLen = std::strlen(expectedHex);
+        size_t liveLen = std::strlen(liveCert);
+        if (expLen == 64 && liveLen == 64) {
+            certOk = true;
+            for (size_t i = 0; i < 64; ++i) {
+                if (std::toupper(static_cast<unsigned char>(expectedHex[i])) !=
+                    std::toupper(static_cast<unsigned char>(liveCert[i]))) {
+                    certOk = false;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (liveCert != nullptr) env->ReleaseStringUTFChars(jCertSha256, liveCert);
+    if (livePkg != nullptr) env->ReleaseStringUTFChars(jPackageName, livePkg);
+
+    const bool ok = pkgOk && certOk;
+    gNativeSealBroken.store(!ok);
+    return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 

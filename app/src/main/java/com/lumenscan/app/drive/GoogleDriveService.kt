@@ -403,7 +403,14 @@ object GoogleDriveService {
             val code = conn.responseCode
             if (code == 401) throw AuthExpiredException()
             val text = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
-            if (code !in 200..299) throw RuntimeException("Drive upload failed ($code): $text")
+            if (code !in 200..299) {
+                com.lumenscan.app.utils.CrashLogger.recordAdminHttpError(
+                    source = "Google Drive Upload",
+                    httpCode = code,
+                    detail = text
+                )
+                throw RuntimeException("Drive upload failed ($code): $text")
+            }
 
             val o = JSONObject(text)
             DriveFileItem(
@@ -437,6 +444,11 @@ object GoogleDriveService {
                 val code = conn.responseCode
                 if (code == 401) throw AuthExpiredException()
                 if (code !in 200..299) {
+                    com.lumenscan.app.utils.CrashLogger.recordAdminHttpError(
+                        source = "Google Drive Download",
+                        httpCode = code,
+                        detail = "Media download failed"
+                    )
                     throw RuntimeException("Drive download failed ($code)")
                 }
                 val totalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: 0L
@@ -475,7 +487,14 @@ object GoogleDriveService {
         try {
             val code = conn.responseCode
             if (code == 401) throw AuthExpiredException()
-            if (code !in 200..299) throw RuntimeException("Drive delete failed ($code)")
+            if (code !in 200..299) {
+                com.lumenscan.app.utils.CrashLogger.recordAdminHttpError(
+                    source = "Google Drive Delete",
+                    httpCode = code,
+                    detail = "Delete request failed"
+                )
+                throw RuntimeException("Drive delete failed ($code)")
+            }
         } finally {
             conn.disconnect()
         }
@@ -504,7 +523,14 @@ object GoogleDriveService {
             val code = conn.responseCode
             if (code == 401) throw AuthExpiredException()
             val body = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
-            if (code !in 200..299) throw RuntimeException("Drive error ($code): $body")
+            if (code !in 200..299) {
+                com.lumenscan.app.utils.CrashLogger.recordAdminHttpError(
+                    source = "Google Drive API",
+                    httpCode = code,
+                    detail = body
+                )
+                throw RuntimeException("Drive error ($code): $body")
+            }
             return JSONObject(body)
         } finally {
             conn.disconnect()

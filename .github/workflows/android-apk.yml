@@ -199,8 +199,11 @@ jobs:
           echo "new_keystore=$NEW_KS" >> "$GITHUB_OUTPUT"
 
           SHA1_FP="$(keytool -list -v -keystore "$KS_FILE" -storepass "$KS_PASS" -alias "$KEY_ALIAS" | awk -F'SHA1: ' '/SHA1:/{print $2; exit}')"
+          SHA256_FP="$(keytool -list -v -keystore "$KS_FILE" -storepass "$KS_PASS" -alias "$KEY_ALIAS" | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d ': ' | tr '[:lower:]' '[:upper:]')"
           echo "sha1=${SHA1_FP}" >> "$GITHUB_OUTPUT"
+          echo "OFFICIAL_CERT_SHA256=${SHA256_FP}" >> "$GITHUB_ENV"
           echo "Signing Certificate SHA-1 (for Google Drive Android OAuth): ${SHA1_FP}"
+          echo "Signing Certificate SHA-256 (embedded build seal): ${SHA256_FP}"
 
       - name: Set up Gradle (with Build Cache)
         uses: gradle/actions/setup-gradle@v5
@@ -222,9 +225,15 @@ jobs:
           echo "APP_VERSION_NAME=$VER" >> "$GITHUB_ENV"
           echo "Building LumenScan v${VER} (versionCode=${RUN_NUM}, IST=${STAMP})"
 
+          echo "BUILD_CHANGELOG<<EOF_CI_CHANGELOG" >> "$GITHUB_ENV"
+          (git log -n 6 --no-merges --pretty=format:'• %s' || echo "• Latest CI build improvements") >> "$GITHUB_ENV"
+          echo "EOF_CI_CHANGELOG" >> "$GITHUB_ENV"
+
       - name: Build Fast Release APK
         env:
           BUILD_ALL_ABIS: ${{ inputs.build_all_abis || 'false' }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          REPORT_WEBHOOK_URL: ${{ secrets.REPORT_WEBHOOK_URL || '' }}
         run: gradle assembleRelease --build-cache --parallel --no-daemon --stacktrace
 
       - name: Verify and Parse Generated APK

@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
@@ -62,8 +63,10 @@ import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -106,6 +109,7 @@ import com.lumenscan.app.model.PageMarginOption
 import com.lumenscan.app.model.PageOrientationOption
 import com.lumenscan.app.model.PageSizeOption
 import com.lumenscan.app.model.PdfQuality
+import com.lumenscan.app.model.UpdateChannel
 import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenAmber
 import com.lumenscan.app.ui.theme.LumenEmerald
@@ -114,6 +118,7 @@ import com.lumenscan.app.ui.theme.embeddedWell
 import com.lumenscan.app.ui.theme.raisedBevel
 import com.lumenscan.app.ui.theme.resolveGlossPalette
 import com.lumenscan.app.utils.AppConstants
+import com.lumenscan.app.utils.AppIntegrityGuard
 import com.lumenscan.app.utils.AppPreferences
 import com.lumenscan.app.utils.BiometricVault
 import com.lumenscan.app.utils.CameraResolutionCatalog
@@ -126,6 +131,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.lumenscan.app.utils.AppUpdateManager
 import com.lumenscan.app.utils.FolderImportUtils
 import com.lumenscan.app.utils.PdfUtils
 import com.lumenscan.app.utils.ScanStorage
@@ -151,7 +157,10 @@ fun SettingsScreen(
     onSignOutMega: (() -> Unit)? = null,
     onOpenCloudTab: (() -> Unit)? = null,
     onResetHints: () -> Unit = {},
-    onResetAllSettings: () -> Unit = {}
+    onResetAllSettings: () -> Unit = {},
+    updateCheckBusy: Boolean = false,
+    updateStatusText: String? = null,
+    onCheckForUpdates: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -303,7 +312,7 @@ fun SettingsScreen(
     )
     val showDiagnostics = matches(
         SettingsCategory.DIAGNOSTICS,
-        "crash logger log report error stack trace diagnostics device memory ram abi guide hints reset settings"
+        "crash logger log report error stack trace diagnostics device memory ram abi guide hints reset settings update updates beta stable release version github creator note mission quote release notes"
     )
 
     val fatalCount = remember(crashLogs) { crashLogs.count { it.severity == CrashSeverity.FATAL } }
@@ -1023,6 +1032,37 @@ fun SettingsScreen(
                             DiagnosticsInfoGrid(diagnostics = diag, darkTheme = settings.darkTheme)
                         }
 
+                        val integrityStatus = remember { AppIntegrityGuard.lastReport }
+                        if (integrityStatus != null) {
+                            val sealColor = when {
+                                integrityStatus.isTampered -> LumenRose
+                                integrityStatus.isOfficialSealed -> LumenEmerald
+                                else -> glossPalette.accent
+                            }
+                            val sealText = when {
+                                integrityStatus.isTampered -> "Build Integrity Alert: ${integrityStatus.reasons.firstOrNull().orEmpty()}"
+                                integrityStatus.isOfficialSealed -> "Official Signed Release · Zero-Ad Seal Verified"
+                                else -> "Local / Dev Build · Ad-SDK Shield Active"
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .embeddedWell(darkTheme = settings.darkTheme, cornerRadius = 10.dp, tint = sealColor)
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                            ) {
+                                Icon(Icons.Default.Shield, contentDescription = null, tint = sealColor, modifier = Modifier.size(15.dp))
+                                Text(
+                                    text = sealText,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = sealColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
                         // Crash log toolbar
                         Row(
                             modifier = Modifier
@@ -1030,7 +1070,48 @@ fun SettingsScreen(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+
                             Button(
+                                onClick = {
+                                    scope.launch {
+                                        val reportText = withContext(Dispatchers.IO) {
+                                            CrashLogger.buildCombinedReport(context, crashLogs)
+                                        }
+                                        val latest = crashLogs.firstOrNull()
+                                        val issueTitle = if (latest != null) {
+                                            "[${latest.severity.label}] ${latest.exceptionType} (${AppConstants.versionDisplay(context)})"
+                                        } else {
+                                            "[Diagnostics] Issue / Feedback (${AppConstants.versionDisplay(context)})"
+                                        }
+                                        CrashLogger.sendWebhookReportAsync(
+                                            context = context,
+                                            eventType = "user_diagnostics_report",
+                                            title = issueTitle,
+                                            details = reportText
+                                        )
+                                        val intent = CrashLogger.buildGitHubIssueIntent(
+                                            context = context,
+                                            settings = settings,
+                                            title = issueTitle,
+                                            body = reportText,
+                                            labels = "bug,crash-report"
+                                        )
+                                        if (intent != null) {
+                                            onClearCacheFeedback("Full report copied — opening GitHub Issues")
+                                            runCatching { context.startActivity(intent) }
+                                        } else {
+                                            onClearCacheFeedback("Set GitHub Repository under App Updates first")
+                                        }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep),
+                                modifier = Modifier.testTag("settings_report_github_inbox")
+                            ) {
+                                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Report to GitHub", color = Color.White, maxLines = 1)
+                            }
+                            OutlinedButton(
                                 onClick = {
                                     scope.launch {
                                         val intent = withContext(Dispatchers.IO) {
@@ -1047,12 +1128,11 @@ fun SettingsScreen(
                                         }
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep),
                                 modifier = Modifier.testTag("settings_share_crash_logs")
                             ) {
                                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Share Report", color = Color.White, maxLines = 1)
+                                Text("Share Report", maxLines = 1)
                             }
                             OutlinedButton(
                                 onClick = {
@@ -1127,6 +1207,29 @@ fun SettingsScreen(
                                                 }
                                             }
                                         },
+                                        onReport = {
+                                            val issueTitle = "[${entry.severity.label}] ${entry.exceptionType} (${entry.appVersion})"
+                                            val body = CrashLogger.buildCombinedReport(context, listOf(entry))
+                                            CrashLogger.sendWebhookReportAsync(
+                                                context = context,
+                                                eventType = "crash_entry_report",
+                                                title = issueTitle,
+                                                details = body
+                                            )
+                                            val intent = CrashLogger.buildGitHubIssueIntent(
+                                                context = context,
+                                                settings = settings,
+                                                title = issueTitle,
+                                                body = body,
+                                                labels = "bug,crash-report"
+                                            )
+                                            if (intent != null) {
+                                                onClearCacheFeedback("Copied log & opening GitHub Issues")
+                                                runCatching { context.startActivity(intent) }
+                                            } else {
+                                                onClearCacheFeedback("Set GitHub Repository under App Updates first")
+                                            }
+                                        },
                                         onDelete = {
                                             scope.launch {
                                                 val updated = withContext(Dispatchers.IO) {
@@ -1140,6 +1243,312 @@ fun SettingsScreen(
                                             }
                                         }
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // App Updates Card (Stable / Beta / Off)
+                item(key = "app_updates") {
+                    var editingRepo by remember { mutableStateOf(false) }
+                    val resolvedRepo = remember(settings.updateRepoSlug) {
+                        AppUpdateManager.resolveRepoSlug(context, settings)
+                    }
+                    val currentChannelTag = remember(context) { AppUpdateManager.currentChannelLabel(context) }
+                    var repoDraft by remember(resolvedRepo) { mutableStateOf(resolvedRepo) }
+
+                    SettingsSectionCard(
+                        title = "App Updates",
+                        subtitle = "Installed: $versionDisplay · $currentChannelTag",
+                        icon = Icons.Default.SystemUpdate,
+                        darkTheme = settings.darkTheme,
+                        testTag = "settings_section_updates"
+                    ) {
+                        SettingsChipRow(
+                            label = "Update Channel",
+                            options = UpdateChannel.entries,
+                            selected = settings.updateChannel,
+                            itemLabel = { it.label },
+                            onSelect = { channel ->
+                                onSettingsChange(settings.copy(updateChannel = channel))
+                            },
+                            testTagPrefix = "settings_update_channel"
+                        )
+                        Text(
+                            text = settings.updateChannel.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (!updateStatusText.isNullOrBlank()) {
+                            Text(
+                                text = updateStatusText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = glossPalette.accent
+                            )
+                        }
+                        if (editingRepo || resolvedRepo.isBlank()) {
+                            OutlinedTextField(
+                                value = repoDraft,
+                                onValueChange = { repoDraft = it },
+                                label = { Text("GitHub Repository (owner/repo)") },
+                                placeholder = { Text("owner/LumenScan") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_update_repo_input")
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        repoDraft = resolvedRepo
+                                        editingRepo = false
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Cancel", maxLines = 1) }
+                                Button(
+                                    onClick = {
+                                        onSettingsChange(settings.copy(updateRepoSlug = repoDraft.trim()))
+                                        editingRepo = false
+                                        onClearCacheFeedback("Saved update repository")
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep),
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Save Repo", color = Color.White, maxLines = 1) }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onCheckForUpdates,
+                                enabled = !updateCheckBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("settings_check_updates_button")
+                            ) {
+                                if (updateCheckBusy) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                } else {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (updateCheckBusy) "Checking…" else "Check Now",
+                                    color = Color.White,
+                                    maxLines = 1
+                                )
+                            }
+                            if (resolvedRepo.isNotBlank() && !editingRepo) {
+                                OutlinedButton(
+                                    onClick = { editingRepo = true },
+                                    modifier = Modifier.testTag("settings_edit_update_repo")
+                                ) {
+                                    Text("Source", maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // What's New Changelog (Stable + Beta) & Author's Note Card
+                item(key = "creator_note") {
+                    val isBetaBuild = remember(context) { AppUpdateManager.isBetaBuild(context) }
+                    val channelBadge = remember(context) { AppUpdateManager.currentChannelLabel(context) }
+                    val currentChangelog = remember(context) { AppUpdateManager.resolveBuildChangelog(context) }
+                    val channelColor = if (isBetaBuild) LumenAmber else LumenEmerald
+                    var showHistory by remember { mutableStateOf(false) }
+                    var loadingHistory by remember { mutableStateOf(false) }
+                    var historyList by remember {
+                        mutableStateOf<List<com.lumenscan.app.utils.ReleaseChangelogEntry>>(emptyList())
+                    }
+
+                    SettingsSectionCard(
+                        title = "Changelog & Author's Note",
+                        subtitle = "$versionDisplay · $channelBadge · PolyForm Noncommercial",
+                        icon = Icons.Default.Shield,
+                        darkTheme = settings.darkTheme,
+                        testTag = "settings_section_creator_note"
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .embeddedWell(
+                                    darkTheme = settings.darkTheme,
+                                    cornerRadius = 14.dp,
+                                    tint = channelColor
+                                )
+                                .padding(12.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "What's New ($versionDisplay)",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = channelColor
+                                    )
+                                    Text(
+                                        text = channelBadge.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = channelColor
+                                    )
+                                }
+                                Text(
+                                    text = currentChangelog,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .embeddedWell(
+                                    darkTheme = settings.darkTheme,
+                                    cornerRadius = 14.dp,
+                                    tint = glossPalette.accent
+                                )
+                                .padding(12.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Author's Note (Non-Profit Mission)",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = glossPalette.accent
+                                )
+                                Text(
+                                    text = "\"Tired of CamScanner, TapScanner, and bloated scanner apps forcing ads, watermarks, and paid walls on basic everyday scans — LumenScan was built strictly free, non-profit, and privacy-first for everyone.\"",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        val repoForNote = AppUpdateManager.resolveRepoSlug(context, settings)
+                        if (repoForNote.contains('/')) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (showHistory) {
+                                            showHistory = false
+                                        } else {
+                                            showHistory = true
+                                            if (historyList.isEmpty() && !loadingHistory) {
+                                                loadingHistory = true
+                                                scope.launch {
+                                                    historyList = AppUpdateManager.fetchRecentChangelogs(context, settings)
+                                                    loadingHistory = false
+                                                }
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_toggle_release_changelogs")
+                                ) {
+                                    Text(
+                                        text = if (showHistory) "Hide Releases" else "Stable & Beta Logs",
+                                        maxLines = 1
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val intent = CrashLogger.buildGitHubIssueIntent(
+                                            context = context,
+                                            settings = settings,
+                                            title = "[Feedback] LumenScan ${AppConstants.versionDisplay(context)}",
+                                            body = CrashLogger.buildCombinedReport(context, emptyList()),
+                                            labels = "enhancement"
+                                        )
+                                        if (intent != null) {
+                                            runCatching { context.startActivity(intent) }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_creator_feedback_github")
+                                ) {
+                                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("GitHub Inbox", maxLines = 1)
+                                }
+                            }
+                        }
+
+                        if (showHistory) {
+                            if (loadingHistory) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(vertical = 4.dp)
+                                ) {
+                                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = "Loading Stable & Beta changelogs…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else if (historyList.isEmpty()) {
+                                Text(
+                                    text = "No published Stable or Beta release changelogs found yet.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    historyList.forEach { rel ->
+                                        val relColor = if (rel.isBeta) LumenAmber else LumenEmerald
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .embeddedWell(darkTheme = settings.darkTheme, cornerRadius = 12.dp, tint = relColor)
+                                                .padding(10.dp)
+                                        ) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = "${rel.tagName} · ${if (rel.isBeta) "BETA" else "STABLE"}",
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                        color = relColor
+                                                    )
+                                                    if (rel.publishedAt.isNotBlank()) {
+                                                        Text(
+                                                            text = rel.publishedAt,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = rel.notes.take(450),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

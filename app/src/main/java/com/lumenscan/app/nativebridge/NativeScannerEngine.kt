@@ -88,6 +88,10 @@ object NativeScannerEngine {
         false
     }
 
+    @Volatile
+    var isSealBroken: Boolean = false
+        internal set
+
     // Detects adaptive 8-20 point document contour by fusing optional ML Kit neural mask with C++ RGB contour engine
     external fun nativeDetectEdges(
         bitmap: Bitmap,
@@ -166,6 +170,12 @@ object NativeScannerEngine {
         sharpness: Float,
         outBitmap: Bitmap
     )
+
+    // Verifies live APK package identity & signing certificate against C++-embedded release hash
+    external fun nativeCheckBuildSeal(
+        certSha256: String,
+        packageName: String
+    ): Boolean
 
     // Scores a single bitmap using C++ native optical quality metrics
     fun assessFrameQuality(bitmap: Bitmap): FrameQualityMetrics {
@@ -820,7 +830,7 @@ object NativeScannerEngine {
         val safeMesh = if (mesh.corners.size == 4) mesh else EdgeMesh.default8Point()
         val rgba = ensureArgb8888(source)
         return try {
-            if (!isLoaded) {
+            if (!isLoaded || isSealBroken) {
                 return rgba.copy(Bitmap.Config.ARGB_8888, false)
             }
             val sw = rgba.width.toFloat()
