@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -419,6 +420,11 @@ fun ReleaseChangelogAndAuthorDialog(
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Text(
+                                text = "Enjoying it? A ⭐ Star or 👍 on GitHub keeps this project going!",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = palette.accent
+                            )
                         }
                     }
                 }
@@ -444,9 +450,9 @@ fun ReleaseChangelogAndAuthorDialog(
                                 .weight(1f)
                                 .testTag("creator_note_repo_button")
                         ) {
-                            Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.ThumbUp, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("GitHub Repo", maxLines = 1)
+                            Text("Star / Support", maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = onSendFeedback,

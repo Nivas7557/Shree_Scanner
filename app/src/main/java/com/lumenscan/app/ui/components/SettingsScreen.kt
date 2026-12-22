@@ -71,6 +71,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -1535,6 +1536,11 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                Text(
+                                    text = "Loving an ad-free scanner? Tap 👍 Star on GitHub to encourage this non-profit project!",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = glossPalette.accent
+                                )
                             }
                         }
 
@@ -1545,6 +1551,18 @@ fun SettingsScreen(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                Button(
+                                    onClick = {
+                                        AppUpdateManager.buildOpenRepoIntent(context, settings)
+                                            ?.let { intent -> runCatching { context.startActivity(intent) } }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep),
+                                    modifier = Modifier.testTag("settings_creator_star_support")
+                                ) {
+                                    Icon(Icons.Default.ThumbUp, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Star & Support", color = Color.White, maxLines = 1)
+                                }
                                 OutlinedButton(
                                     onClick = {
                                         AppUpdateManager.buildOpenRepoIntent(context, settings)
