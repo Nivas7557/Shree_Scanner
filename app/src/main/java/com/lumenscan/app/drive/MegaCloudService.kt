@@ -8,7 +8,9 @@ import com.lumenscan.app.model.CloudProvider
 import com.lumenscan.app.model.DriveFileItem
 import com.lumenscan.app.utils.AppConstants
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -565,7 +567,8 @@ object MegaCloudService {
         file: File,
         displayName: String,
         targetFolderHandle: String? = null,
-        mimeType: String = "application/pdf"
+        mimeType: String = "application/pdf",
+        onProgress: ((bytesSent: Long, totalBytes: Long) -> Unit)? = null
     ): DriveFileItem = withContext(Dispatchers.IO) {
         val folderHandle = targetFolderHandle ?: ensureLumenScanFolder(session)
         if (!file.exists() || !file.isFile) {
@@ -600,20 +603,36 @@ object MegaCloudService {
         val encryptedBytes = ctrCipher.doFinal(plainBytes)
         val metaMac = computeMegaMetaMac(plainBytes, aesKey, nonce)
 
-        // 4. Upload encrypted stream to MEGA upload endpoint at offset 0
+        // 4. Upload encrypted stream to MEGA upload endpoint at offset 0 with live progress & cancel support
         val conn = (URL("$uploadBaseUrl/0").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
             connectTimeout = 25_000
-            readTimeout = 60_000
+            readTimeout = 90_000
             setRequestProperty("Content-Type", "application/octet-stream")
             setFixedLengthStreamingMode(encryptedBytes.size)
         }
         val completionHandle = try {
+            val totalEnc = encryptedBytes.size.toLong().coerceAtLeast(1L)
+            val chunkSize = 32 * 1024
+            var offset = 0
+            var lastReported = -1L
+            val step = (totalEnc / 100L).coerceAtLeast(64L * 1024L)
             conn.outputStream.use { out ->
-                out.write(encryptedBytes)
+                while (offset < encryptedBytes.size) {
+                    currentCoroutineContext().ensureActive()
+                    val len = minOf(chunkSize, encryptedBytes.size - offset)
+                    out.write(encryptedBytes, offset, len)
+                    offset += len
+                    val sent = offset.toLong()
+                    if (onProgress != null && (sent - lastReported >= step || sent >= totalEnc)) {
+                        lastReported = sent
+                        onProgress(sent.coerceAtMost(totalEnc), totalEnc)
+                    }
+                }
                 out.flush()
             }
+            currentCoroutineContext().ensureActive()
             val upCode = conn.responseCode
             val resp = readStream(if (upCode in 200..299) conn.inputStream else conn.errorStream).trim()
             if (upCode !in 200..299 || resp.isBlank() || resp.startsWith("-")) {

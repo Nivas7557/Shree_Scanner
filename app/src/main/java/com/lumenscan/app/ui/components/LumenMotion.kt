@@ -48,41 +48,45 @@ object LumenMotionSpecs {
         dampingRatio = 0.76f,
         stiffness = 450f
     )
-    val crispFadeIn = tween<Float>(durationMillis = 180, easing = FastOutSlowInEasing)
-    val crispFadeOut = tween<Float>(durationMillis = 140, easing = FastOutSlowInEasing)
+    val crispFadeIn = tween<Float>(durationMillis = 220, easing = FastOutSlowInEasing)
+    val crispFadeOut = tween<Float>(durationMillis = 150, easing = FastOutSlowInEasing)
 
-    // Smooth parallax slide + fade transition between bottom-nav tabs.
+    // Smooth parallax slide + gentle depth scale + crossfade between bottom-nav tabs.
     fun tabTransition(forward: Boolean): ContentTransform {
-        val enterOffset = if (forward) { full: Int -> full / 14 } else { full: Int -> -full / 14 }
-        val exitOffset = if (forward) { full: Int -> -full / 20 } else { full: Int -> full / 20 }
-        return (fadeIn(crispFadeIn) + slideInHorizontally(fluidOffsetSpring, enterOffset)) togetherWith
-            (fadeOut(crispFadeOut) + slideOutHorizontally(fluidOffsetSpring, exitOffset))
-    }
-
-    // Silky slide + subtle scale transition between scanner workflow stages (Camera -> Crop -> Studio -> Export).
-    fun stageTransition(forward: Boolean): ContentTransform {
         val enterOffset = if (forward) { full: Int -> full / 10 } else { full: Int -> -full / 10 }
-        val exitOffset = if (forward) { full: Int -> -full / 16 } else { full: Int -> full / 16 }
+        val exitOffset = if (forward) { full: Int -> -full / 14 } else { full: Int -> full / 14 }
         return (fadeIn(crispFadeIn) +
             slideInHorizontally(fluidOffsetSpring, enterOffset) +
-            scaleIn(initialScale = 0.98f, animationSpec = fluidScaleSpring)) togetherWith
+            scaleIn(initialScale = 0.985f, animationSpec = fluidScaleSpring)) togetherWith
             (fadeOut(crispFadeOut) +
                 slideOutHorizontally(fluidOffsetSpring, exitOffset) +
                 scaleOut(targetScale = 0.985f, animationSpec = fluidScaleSpring))
     }
 
+    // Silky slide + subtle scale transition between scanner workflow stages (Camera -> Crop -> Studio -> Export).
+    fun stageTransition(forward: Boolean): ContentTransform {
+        val enterOffset = if (forward) { full: Int -> full / 8 } else { full: Int -> -full / 8 }
+        val exitOffset = if (forward) { full: Int -> -full / 14 } else { full: Int -> full / 14 }
+        return (fadeIn(crispFadeIn) +
+            slideInHorizontally(fluidOffsetSpring, enterOffset) +
+            scaleIn(initialScale = 0.975f, animationSpec = fluidScaleSpring)) togetherWith
+            (fadeOut(crispFadeOut) +
+                slideOutHorizontally(fluidOffsetSpring, exitOffset) +
+                scaleOut(targetScale = 0.98f, animationSpec = fluidScaleSpring))
+    }
+
     // Soft depth reveal when opening or closing the editor from the library.
     fun editorReveal(opening: Boolean): ContentTransform {
         return if (opening) {
-            (fadeIn(tween(200, easing = FastOutSlowInEasing)) +
-                scaleIn(initialScale = 0.96f, animationSpec = fluidScaleSpring)) togetherWith
-                (fadeOut(tween(140, easing = FastOutSlowInEasing)) +
+            (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                scaleIn(initialScale = 0.955f, animationSpec = fluidScaleSpring)) togetherWith
+                (fadeOut(tween(150, easing = FastOutSlowInEasing)) +
                     scaleOut(targetScale = 0.985f, animationSpec = fluidScaleSpring))
         } else {
-            (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+            (fadeIn(tween(210, easing = FastOutSlowInEasing)) +
                 scaleIn(initialScale = 0.985f, animationSpec = fluidScaleSpring)) togetherWith
-                (fadeOut(tween(130, easing = FastOutSlowInEasing)) +
-                    scaleOut(targetScale = 0.96f, animationSpec = fluidScaleSpring))
+                (fadeOut(tween(140, easing = FastOutSlowInEasing)) +
+                    scaleOut(targetScale = 0.955f, animationSpec = fluidScaleSpring))
         }
     }
 }

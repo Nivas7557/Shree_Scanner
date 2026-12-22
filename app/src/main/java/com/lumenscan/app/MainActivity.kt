@@ -158,6 +158,8 @@ import com.lumenscan.app.ui.components.ShareInImportDialog
 import com.lumenscan.app.ui.components.SignatureStampDialog
 import com.lumenscan.app.ui.components.SrinivasAnimatedBrandLogo
 import com.lumenscan.app.ui.components.ToastTone
+import com.lumenscan.app.ui.components.TopBarTransferIndicator
+import com.lumenscan.app.ui.components.TransferController
 import com.lumenscan.app.ui.components.WhiteoutRedactDialog
 import com.lumenscan.app.ui.components.WordViewDialog
 import com.lumenscan.app.ui.components.isBinDocExpiringToday
@@ -356,6 +358,7 @@ class MainActivity : ComponentActivity() {
             var backupSavedDrive by remember { mutableStateOf(false) }
             var backupSavedMega by remember { mutableStateOf(false) }
             var backupUploadTarget by remember { mutableStateOf<String?>(null) }
+            val activeTransferFilePaths = remember { mutableSetOf<String>() }
             // Optional ⭐ Important vault unlock session (auto-locks on app background when enabled)
             var importantUnlocked by remember { mutableStateOf(!appSettings.importantLockEnabled) }
             val appLifecycleOwner = LocalLifecycleOwner.current
@@ -552,6 +555,7 @@ class MainActivity : ComponentActivity() {
 
             val toastController = rememberLumenToastController()
             val scope = rememberCoroutineScope()
+            val transferController = remember(scope) { TransferController(scope) }
 
             // Clear stale passive feedback & auto-trigger 5-sec "Did you know?" on Home & Scanner
             // (ONLY on cold launch or first open of a new day, and ONLY during first 30 days; veteran 1+ month users use manual bulb tap)
@@ -2038,7 +2042,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            // Sequentially uploads all unsynced active documents to the chosen connected cloud provider.
+            // Sequentially uploads all unsynced active documents to the chosen connected cloud provider via Transfer Center.
             fun uploadPendingDocsToCloud(target: PendingCloudTarget) {
                 if (uploadingPendingBatch) return
                 val pending = activeLibraryDocs.filter { it.driveFileId.isNullOrBlank() && it.pages.isNotEmpty() }
@@ -2047,7 +2051,14 @@ class MainActivity : ComponentActivity() {
                     return
                 }
                 val providerLabel = if (target == PendingCloudTarget.DRIVE) "Google Drive" else "MEGA Cloud"
-                scope.launch {
+                val transferId = "pending_sync_${target.name.lowercase()}"
+                transferController.enqueue(
+                    id = transferId,
+                    title = "Syncing ${pending.size} Scan(s) → $providerLabel",
+                    subtitle = "Preparing PDFs…",
+                    totalBytes = pending.size.toLong(),
+                    canPauseResume = true
+                ) { onProgress ->
                     uploadingPendingBatch = true
                     driveUploading = true
                     var uploadedCount = 0
@@ -2069,7 +2080,10 @@ class MainActivity : ComponentActivity() {
                             }
                         } else null
 
-                        for (doc in pending) {
+                        val remaining = activeLibraryDocs.filter { it.driveFileId.isNullOrBlank() && it.pages.isNotEmpty() }
+                        val totalDocs = remaining.size.coerceAtLeast(1)
+                        for ((idx, doc) in remaining.withIndex()) {
+                            onProgress(idx.toFloat() / totalDocs, idx.toLong(), "${idx + 1}/$totalDocs · ${doc.title}")
                             val pdfFile = withContext(Dispatchers.IO) {
                                 PdfUtils.exportPagesToPdfWithOptions(
                                     context = this@MainActivity,
@@ -2084,7 +2098,10 @@ class MainActivity : ComponentActivity() {
                                 PendingCloudTarget.DRIVE -> {
                                     val tok = currentDriveToken ?: break
                                     val uploaded = try {
-                                        GoogleDriveService.uploadPdf(tok, pdfFile, displayName, driveFolderId)
+                                        GoogleDriveService.uploadPdf(tok, pdfFile, displayName, driveFolderId) { sent, tot ->
+                                            val frac = ((idx + (sent.toFloat() / tot.coerceAtLeast(1L))) / totalDocs).coerceIn(0f, 1f)
+                                            onProgress(frac, (idx + 1).toLong(), "${idx + 1}/$totalDocs · ${doc.title}")
+                                        }
                                     } catch (_: GoogleDriveService.AuthExpiredException) {
                                         val refreshed = trySilentGoogleDriveRefresh(tok)
                                             ?: throw GoogleDriveService.AuthExpiredException()
@@ -2100,7 +2117,10 @@ class MainActivity : ComponentActivity() {
                                         session = session,
                                         file = pdfFile,
                                         displayName = displayName
-                                    )
+                                    ) { sent, tot ->
+                                        val frac = ((idx + (sent.toFloat() / tot.coerceAtLeast(1L))) / totalDocs).coerceIn(0f, 1f)
+                                        onProgress(frac, (idx + 1).toLong(), "${idx + 1}/$totalDocs · ${doc.title}")
+                                    }
                                     "mega:${uploaded.id}"
                                 }
                             }
@@ -2114,24 +2134,22 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
-                        showToast("Uploaded $uploadedCount of ${pending.size} pending scan(s) to $providerLabel")
+                        showToast("Uploaded $uploadedCount of ${remaining.size} pending scan(s) to $providerLabel")
                     } catch (_: GoogleDriveService.AuthExpiredException) {
                         driveToken = null
                         showToast("Google Drive session expired. Please sign in again.")
+                        throw RuntimeException("Google Drive session expired")
                     } catch (_: MegaCloudService.MegaSessionExpiredException) {
                         MegaCloudService.clearSavedSession(this@MainActivity)
                         megaSession = null
                         showToast("MEGA session expired. Please sign in again.")
-                    } catch (e: Exception) {
-                        showToast(
-                            if (uploadedCount > 0) "Uploaded $uploadedCount before error: ${e.message ?: "failed"}"
-                            else e.message ?: "$providerLabel batch upload failed"
-                        )
+                        throw RuntimeException("MEGA session expired")
                     } finally {
                         uploadingPendingBatch = false
                         driveUploading = false
                     }
                 }
+                showToast("Uploading ${pending.size} scan(s) — tap top-right progress icon")
             }
 
             // Full-screen work stages maximize space during Crop, Filter Studio & Export
@@ -2280,11 +2298,15 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
 
-                                    // Right Actions (Expiry Bin on Library + Theme Toggle)
+                                    // Right Actions (Active Transfers + Expiry Bin on Library + Theme Toggle)
                                     Row(
                                         modifier = Modifier.align(Alignment.CenterEnd),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        TopBarTransferIndicator(
+                                            controller = transferController,
+                                            darkTheme = appSettings.darkTheme
+                                        )
                                         if (activeTab == AppTab.LIBRARY) {
                                             GlowingExpiryBinAction(
                                                 trashedCount = trashedLibraryDocs.size,
@@ -4322,36 +4344,45 @@ class MainActivity : ComponentActivity() {
                             }
                             val fileName = "${AppConstants.folderName(this@MainActivity)}_${scopeTag}_$stamp.zip"
                             val modeTag = if (chosen.compressionMode == BackupCompressionMode.SMART_COMPACT) "Compact" else "Lossless"
-                            scope.launch {
+                            val buildTransferId = "backup_build_${System.currentTimeMillis()}"
+                            val exportDir = File(cacheDir, "exports").apply { mkdirs() }
+                            val outFile = File(exportDir, fileName)
+                            transferController.enqueue(
+                                id = buildTransferId,
+                                title = "Creating Backup ZIP",
+                                subtitle = "$fileName · $modeTag",
+                                totalBytes = 0L,
+                                canPauseResume = false,
+                                onCancelCleanup = { runCatching { outFile.delete() } }
+                            ) { onProgress ->
                                 backupBusy = true
                                 try {
-                                    readyBackupFile?.file?.let { old -> runCatching { old.delete() } }
-                                    val (tempFile, result) = withContext(Dispatchers.IO) {
-                                        val exportDir = File(cacheDir, "exports").apply { mkdirs() }
-                                        val outFile = File(exportDir, fileName)
-                                        val res = outFile.outputStream().use { out ->
+                                    onProgress(-1f, 0L, "Compressing scans ($modeTag)…")
+                                    readyBackupFile?.file?.let { old ->
+                                        if (old.absolutePath !in activeTransferFilePaths) runCatching { old.delete() }
+                                    }
+                                    val result = withContext(Dispatchers.IO) {
+                                        outFile.outputStream().use { out ->
                                             ScanStorage.exportBackupZip(this@MainActivity, out, appSettings, chosen)
                                         }
-                                        outFile to res
                                     }
                                     backupSavedLocal = false
                                     backupSavedDrive = false
                                     backupSavedMega = false
                                     backupUploadTarget = null
                                     readyBackupFile = ReadyBackupFile(
-                                        file = tempFile,
+                                        file = outFile,
                                         displayName = fileName,
                                         documentCount = result.documentCount,
                                         imageCount = result.imageCount,
                                         compressionLabel = modeTag
                                     )
-                                    showToast("Backup ZIP ready (${PdfUtils.formatBytes(tempFile.length())}) — choose Local or Cloud")
-                                } catch (e: Exception) {
-                                    showToast("Backup failed: ${e.message ?: "Unknown error"}")
+                                    showToast("Backup ZIP ready (${PdfUtils.formatBytes(outFile.length())}) — choose Local or Cloud")
                                 } finally {
                                     backupBusy = false
                                 }
                             }
+                            showToast("Building backup ZIP — check top-right progress icon")
                         }
                     )
                 }
@@ -4373,75 +4404,112 @@ class MainActivity : ComponentActivity() {
                             exportBackupLauncher.launch(ready.displayName)
                         },
                         onUploadGoogleDrive = {
+                            val backupFile = ready.file
+                            val backupName = ready.displayName
+                            val totalZipBytes = backupFile.length().coerceAtLeast(1L)
                             val action: (String) -> Unit = { initialToken ->
-                                scope.launch {
-                                    backupUploadTarget = "gdrive"
+                                // Dismiss blocking dialog immediately and upload via top-right Transfer Center
+                                activeTransferFilePaths.add(backupFile.absolutePath)
+                                readyBackupFile = null
+                                backupUploadTarget = null
+                                val uploadId = "backup_gdrive_${System.currentTimeMillis()}"
+                                transferController.enqueue(
+                                    id = uploadId,
+                                    title = "Backup → Google Drive",
+                                    subtitle = backupName,
+                                    totalBytes = totalZipBytes,
+                                    canPauseResume = true,
+                                    onCancelCleanup = {
+                                        activeTransferFilePaths.remove(backupFile.absolutePath)
+                                    }
+                                ) { onProgress ->
                                     try {
+                                        val tok = driveToken ?: initialToken
                                         val uploaded = try {
-                                            val folderId = GoogleDriveService.ensureLumenScanFolder(initialToken)
+                                            val folderId = GoogleDriveService.ensureLumenScanFolder(tok)
                                             GoogleDriveService.uploadPdf(
-                                                token = initialToken,
-                                                file = ready.file,
-                                                displayName = ready.displayName,
+                                                token = tok,
+                                                file = backupFile,
+                                                displayName = backupName,
                                                 folderId = folderId,
                                                 mimeType = "application/zip"
-                                            )
+                                            ) { sent, tot ->
+                                                onProgress(sent.toFloat() / tot.coerceAtLeast(1L), sent, backupName)
+                                            }
                                         } catch (_: GoogleDriveService.AuthExpiredException) {
-                                            val refreshed = trySilentGoogleDriveRefresh(initialToken)
+                                            val refreshed = trySilentGoogleDriveRefresh(tok)
                                                 ?: throw GoogleDriveService.AuthExpiredException()
                                             val folderId = GoogleDriveService.ensureLumenScanFolder(refreshed)
                                             GoogleDriveService.uploadPdf(
                                                 token = refreshed,
-                                                file = ready.file,
-                                                displayName = ready.displayName,
+                                                file = backupFile,
+                                                displayName = backupName,
                                                 folderId = folderId,
                                                 mimeType = "application/zip"
-                                            )
+                                            ) { sent, tot ->
+                                                onProgress(sent.toFloat() / tot.coerceAtLeast(1L), sent, backupName)
+                                            }
                                         }
                                         backupSavedDrive = true
-                                        showToast("Uploaded ${uploaded.name} (${PdfUtils.formatBytes(ready.file.length())}) to Google Drive")
+                                        activeTransferFilePaths.remove(backupFile.absolutePath)
+                                        showToast("Uploaded ${uploaded.name} (${PdfUtils.formatBytes(totalZipBytes)}) to Google Drive")
                                     } catch (_: GoogleDriveService.AuthExpiredException) {
                                         driveToken = null
-                                        showToast("Google Drive session expired. Please sign in again.")
-                                    } catch (e: Exception) {
-                                        showToast(e.message ?: "Google Drive backup upload failed")
-                                    } finally {
-                                        backupUploadTarget = null
+                                        throw RuntimeException("Google Drive session expired")
                                     }
                                 }
+                                showToast("Uploading backup in background — tap top-right progress icon")
                             }
                             val currentToken = driveToken
                             if (currentToken != null) action(currentToken) else promptDriveAuth(action)
                         },
                         onUploadMega = {
-                            val action: (MegaSession) -> Unit = { session ->
-                                scope.launch {
-                                    backupUploadTarget = "mega"
+                            val backupFile = ready.file
+                            val backupName = ready.displayName
+                            val totalZipBytes = backupFile.length().coerceAtLeast(1L)
+                            val action: (MegaSession) -> Unit = { initialSession ->
+                                activeTransferFilePaths.add(backupFile.absolutePath)
+                                readyBackupFile = null
+                                backupUploadTarget = null
+                                val uploadId = "backup_mega_${System.currentTimeMillis()}"
+                                transferController.enqueue(
+                                    id = uploadId,
+                                    title = "Backup → MEGA Cloud",
+                                    subtitle = backupName,
+                                    totalBytes = totalZipBytes,
+                                    canPauseResume = true,
+                                    onCancelCleanup = {
+                                        activeTransferFilePaths.remove(backupFile.absolutePath)
+                                    }
+                                ) { onProgress ->
                                     try {
+                                        val session = megaSession ?: initialSession
                                         val uploaded = MegaCloudService.uploadPdf(
                                             session = session,
-                                            file = ready.file,
-                                            displayName = ready.displayName,
+                                            file = backupFile,
+                                            displayName = backupName,
                                             mimeType = "application/zip"
-                                        )
+                                        ) { sent, tot ->
+                                            onProgress(sent.toFloat() / tot.coerceAtLeast(1L), sent, backupName)
+                                        }
                                         backupSavedMega = true
-                                        showToast("Uploaded ${uploaded.name} (${PdfUtils.formatBytes(ready.file.length())}) to MEGA Cloud")
+                                        activeTransferFilePaths.remove(backupFile.absolutePath)
+                                        showToast("Uploaded ${uploaded.name} (${PdfUtils.formatBytes(totalZipBytes)}) to MEGA Cloud")
                                     } catch (_: MegaCloudService.MegaSessionExpiredException) {
                                         MegaCloudService.clearSavedSession(this@MainActivity)
                                         megaSession = null
-                                        showToast("MEGA session expired. Please sign in again.")
-                                    } catch (e: Exception) {
-                                        showToast(e.message ?: "MEGA Cloud backup upload failed")
-                                    } finally {
-                                        backupUploadTarget = null
+                                        throw RuntimeException("MEGA session expired")
                                     }
                                 }
+                                showToast("Uploading backup in background — tap top-right progress icon")
                             }
                             val activeMega = megaSession
                             if (activeMega != null) action(activeMega) else promptMegaAuth(action)
                         },
                         onDismiss = {
-                            runCatching { ready.file.delete() }
+                            if (ready.file.absolutePath !in activeTransferFilePaths) {
+                                runCatching { ready.file.delete() }
+                            }
                             readyBackupFile = null
                             backupSavedLocal = false
                             backupSavedDrive = false

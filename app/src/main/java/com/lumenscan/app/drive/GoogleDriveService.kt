@@ -10,6 +10,8 @@ import com.google.android.gms.common.api.Scope
 import com.lumenscan.app.model.DriveFileItem
 import com.lumenscan.app.utils.AppConstants
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -264,7 +266,8 @@ object GoogleDriveService {
         file: File,
         displayName: String,
         folderId: String?,
-        mimeType: String = "application/pdf"
+        mimeType: String = "application/pdf",
+        onProgress: ((bytesSent: Long, totalBytes: Long) -> Unit)? = null
     ): DriveFileItem = withContext(Dispatchers.IO) {
         val boundary = "LumenBoundary${System.currentTimeMillis()}"
         val metadata = JSONObject().apply {
@@ -274,14 +277,16 @@ object GoogleDriveService {
                 put("parents", org.json.JSONArray().put(folderId))
             }
         }.toString()
+        val totalBytes = file.length().coerceAtLeast(1L)
 
         val fields = URLEncoder.encode("id,name,mimeType,size,modifiedTime,webViewLink", "UTF-8")
         val conn = (URL("$DRIVE_UPLOAD_API/files?uploadType=multipart&fields=$fields")
             .openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
+            setChunkedStreamingMode(64 * 1024)
             connectTimeout = 25_000
-            readTimeout = 90_000
+            readTimeout = 120_000
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("Content-Type", "multipart/related; boundary=$boundary")
         }
@@ -293,11 +298,28 @@ object GoogleDriveService {
                 out.write(metadata.toByteArray(Charsets.UTF_8))
                 out.writeBytes("\r\n--$boundary\r\n")
                 out.writeBytes("Content-Type: $mimeType\r\n\r\n")
-                file.inputStream().use { input -> input.copyTo(out, 16 * 1024) }
+                val buffer = ByteArray(32 * 1024)
+                var sent = 0L
+                var lastReported = -1L
+                val step = (totalBytes / 100L).coerceAtLeast(64L * 1024L)
+                file.inputStream().use { input ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        out.write(buffer, 0, read)
+                        sent += read
+                        if (onProgress != null && (sent - lastReported >= step || sent >= totalBytes)) {
+                            lastReported = sent
+                            onProgress(sent.coerceAtMost(totalBytes), totalBytes)
+                        }
+                    }
+                }
                 out.writeBytes("\r\n--$boundary--\r\n")
                 out.flush()
             }
 
+            currentCoroutineContext().ensureActive()
             val code = conn.responseCode
             if (code == 401) throw AuthExpiredException()
             val text = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)

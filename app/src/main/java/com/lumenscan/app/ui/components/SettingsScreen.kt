@@ -9,6 +9,9 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -1112,58 +1115,77 @@ fun SettingsScreen(
                 .padding(horizontal = 9.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .embeddedWell(darkTheme = settings.darkTheme, cornerRadius = 12.dp)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                SettingsCategory.entries.forEach { cat ->
-                    val isSelected = selectedCategory == cat
-                    val label = if (cat == SettingsCategory.DIAGNOSTICS && crashLogs.isNotEmpty()) {
-                        "${cat.label} (${crashLogs.size})"
-                    } else {
-                        cat.label
-                    }
-                    val pillMod = if (isSelected) {
-                        Modifier.raisedBevel(
-                            darkTheme = settings.darkTheme,
-                            cornerRadius = 9.dp,
-                            topColor = glossPalette.accent.copy(alpha = if (settings.darkTheme) 0.30f else 0.22f),
-                            bottomColor = glossPalette.accent.copy(alpha = if (settings.darkTheme) 0.14f else 0.10f),
-                            accentRim = glossPalette.accent,
-                            borderWidth = 0.85.dp,
-                            lipDepth = 1.4.dp
-                        )
-                    } else {
-                        Modifier.clip(RoundedCornerShape(9.dp))
-                    }
-                    Box(
-                        modifier = pillMod
-                            .minimumInteractiveComponentSize()
-                            .clickable { selectedCategory = cat }
-                            .testTag("settings_category_${cat.name.lowercase()}")
-                            .padding(horizontal = 11.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                fontSize = 12.sp
-                            ),
-                            color = if (isSelected) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SettingsCategory.entries.forEach { cat ->
+                        val isSelected = selectedCategory == cat
+                        val label = if (cat == SettingsCategory.DIAGNOSTICS && crashLogs.isNotEmpty()) {
+                            "${cat.label} (${crashLogs.size})"
+                        } else {
+                            cat.label
+                        }
+                        val textColor by animateColorAsState(
+                            targetValue = if (isSelected) {
                                 if (settings.darkTheme) Color.White else glossPalette.accentDeep
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
                             },
-                            maxLines = 1
+                            animationSpec = tween(durationMillis = 200),
+                            label = "settingsTabText_${cat.name}"
                         )
+                        val indicatorAlpha by animateFloatAsState(
+                            targetValue = if (isSelected) 1f else 0f,
+                            animationSpec = tween(durationMillis = 220),
+                            label = "settingsTabIndicator_${cat.name}"
+                        )
+                        val indicatorWidthFraction by animateFloatAsState(
+                            targetValue = if (isSelected) 1f else 0.35f,
+                            animationSpec = tween(durationMillis = 240),
+                            label = "settingsTabWidth_${cat.name}"
+                        )
+                        Column(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { selectedCategory = cat }
+                                .testTag("settings_category_${cat.name.lowercase()}")
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 12.5.sp,
+                                    letterSpacing = if (isSelected) 0.1.sp else 0.sp
+                                ),
+                                color = textColor,
+                                maxLines = 1
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width((26f * indicatorWidthFraction).dp)
+                                    .height(2.5.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(glossPalette.accent.copy(alpha = indicatorAlpha))
+                            )
+                        }
                     }
                 }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.8.dp)
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = if (settings.darkTheme) 0.09f else 0.07f))
+                )
             }
 
             Row(

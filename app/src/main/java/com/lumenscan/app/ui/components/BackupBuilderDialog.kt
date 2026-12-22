@@ -96,9 +96,12 @@ fun BackupBuilderDialog(
         ScanStorage.filterDocsForBackup(allDocuments, options)
     }
     val matchedPages = remember(matchedDocs) { matchedDocs.sumOf { it.pages.size } }
-    val estimatedBytes = remember(matchedDocs, options) {
-        ScanStorage.estimateBackupBytes(matchedDocs, options)
+    val modeEstimates = remember(matchedDocs, options.includeExpiryBin, options.includeSettings) {
+        BackupCompressionMode.entries.associateWith { mode ->
+            ScanStorage.estimateBackupBytes(matchedDocs, options.copy(compressionMode = mode))
+        }
     }
+    val estimatedBytes = modeEstimates[options.compressionMode] ?: 0L
 
     val dateFormatter = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
     val cardFill = if (darkTheme) Color(0xFF101B2E) else Color(0xFFF3F8FD)
@@ -325,8 +328,23 @@ fun BackupBuilderDialog(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            if (active) {
-                                Icon(Icons.Default.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(17.dp))
+                            val modeBytes = modeEstimates[mode] ?: 0L
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "~${PdfUtils.formatBytes(modeBytes)}",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.5.sp
+                                    ),
+                                    color = if (active) palette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                                if (active) {
+                                    Icon(Icons.Default.Check, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                                }
                             }
                         }
                     }
@@ -619,7 +637,7 @@ fun BackupReadyDestinationDialog(
                         )
                     }
                     Text(
-                        text = "Upload straight to your LumenScan folder on Google Drive or MEGA Cloud.",
+                        text = "Uploads in the background — track, pause, or cancel from the top-right progress icon.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
