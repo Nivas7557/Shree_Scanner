@@ -1337,7 +1337,7 @@ class MainActivity : ComponentActivity() {
                                         val name = cursor.getString(0).orEmpty()
                                         name.endsWith(".pdf", ignoreCase = true)
                                     } else false
-                                }
+                                } ?: false
                             }.getOrDefault(false)
 
                         if (isPdf) {
