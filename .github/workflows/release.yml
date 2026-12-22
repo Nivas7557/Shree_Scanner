@@ -275,9 +275,9 @@ jobs:
             CHANGELOG="$LOGS"
           fi
           {
-            echo "BUILD_CHANGELOG<<EOF_CHANGELOG"
+            echo "BUILD_CHANGELOG<<EOF_CHANGELOG_${GITHUB_RUN_ID}"
             printf '%s\n' "$CHANGELOG"
-            echo "EOF_CHANGELOG"
+            echo "EOF_CHANGELOG_${GITHUB_RUN_ID}"
           } >> "$GITHUB_ENV"
 
       - name: Build Signed Release APK

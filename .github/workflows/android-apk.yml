@@ -225,9 +225,15 @@ jobs:
           echo "APP_VERSION_NAME=$VER" >> "$GITHUB_ENV"
           echo "Building LumenScan v${VER} (versionCode=${RUN_NUM}, IST=${STAMP})"
 
-          echo "BUILD_CHANGELOG<<EOF_CI_CHANGELOG" >> "$GITHUB_ENV"
-          (git log -n 6 --no-merges --pretty=format:'• %s' || echo "• Latest CI build improvements") >> "$GITHUB_ENV"
-          echo "EOF_CI_CHANGELOG" >> "$GITHUB_ENV"
+          CHANGELOG_TEXT="$(git log -n 6 --no-merges --pretty=format:'• %s' 2>/dev/null || true)"
+          if [ -z "${CHANGELOG_TEXT// }" ]; then
+            CHANGELOG_TEXT="• Latest CI build improvements"
+          fi
+          {
+            echo "BUILD_CHANGELOG<<EOF_CI_CHANGELOG_${GITHUB_RUN_ID}"
+            printf '%s\n' "$CHANGELOG_TEXT"
+            echo "EOF_CI_CHANGELOG_${GITHUB_RUN_ID}"
+          } >> "$GITHUB_ENV"
 
       - name: Build Fast Release APK
         env:
