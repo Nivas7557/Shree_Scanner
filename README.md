@@ -32,10 +32,11 @@ If you have ever tried scanning an urgent ID card, exam form, or receipt on Andr
 | :--- | :---: | :---: |
 | **Price & Subscriptions** | 🟢 **100% Free Forever** | 🔴 Monthly / Yearly Paywalls |
 | **Ads & Forced Watermarks** | 🟢 **Zero Ads · Zero Watermarks** | 🔴 Frequent Ads & Watermarked PDFs |
+| **AI Quick Scan & Curved Mesh** | 🟢 **Multi-Point Curves + Split Edges** | 🔴 Basic 4-Corner Crop Only |
 | **HD PDF, OCR & Word Export** | 🟢 **Unlocked & Offline** | 🔴 Subscription-Locked |
 | **Account / Login to Scan** | 🟢 **Not Required** | 🔴 Often Mandatory |
 | **Where Your Files Live** | 🟢 **Open `DCIM/Camera/LumenScan/`** | 🔴 Locked Inside Hidden App Sandbox |
-| **Cloud Backup Freedom** | 🟢 **Phone + Google Drive + MEGA** | 🔴 Single Cloud / Paid Tier |
+| **Zero-Loss Phone Switch** | 🟢 **Full ZIP + Drive + MEGA Restore** | 🔴 Paid Cloud Lock-In |
 | **Auto-Expiring Temp Scans** | 🟢 **Built-In Live Countdown** | 🔴 Manual Cleanup Only |
 | **App Footprint** | 🟢 **~10 MB Lightweight** | 🔴 80–180 MB Bloatware |
 
@@ -43,37 +44,44 @@ If you have ever tried scanning an urgent ID card, exam form, or receipt on Andr
 
 ## 🚀 What Makes LumenScan Different
 
-Features designed specifically to solve real-world headaches you rarely find together in free Android scanners:
+Real-world capabilities rarely found together — and **never behind a paywall**:
 
-- 📂 **Zero-Hiding Storage (`DCIM/Camera/LumenScan/`):** Unlike apps that lock scans inside private directories, LumenScan keeps `Raw/`, `Scans/`, `Index/`, and `Cache/` completely visible in your Phone File Manager. Your files stay yours.
-- 📐 **Curved-Page Dewarp & Magnetic Edge Snap:** Multi-point mesh straightening flattens curved book pages and tilted rows, while magnetic handles lock effortlessly onto detected paper edges.
-- ⏳ **Smart Auto-Expiring Short-Term Scans:** Scanning a one-time courier slip, ticket, or utility bill? Tag it **Short-Term** with a live countdown so it automatically moves to the **Expiry Bin** (with optional 24-hour alerts) instead of cluttering your library.
-- ☁️ **Zero-Waste Dual-Cloud Backups (`Smart Compact` vs `Lossless Full`):** Preview the exact estimated backup size *before* creating any archive. Archives are built only after you pick your destination — **Phone Storage**, **Google Drive**, or **MEGA Encrypted Cloud** (`LumenScan/Backups/`) — with one-tap restore across any source.
-- 🎯 **Portal-Ready Target-KB PDFs + Searchable OCR:** Compress exports to exact portal limits (`< 100 KB`, `< 200 KB`, `< 500 KB`, `< 1 MB`), embed an invisible searchable text layer inside PDFs, or convert pages to editable **Word (`.docx`)** — completely offline.
-- 🎨 **One-Handed Studio UI (Gradient Glass or Solid Matte):** Thumb-zone bottom controls, **Dark & Light** modes, **4 fresh color palettes**, and an instant **Gradient / Solid** toggle, plus a Home Screen Widget, Quick Settings Tile, and Pause/Resume/Cancel background transfers.
+- 🤖 **AI Quick Scan + Live Pro Camera:** Choose **AI Quick Scan** for instant hands-free document detection and auto-capture, or **Live Pro Camera** with selectable MP resolution and continuous multi-page shooting.
+- 📐 **Multi-Point Curved Edge Mesh (Beyond 4 Corners):** Most scanners only give you 4 rigid corners. LumenScan lets you **+ Split** any edge into multiple curve points, switch individual segments between **Auto / Straight / Curve**, toggle **Magnetic Edge Snap**, flatten **curved book spines**, and tweak **0.1° Fine Straighten + Flatbed Dewarp**.
+- 🔄 **Import from Other Scanner Apps & Zero-Loss Phone Switch:**
+  - **Bring Existing Scans:** Auto-detects public PDF/scan folders from other scanner apps (CamScanner, Adobe Scan, Microsoft Lens, TapScanner, etc.) with duplicate protection, lets you link custom folders, or accept direct **Share / Open With** from any app.
+  - **Never Lose Data When Changing Phones:** One-tap **Backup & Restore** (`Smart Compact` ~50% smaller or `Lossless Full`) saves **all scans, folders, tags, expiry timers, E-Signature & preferences** to Phone Storage, **Google Drive**, or **MEGA** (`LumenScan/Backups/`).
+- 📂 **Zero-Hiding Storage (`DCIM/Camera/LumenScan/`):** Unlike apps that trap your scans inside private sandboxes, LumenScan keeps `Raw/`, `Scans/`, `Index/`, and `Cache/` completely browsable in your File Manager.
+- ⏳ **Smart Auto-Expiring Short-Term Scans:** Tag temporary receipts, courier slips, or tickets as **Short-Term** with a live countdown so they auto-move to the **Expiry Bin** (with optional 24-hour alerts).
+- 🎯 **Portal-Ready Target-KB PDFs + Searchable OCR + Word:** Compress PDFs to exact portal limits (`< 100 KB`, `< 200 KB`, `< 500 KB`, `< 1 MB`), embed an invisible searchable OCR text layer, or convert pages to editable **Word (`.docx`)** — 100% offline.
+- 🎨 **One-Handed Studio UI (Gradient Glass or Solid Matte):** Thumb-zone navigation, **Dark & Light** modes, **4 fresh color palettes**, an instant **Gradient / Solid** switch, Home Screen Widget, Quick Settings Tile, and Pause/Resume/Cancel live transfers.
+
+> [!NOTE]
+> **Switching from an app that hides scans in its private sandbox?**
+> Android's OS security blocks *any* external app from directly reading inside another app's private `/Android/data/` sandbox. If your old scanner locks files there, simply tap **Share** or **Save to Device / Documents** once inside that app to bring them into LumenScan — from there onward, your files stay **100% open** and portable forever.
 
 ---
 
 ## 🛠 Everyday Document Tools
 
-- **Pro Filters & Capture:** Multi-page continuous camera, selectable MP capture resolution, shadow cleanup, and **Printer Pro / Magic Color / B&W Crisp / Grayscale / Ink Saver** filters.
+- **Pro Filters & Real-Time Intensity:** **Printer Pro**, **Magic Color** (preserves blue ink & stamps), **B&W Crisp**, **Grayscale**, **Ink Saver**, and **Original** with smooth live adjustments.
 - **ID Merge, Sign & Redact:** Front-and-back **ID Card Merge**, reusable **E-Signature** stamp, whiteout privacy redaction, custom watermarks, and **PDF password encryption**.
-- **Vault & Organization:** Protect sensitive records in **Important** (optional fingerprint/PIN lock), organize into custom folders & tags, import directly from linked device folders, and run **Clean Unused / Clear Cache** anytime.
+- **Vault & Organization:** Lock sensitive IDs inside **Important** (fingerprint/PIN), organize with custom folders & tags, and clean unused raw files or export cache in one tap.
 
 ---
 
 ## ⚡ How to Use
 
-1. **Scan or Import:** Tap **Scanner**, launch from the **Home Screen Widget / Quick Tile**, or share PDFs and photos directly into LumenScan from any app.
-2. **Refine & Sign:** Adjust corner/curve handles with magnetic snap, apply a clarity filter, merge ID sides, redact private numbers, or stamp your signature.
-3. **Organize Smartly:** Lock critical IDs inside **Important** and keep temporary receipts in **Short-Term** so they clean themselves up automatically.
-4. **Export or Back Up:** Share as **PDF / DOCX / JPG / ZIP**, or open **Settings → Storage** to back up and restore via your Phone, Google Drive, or MEGA.
+1. **Scan, AI Capture, or Import:** Tap **Scanner** (Live Pro or **AI Quick Scan**), launch from the **Widget / Quick Tile**, auto-import scanner folders, or **Share** PDFs/photos into LumenScan.
+2. **Shape Curves & Enhance:** Drag corners, **+ Split** curved book edges, toggle **Straight / Curve / Snap**, and pick a clarity filter, ID merge, signature, or redaction.
+3. **Organize Smartly:** Protect vital records in **Important** and put temporary slips in **Short-Term** for automatic cleanup.
+4. **Export or Migrate Safely:** Share as **PDF / DOCX / JPG / ZIP**, or use **Settings → Storage → Backup ZIP** (Phone, Google Drive, or MEGA) before switching phones.
 
 ---
 
 ## 📁 Your Files & Storage
 
-When visible storage access is enabled in **Settings → Storage**, everything is cleanly organized and browsable in your File Manager:
+When visible storage access is enabled in **Settings → Storage**, everything stays open and browsable in your File Manager:
 
 ```text
 Internal Storage/DCIM/Camera/LumenScan/
@@ -83,14 +91,14 @@ Internal Storage/DCIM/Camera/LumenScan/
 └── Cache/    # Temporary export cache (auto-cleaned)
 ```
 
-Cloud backups on both **Google Drive** and **MEGA** are neatly stored under **`LumenScan/Backups/`**.
+Cloud backups on both **Google Drive** and **MEGA** live under **`LumenScan/Backups/`** — ready for one-tap restore on any new phone.
 
 ---
 
 ## 🔄 Installation & Updates
 
 1. Download the latest APK from **[GitHub Releases](../../releases)** and install on **Android 7.0+**.
-2. Pick your preferred update mode in **Settings → App Updates**:
+2. Pick your update preference in **Settings → App Updates**:
    - 🟢 **Stable** — notifies only for new stable releases (`v1.0.x`, `v2.0.x`).
    - 🟡 **Beta** — notifies for both beta (`v1.b1.x`) and stable releases.
    - ⚪ **Off** — checks only when you tap **Check Now**.
@@ -108,7 +116,7 @@ Cloud backups on both **Google Drive** and **MEGA** are neatly stored under **`L
 
 - 🚫 **Zero ads, trackers, telemetry, or analytics servers.**
 - 📱 **100% on-device processing:** Scanning, dewarping, OCR, PDF encryption, and `.docx` conversion run locally.
-- 🔑 **Strict least-privilege permissions:** Only **Camera** (scanning), **Biometric** (optional vault lock), **Notifications** (optional reminders & transfer progress), **Internet** (optional cloud sync & update checks), and **All-Files Access** (optional, for visible `DCIM/Camera/LumenScan/` storage).
+- 🔑 **Strict least-privilege permissions:** Only **Camera** (scanning), **Biometric** (optional vault lock), **Notifications** (optional reminders & transfer progress), **Internet** (optional cloud sync & update checks), and **All-Files Access** (optional, for visible `DCIM/Camera/LumenScan/` storage & public scanner folder import).
 
 ---
 
