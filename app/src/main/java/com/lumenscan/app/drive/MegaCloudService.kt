@@ -69,10 +69,20 @@ data class MegaQuotaInfo(
     val totalBytes: Long
 )
 
+data class MegaFolderNode(
+    val id: String,
+    val name: String,
+    val parentId: String,
+    val modifiedTime: String,
+    val childFolderCount: Int = 0,
+    val childFileCount: Int = 0
+)
+
 data class MegaCloudSnapshot(
     val rootHandle: String?,
     val lumenFolderHandle: String?,
-    val files: List<MegaFileNode>
+    val files: List<MegaFileNode>,
+    val folders: List<MegaFolderNode> = emptyList()
 )
 
 /**
@@ -323,6 +333,9 @@ object MegaCloudService {
         }.getOrNull()
     }
 
+    suspend fun fetchFullCloudTree(session: MegaSession): MegaCloudSnapshot =
+        fetchCloudSnapshot(session = session, folderOnly = false, searchQuery = "")
+
     suspend fun fetchCloudSnapshot(
         session: MegaSession,
         folderOnly: Boolean,
@@ -335,14 +348,14 @@ object MegaCloudService {
             }
         )
         val res = postMegaApi(req, session.sid).getJSONObject(0)
-        val nodes = res.optJSONArray("f") ?: return@withContext MegaCloudSnapshot(null, null, emptyList())
+        val nodes = res.optJSONArray("f") ?: return@withContext MegaCloudSnapshot(null, null, emptyList(), emptyList())
 
         var rootHandle: String? = null
         var lumenFolderHandle: String? = null
         val trashHandles = HashSet<String>()
         val parentMap = HashMap<String, String>()
 
-        // Pass 1: Locate Cloud Drive root (t=2), Rubbish Bin (t=4), and LumenScan folder
+        // Pass 1: Locate Cloud Drive root (t=2), Rubbish Bin (t=4), and parent map
         for (i in 0 until nodes.length()) {
             val n = nodes.optJSONObject(i) ?: continue
             val handle = n.optString("h")
@@ -369,33 +382,48 @@ object MegaCloudService {
             return false
         }
 
-        // Find existing LumenScan folder under Cloud Drive root
-        if (rootHandle != null) {
-            for (i in 0 until nodes.length()) {
-                val n = nodes.optJSONObject(i) ?: continue
-                if (n.optInt("t", -1) != 1) continue
-                if (n.optString("p") != rootHandle) continue
-                val keyPart = n.optString("k").substringAfter(':', "")
-                val attrStr = n.optString("a")
-                if (keyPart.isBlank() || attrStr.isBlank()) continue
-                val folderName = runCatching {
-                    val encKey = b64UrlDecode(keyPart)
-                    if (encKey.size != 16) return@runCatching null
-                    val folderKey = aesEcbDecrypt(encKey, session.masterKey)
-                    decryptAttributesName(attrStr, folderKey)
-                }.getOrNull()
-                if (folderName.equals(FOLDER_NAME, ignoreCase = true)) {
-                    lumenFolderHandle = n.optString("h")
-                    break
-                }
-            }
-        }
-
-        // Pass 2: Decrypt matching PDF & Image file nodes
-        val queryLower = searchQuery.trim().lowercase(Locale.US)
         val isoFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }
+
+        // Pass 2: Decrypt all non-trashed folder nodes (t=1)
+        val rawFolders = mutableListOf<MegaFolderNode>()
+        val folderChildCounts = HashMap<String, Int>()
+        val fileChildCounts = HashMap<String, Int>()
+
+        for (i in 0 until nodes.length()) {
+            val n = nodes.optJSONObject(i) ?: continue
+            if (n.optInt("t", -1) != 1) continue
+            val handle = n.optString("h")
+            val parent = n.optString("p")
+            if (handle.isBlank() || isInsideTrash(handle)) continue
+            val keyPart = n.optString("k").substringAfter(':', "")
+            val attrStr = n.optString("a")
+            if (keyPart.isBlank() || attrStr.isBlank()) continue
+            val folderName = runCatching {
+                val encKey = b64UrlDecode(keyPart)
+                if (encKey.size != 16) return@runCatching null
+                val folderKey = aesEcbDecrypt(encKey, session.masterKey)
+                decryptAttributesName(attrStr, folderKey)
+            }.getOrNull() ?: continue
+            if (parent == rootHandle && folderName.equals(FOLDER_NAME, ignoreCase = true)) {
+                lumenFolderHandle = handle
+            }
+            val tsSec = n.optLong("ts", 0L)
+            val modified = if (tsSec > 0L) isoFmt.format(Date(tsSec * 1000L)) else ""
+            rawFolders.add(
+                MegaFolderNode(
+                    id = handle,
+                    name = folderName,
+                    parentId = parent,
+                    modifiedTime = modified
+                )
+            )
+            folderChildCounts[parent] = (folderChildCounts[parent] ?: 0) + 1
+        }
+
+        // Pass 3: Decrypt matching PDF, Image & Backup ZIP file nodes (t=0)
+        val queryLower = searchQuery.trim().lowercase(Locale.US)
         val fileNodes = mutableListOf<MegaFileNode>()
 
         for (i in 0 until nodes.length()) {
@@ -420,7 +448,7 @@ object MegaCloudService {
                 }
                 val nonce = rawKey.copyOfRange(16, 24)
                 val name = decryptAttributesName(attrStr, aesKey) ?: return@runCatching null
-                val mime = inferMimeType(name) ?: return@runCatching null
+                val mime = SupportedCloudFiles.inferSupportedMimeType(name) ?: return@runCatching null
                 if (queryLower.isNotEmpty() && !name.lowercase(Locale.US).contains(queryLower)) {
                     return@runCatching null
                 }
@@ -445,15 +473,59 @@ object MegaCloudService {
 
             if (parsed != null) {
                 fileNodes.add(parsed)
+                fileChildCounts[parent] = (fileChildCounts[parent] ?: 0) + 1
             }
         }
 
-        // Sort newest first by ISO timestamp
-        fileNodes.sortByDescending { it.item.modifiedTime }
+        // Normalize parentId for any valid non-trashed shared/inbox node so the tree never orphans items
+        val knownFolderIds = rawFolders.mapTo(HashSet()) { it.id }
+        val normalizedFolders = rawFolders.map { folder ->
+            val resolvedParent = if (rootHandle != null &&
+                folder.parentId != rootHandle &&
+                folder.parentId !in knownFolderIds
+            ) {
+                rootHandle
+            } else {
+                folder.parentId
+            }
+            if (resolvedParent == folder.parentId) folder else folder.copy(parentId = resolvedParent)
+        }
+        val normalizedFiles = fileNodes.map { node ->
+            val resolvedParent = if (rootHandle != null &&
+                node.parentId != rootHandle &&
+                node.parentId !in knownFolderIds
+            ) {
+                rootHandle
+            } else {
+                node.parentId
+            }
+            if (resolvedParent == node.parentId) node else node.copy(parentId = resolvedParent)
+        }
+
+        val normFolderCounts = HashMap<String, Int>()
+        normalizedFolders.forEach { f ->
+            normFolderCounts[f.parentId] = (normFolderCounts[f.parentId] ?: 0) + 1
+        }
+        val normFileCounts = HashMap<String, Int>()
+        normalizedFiles.forEach { f ->
+            normFileCounts[f.parentId] = (normFileCounts[f.parentId] ?: 0) + 1
+        }
+
+        val enrichedFolders = normalizedFolders
+            .map { folder ->
+                folder.copy(
+                    childFolderCount = normFolderCounts[folder.id] ?: 0,
+                    childFileCount = normFileCounts[folder.id] ?: 0
+                )
+            }
+            .sortedBy { it.name.lowercase(Locale.US) }
+
+        val sortedFiles = normalizedFiles.sortedByDescending { it.item.modifiedTime }
         MegaCloudSnapshot(
             rootHandle = rootHandle,
             lumenFolderHandle = lumenFolderHandle,
-            files = fileNodes
+            files = sortedFiles,
+            folders = enrichedFolders
         )
     }
 
@@ -709,7 +781,8 @@ object MegaCloudService {
 
     private suspend fun postMegaApi(commands: JSONArray, sid: String?): JSONArray {
         var attempt = 0
-        var activeHashcash = lastSolvedHashcash
+        var hashcashAttempts = 0
+        var activeHashcash: String? = null
         while (true) {
             attempt++
             val seq = seqCounter.incrementAndGet()
@@ -745,8 +818,9 @@ object MegaCloudService {
                 conn.disconnect()
             }
 
-            // Automatic bypass for MEGA HTTP 402 anti-bot challenge
-            if (code == 402 && !challengeHeader.isNullOrBlank() && attempt <= 2) {
+            // Automatic bypass for MEGA HTTP 402 anti-bot challenge (always solve fresh challenge)
+            if (code == 402 && !challengeHeader.isNullOrBlank() && hashcashAttempts < 3) {
+                hashcashAttempts++
                 val solution = withContext(Dispatchers.Default) {
                     solveHashcashChallenge(challengeHeader)
                 }
@@ -759,7 +833,7 @@ object MegaCloudService {
 
             if (code !in 200..299) {
                 if (code == 402) {
-                    throw RuntimeException("MEGA anti-bot verification required. Please log into mega.nz in your web browser once, then try connecting again.")
+                    throw RuntimeException("MEGA security check did not complete. Please sign in once at mega.nz in your browser, then retry.")
                 }
                 throw RuntimeException("MEGA network error (HTTP $code). Check your internet connection.")
             }
@@ -908,17 +982,8 @@ object MegaCloudService {
         return b64UrlEncode(cipher.doFinal(padded))
     }
 
-    private fun inferMimeType(name: String): String? {
-        val lower = name.lowercase(Locale.US)
-        return when {
-            lower.endsWith(".pdf") -> "application/pdf"
-            lower.endsWith(".zip") -> "application/zip"
-            lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
-            lower.endsWith(".png") -> "image/png"
-            lower.endsWith(".webp") -> "image/webp"
-            else -> null
-        }
-    }
+    private fun inferMimeType(name: String): String? =
+        SupportedCloudFiles.inferSupportedMimeType(name)
 
     private fun aesEcbDecrypt(data: ByteArray, key: ByteArray): ByteArray {
         val cipher = Cipher.getInstance("AES/ECB/NoPadding").apply {

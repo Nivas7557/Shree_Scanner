@@ -138,6 +138,88 @@ object GoogleDriveService {
         created.getString("id")
     }
 
+    private const val FOLDER_MIME = "application/vnd.google-apps.folder"
+
+    suspend fun listFolderContents(
+        token: String,
+        parentId: String?,
+        searchQuery: String
+    ): List<DriveFileItem> = withContext(Dispatchers.IO) {
+        val filters = mutableListOf("trashed=false")
+        if (searchQuery.isNotBlank()) {
+            val safe = searchQuery.trim().replace("\\", "\\\\").replace("'", "\\'")
+            filters.add("name contains '$safe'")
+        } else if (!parentId.isNullOrBlank()) {
+            filters.add("'$parentId' in parents")
+        } else {
+            filters.add("'root' in parents")
+        }
+
+        val q = URLEncoder.encode(filters.joinToString(" and "), "UTF-8")
+        val fields = URLEncoder.encode("files(id,name,mimeType,size,modifiedTime,webViewLink)", "UTF-8")
+        val res = requestJson(
+            url = "$DRIVE_API/files?q=$q&orderBy=folder,modifiedTime%20desc&pageSize=120&fields=$fields",
+            token = token,
+            method = "GET"
+        )
+        val arr = res.optJSONArray("files") ?: return@withContext emptyList()
+        val results = mutableListOf<DriveFileItem>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val name = o.getString("name")
+            val rawMime = o.optString("mimeType", "application/octet-stream")
+            if (rawMime == FOLDER_MIME) {
+                results.add(
+                    DriveFileItem(
+                        id = o.getString("id"),
+                        name = name,
+                        mimeType = FOLDER_MIME,
+                        sizeBytes = 0L,
+                        modifiedTime = o.optString("modifiedTime", ""),
+                        webViewLink = o.optString("webViewLink").ifBlank { null }
+                    )
+                )
+            } else {
+                val supportedMime = SupportedCloudFiles.inferSupportedMimeType(name, rawMime) ?: continue
+                results.add(
+                    DriveFileItem(
+                        id = o.getString("id"),
+                        name = name,
+                        mimeType = supportedMime,
+                        sizeBytes = o.optString("size", "0").toLongOrNull() ?: 0L,
+                        modifiedTime = o.optString("modifiedTime", ""),
+                        webViewLink = o.optString("webViewLink").ifBlank { null }
+                    )
+                )
+            }
+        }
+        results
+    }
+
+    suspend fun listTopLevelFolders(token: String): List<DriveFileItem> = withContext(Dispatchers.IO) {
+        val q = URLEncoder.encode(
+            "trashed=false and mimeType='$FOLDER_MIME' and 'root' in parents",
+            "UTF-8"
+        )
+        val fields = URLEncoder.encode("files(id,name,mimeType,modifiedTime)", "UTF-8")
+        val res = requestJson(
+            url = "$DRIVE_API/files?q=$q&orderBy=name&pageSize=100&fields=$fields",
+            token = token,
+            method = "GET"
+        )
+        val arr = res.optJSONArray("files") ?: return@withContext emptyList()
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            DriveFileItem(
+                id = o.getString("id"),
+                name = o.getString("name"),
+                mimeType = FOLDER_MIME,
+                sizeBytes = 0L,
+                modifiedTime = o.optString("modifiedTime", "")
+            )
+        }
+    }
+
     suspend fun listFiles(
         token: String,
         folderOnly: Boolean,

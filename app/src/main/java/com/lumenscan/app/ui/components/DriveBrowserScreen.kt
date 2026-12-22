@@ -4,16 +4,16 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,34 +23,28 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PersonAdd
-import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Restore
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -75,6 +69,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,28 +83,39 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import com.lumenscan.app.drive.CloudAccessConfig
+import com.lumenscan.app.drive.CloudAccessPrefs
+import com.lumenscan.app.drive.CloudDocumentReader
+import com.lumenscan.app.drive.CloudFileCategory
 import com.lumenscan.app.drive.DriveAccountInfo
 import com.lumenscan.app.drive.GoogleDriveService
 import com.lumenscan.app.drive.MegaCloudService
+import com.lumenscan.app.drive.MegaCloudSnapshot
 import com.lumenscan.app.drive.MegaFileNode
+import com.lumenscan.app.drive.MegaFolderNode
 import com.lumenscan.app.drive.MegaQuotaInfo
 import com.lumenscan.app.drive.MegaSession
+import com.lumenscan.app.drive.ParsedCloudDocumentPreview
+import com.lumenscan.app.drive.SupportedCloudFiles
 import com.lumenscan.app.model.CloudProvider
 import com.lumenscan.app.model.DriveFileItem
-import com.lumenscan.app.ui.theme.GlossPanel
-import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
 import com.lumenscan.app.utils.PdfUtils
+import com.lumenscan.app.utils.ScanStorage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 enum class DriveAuthMode {
     AUTOMATIC,
@@ -117,10 +123,11 @@ enum class DriveAuthMode {
 }
 
 private val MegaCrimson = Color(0xFFD9272E)
+private const val GOOGLE_FOLDER_MIME = "application/vnd.google-apps.folder"
 
 /**
- * Direct Google Drive sign-in panel (Primary 1-tap Play Services sign-in using free public-ready `drive.file` scope,
- * optional manual email/token sign-in, and automatic SHA-1 diagnostics when Error 8 / 10 / 28444 occurs).
+ * Clean, compact Google Drive sign-in panel (1-tap Play Services auth, manual email/token mode,
+ * and expandable SHA-1 / OAuth console diagnostics).
  */
 @Composable
 fun DriveConnectPanel(
@@ -141,7 +148,10 @@ fun DriveConnectPanel(
     var manualEmail by remember { mutableStateOf("") }
     var manualToken by remember { mutableStateOf("") }
     var showManualSetupGuide by remember { mutableStateOf(false) }
-    val appSha1 = remember { GoogleDriveService.getAppSigningSha1(context) ?: "0A:81:39:5F:2A:57:C3:98:C1:5C:BB:F5:87:FB:92:44:7B:1C:B7:FC" }
+    val appSha1 = remember {
+        GoogleDriveService.getAppSigningSha1(context)
+            ?: "0A:81:39:5F:2A:57:C3:98:C1:5C:BB:F5:87:FB:92:44:7B:1C:B7:FC"
+    }
 
     val isConfigErrorDetected = remember(authError) {
         val msg = authError.orEmpty()
@@ -157,43 +167,55 @@ fun DriveConnectPanel(
             msg.contains("Setup Required", ignoreCase = true)
     }
     val needsOAuthRegistrationHelp = showManualSetupGuide || isConfigErrorDetected
+    val panelSurface = if (darkTheme) Color.White.copy(alpha = 0.045f) else Color.White.copy(alpha = 0.85f)
 
-    GlossPanel(darkTheme = darkTheme, modifier = modifier.fillMaxWidth()) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = panelSurface,
+        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f))
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(50.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(LumenSky.copy(alpha = 0.16f)),
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(LumenSky.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     Icons.Default.Cloud,
                     contentDescription = null,
                     tint = LumenSky,
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(26.dp)
                 )
             }
-            Text(
-                text = "Direct Google Drive",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-            )
-            Text(
-                text = "Connect your Google account directly to sync your private LumenScan folder with silent auto-refresh.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "Google Drive",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+                Text(
+                    text = "Sync and browse your LumenScan folder & PDFs",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
             ) {
                 FilterChip(
                     selected = mode == DriveAuthMode.AUTOMATIC,
@@ -203,7 +225,7 @@ fun DriveConnectPanel(
                         Icon(
                             Icons.Default.AccountCircle,
                             contentDescription = null,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 )
@@ -215,7 +237,7 @@ fun DriveConnectPanel(
                         Icon(
                             Icons.Default.Email,
                             contentDescription = null,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 )
@@ -226,7 +248,10 @@ fun DriveConnectPanel(
                     enabled = !authBusy,
                     onClick = onConnectAutomatic,
                     colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
-                    modifier = Modifier.fillMaxWidth()
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
                 ) {
                     if (authBusy) {
                         CircularProgressIndicator(
@@ -241,21 +266,26 @@ fun DriveConnectPanel(
                             tint = Color.White,
                             modifier = Modifier.size(18.dp)
                         )
-                        Text(" Connect Google Drive", color = Color.White)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Connect Google Drive", color = Color.White, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 if (onPickDeviceAccount != null) {
                     OutlinedButton(
                         enabled = !authBusy,
                         onClick = onPickDeviceAccount,
-                        modifier = Modifier.fillMaxWidth()
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
                     ) {
                         Icon(
                             Icons.Default.Email,
                             contentDescription = null,
                             modifier = Modifier.size(17.dp)
                         )
-                        Text("  Choose Google Account on Phone")
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Choose Account on Phone")
                     }
                 }
             } else {
@@ -265,7 +295,10 @@ fun DriveConnectPanel(
                     label = { Text("Google Account Email") },
                     placeholder = { Text("name@gmail.com") },
                     leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Done),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Email,
+                        imeAction = ImeAction.Done
+                    ),
                     keyboardActions = KeyboardActions(
                         onDone = {
                             if (!authBusy && manualEmail.trim().contains("@")) {
@@ -274,6 +307,7 @@ fun DriveConnectPanel(
                         }
                     ),
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Row(
@@ -284,13 +318,18 @@ fun DriveConnectPanel(
                         enabled = !authBusy && manualEmail.trim().contains("@"),
                         onClick = { onConnectManualEmail(manualEmail.trim()) },
                         colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
-                        modifier = Modifier.weight(1f)
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
                     ) {
                         Text("Connect Email", color = Color.White, maxLines = 1)
                     }
                     OutlinedButton(
                         enabled = !authBusy,
-                        onClick = onAddDeviceAccount
+                        onClick = onAddDeviceAccount,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.height(48.dp)
                     ) {
                         Icon(
                             Icons.Default.PersonAdd,
@@ -300,7 +339,10 @@ fun DriveConnectPanel(
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f)
+                )
 
                 OutlinedTextField(
                     value = manualToken,
@@ -317,12 +359,16 @@ fun DriveConnectPanel(
                         }
                     ),
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedButton(
                     enabled = !authBusy && manualToken.trim().length > 12,
                     onClick = { onConnectManualToken(manualToken.trim()) },
-                    modifier = Modifier.fillMaxWidth()
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
                 ) {
                     Text(if (authBusy) "Verifying token…" else "Connect with Access Token")
                 }
@@ -331,8 +377,7 @@ fun DriveConnectPanel(
             if (!authError.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = LumenRose.copy(alpha = 0.14f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, LumenRose.copy(alpha = 0.45f)),
+                    color = LumenRose.copy(alpha = 0.11f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -344,7 +389,9 @@ fun DriveConnectPanel(
                             Icons.Default.Info,
                             contentDescription = null,
                             tint = LumenRose,
-                            modifier = Modifier.size(18.dp).padding(top = 1.dp)
+                            modifier = Modifier
+                                .size(17.dp)
+                                .padding(top = 1.dp)
                         )
                         Text(
                             text = authError,
@@ -361,124 +408,72 @@ fun DriveConnectPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (darkTheme) Color(0xFF0F172A) else Color(0xFFF1F5F9)
-                        )
-                        .border(1.dp, LumenSky.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
-                        .padding(14.dp),
+                        .background(LumenSky.copy(alpha = 0.08f))
+                        .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Google Cloud Console 1-Time Setup (Android OAuth Client):",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        text = "OAuth Client Setup Details",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = LumenSky
                     )
-                    Text(
-                        text = "1. Enable 'Google Drive API' in Google Cloud Console.\n" +
-                            "2. OAuth Consent Screen → Add scope 'drive.file' (Free).\n" +
-                            "3. Credentials → Create 'OAuth client ID' → Application type 'Android'.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    // Package Name Row with Copy
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.Black.copy(alpha = 0.22f))
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Package Name:",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = context.packageName,
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = LumenSky
-                            )
-                        }
-                        IconButton(onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("Package Name", context.packageName))
+                    KeyCopyRow(
+                        label = "Package Name",
+                        value = context.packageName,
+                        onCopy = {
+                            copyToClipboard(context, "Package Name", context.packageName)
                             onCopyFeedback("Copied package name: ${context.packageName}")
-                        }) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy Package Name", tint = LumenSky, modifier = Modifier.size(18.dp))
                         }
-                    }
-
-                    // SHA-1 Fingerprint Row with Copy
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color.Black.copy(alpha = 0.22f))
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Installed APK SHA-1 Fingerprint:",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = appSha1,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                color = LumenSky,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("LumenScan SHA-1", appSha1))
+                    )
+                    KeyCopyRow(
+                        label = "APK SHA-1 Fingerprint",
+                        value = appSha1,
+                        onCopy = {
+                            copyToClipboard(context, "LumenScan SHA-1", appSha1)
                             onCopyFeedback("Copied APK SHA-1 fingerprint")
-                        }) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy SHA-1", tint = LumenSky, modifier = Modifier.size(18.dp))
                         }
-                    }
-
+                    )
                     OutlinedButton(
                         onClick = {
                             runCatching {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://console.cloud.google.com/apis/credentials"))
-                                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                val intent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://console.cloud.google.com/apis/credentials")
+                                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
                                 context.startActivity(intent)
                             }.onFailure {
                                 onCopyFeedback("Open console.cloud.google.com in browser")
                             }
                         },
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(17.dp))
-                        Spacer(modifier = Modifier.size(6.dp))
-                        Text("Open Google Cloud Console Credentials")
+                        Icon(
+                            Icons.Default.OpenInBrowser,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Open Cloud Console", maxLines = 1)
                     }
-
-                    Text(
-                        text = "Tip: Don't want to set up Google Cloud? Switch to MEGA Cloud below (20 GB Free with zero setup) or share scans to Google Drive via Phone File Picker!",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             } else {
-                TextButton(
-                    onClick = { showManualSetupGuide = true }
-                ) {
-                    Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(16.dp), tint = LumenSky)
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Text("Google Cloud Setup Guide & SHA-1 Keys", color = LumenSky, fontSize = 12.sp)
+                TextButton(onClick = { showManualSetupGuide = true }) {
+                    Icon(
+                        Icons.Default.Info,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                        tint = LumenSky
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("OAuth Setup & SHA-1 Keys", color = LumenSky, fontSize = 12.sp)
                 }
             }
 
-            HorizontalDivider(modifier = Modifier.padding(top = 2.dp))
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+            )
 
             TextButton(onClick = onOpenSystemDrivePicker) {
                 Icon(
@@ -486,14 +481,54 @@ fun DriveConnectPanel(
                     contentDescription = null,
                     modifier = Modifier.size(16.dp)
                 )
-                Text("  Or import once via Phone File Picker")
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Import via Phone File Picker")
             }
         }
     }
 }
 
+@Composable
+private fun KeyCopyRow(
+    label: String,
+    value: String,
+    onCopy: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+            .padding(start = 10.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = LumenSky,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(onClick = onCopy) {
+            Icon(
+                Icons.Default.ContentCopy,
+                contentDescription = "Copy $label",
+                tint = LumenSky,
+                modifier = Modifier.size(17.dp)
+            )
+        }
+    }
+}
+
 /**
- * Direct End-to-End Encrypted MEGA Cloud sign-in panel (Zero Console / Zero SHA-1 setup — works immediately for every user).
+ * Clean, compact MEGA Cloud sign-in panel (zero heavy borders, keyboard-safe with Done action).
  */
 @Composable
 fun MegaConnectPanel(
@@ -508,21 +543,27 @@ fun MegaConnectPanel(
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var mfaCode by remember { mutableStateOf("") }
+    val panelSurface = if (darkTheme) Color.White.copy(alpha = 0.045f) else Color.White.copy(alpha = 0.85f)
 
-    GlossPanel(darkTheme = darkTheme, modifier = modifier.fillMaxWidth()) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = panelSurface,
+        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f))
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(11.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(50.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MegaCrimson.copy(alpha = 0.16f)),
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(MegaCrimson.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -531,15 +572,21 @@ fun MegaConnectPanel(
                     color = MegaCrimson
                 )
             }
-            Text(
-                text = "Direct MEGA Cloud",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-            )
-            Text(
-                text = "20 GB free end-to-end encrypted storage. Works directly for every user with zero external setup.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "MEGA Cloud",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+                Text(
+                    text = "End-to-end encrypted folders & document backups",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
 
             val canConnect = !authBusy && email.trim().contains("@") && password.isNotEmpty() &&
                 (!mfaRequired || mfaCode.length >= 6)
@@ -547,18 +594,22 @@ fun MegaConnectPanel(
             OutlinedTextField(
                 value = email,
                 onValueChange = { email = it },
-                label = { Text("MEGA Account Email") },
+                label = { Text("Email") },
                 placeholder = { Text("you@example.com") },
                 leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Email,
+                    imeAction = ImeAction.Next
+                ),
                 singleLine = true,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             )
 
             OutlinedTextField(
                 value = password,
                 onValueChange = { password = it },
-                label = { Text("MEGA Password") },
+                label = { Text("Password") },
                 leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                 trailingIcon = {
                     IconButton(onClick = { showPassword = !showPassword }) {
@@ -581,6 +632,7 @@ fun MegaConnectPanel(
                     }
                 ),
                 singleLine = true,
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -588,10 +640,13 @@ fun MegaConnectPanel(
                 OutlinedTextField(
                     value = mfaCode,
                     onValueChange = { raw -> mfaCode = raw.filter { it.isDigit() }.take(8) },
-                    label = { Text("2FA Authenticator Code") },
+                    label = { Text("2FA Code") },
                     placeholder = { Text("6-digit code") },
                     leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Number,
+                        imeAction = ImeAction.Done
+                    ),
                     keyboardActions = KeyboardActions(
                         onDone = {
                             if (canConnect) {
@@ -600,6 +655,7 @@ fun MegaConnectPanel(
                         }
                     ),
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -610,7 +666,10 @@ fun MegaConnectPanel(
                     onConnectMega(email.trim(), password, mfaCode.takeIf { it.isNotBlank() })
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = MegaCrimson),
-                modifier = Modifier.fillMaxWidth()
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
             ) {
                 if (authBusy) {
                     CircularProgressIndicator(
@@ -618,32 +677,44 @@ fun MegaConnectPanel(
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(18.dp)
                     )
-                    Text("  Decrypting Vault…", color = Color.White)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Signing in…", color = Color.White, fontWeight = FontWeight.SemiBold)
                 } else {
-                    Text(if (mfaRequired) "Verify 2FA & Connect MEGA" else "Connect MEGA Drive", color = Color.White)
+                    Text(
+                        text = if (mfaRequired) "Verify 2FA & Sign In" else "Sign In to MEGA",
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
 
             if (!authError.isNullOrBlank()) {
-                Text(
-                    text = authError,
-                    color = LumenRose,
-                    style = MaterialTheme.typography.bodySmall,
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = LumenRose.copy(alpha = 0.11f),
                     modifier = Modifier.fillMaxWidth()
-                )
+                ) {
+                    Text(
+                        text = authError,
+                        color = LumenRose,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
             }
 
             Text(
-                text = "Your password is never stored — only an Android Keystore AES-256 encrypted session key is saved on device.",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = "Password is never saved. Session key is encrypted in Android Keystore.",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
             )
         }
     }
 }
 
 /**
- * Unified Multi-Cloud Hub screen supporting Direct Google Drive and Direct MEGA Cloud side by side.
+ * Official, compact, folder-first Multi-Cloud Hub for Google Drive and MEGA Cloud.
  */
 @Composable
 fun DriveBrowserScreen(
@@ -674,35 +745,74 @@ fun DriveBrowserScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val gloss = LocalGlossPalette.current
 
     var selectedProvider by remember(initialProvider) { mutableStateOf(initialProvider) }
+    var isGridView by rememberSaveable { mutableStateOf(false) }
 
-    // Google Drive browser state
-    var gFolderOnly by remember { mutableStateOf(true) }
-    var gFolderId by remember { mutableStateOf<String?>(null) }
+    // Access controls per provider (folder allowlist & supported extension categories)
+    var gAccessConfig by remember { mutableStateOf(CloudAccessPrefs.load(context, CloudProvider.GOOGLE_DRIVE)) }
+    var mAccessConfig by remember { mutableStateOf(CloudAccessPrefs.load(context, CloudProvider.MEGA)) }
+    var accessDialogProvider by remember { mutableStateOf<CloudProvider?>(null) }
+    var gTopFolders by remember { mutableStateOf<List<SelectableCloudFolder>>(emptyList()) }
+    var gFoldersLoading by remember { mutableStateOf(false) }
+
+    // Google Drive state
+    var gFolderOnly by rememberSaveable { mutableStateOf(true) }
+    var gLumenFolderId by remember { mutableStateOf<String?>(null) }
+    var gBreadcrumbs by remember { mutableStateOf(listOf(CloudBreadcrumb(null, "Supported Docs"))) }
     var gSearchQuery by remember { mutableStateOf("") }
-    var gFiles by remember { mutableStateOf<List<DriveFileItem>>(emptyList()) }
+    var gItems by remember { mutableStateOf<List<DriveFileItem>>(emptyList()) }
     var gLoading by remember { mutableStateOf(false) }
     var gErrorMsg by remember { mutableStateOf<String?>(null) }
 
-    // MEGA Cloud browser state
-    var mFolderOnly by remember { mutableStateOf(true) }
+    // MEGA Cloud state (full tree cached locally for instant folder & breadcrumb navigation)
+    var mFolderOnly by rememberSaveable { mutableStateOf(true) }
     var mSearchQuery by remember { mutableStateOf("") }
-    var mNodes by remember { mutableStateOf<List<MegaFileNode>>(emptyList()) }
+    var mSnapshot by remember { mutableStateOf<MegaCloudSnapshot?>(null) }
+    var mBreadcrumbs by remember { mutableStateOf(listOf(CloudBreadcrumb(null, "Supported Docs"))) }
     var mQuota by remember { mutableStateOf<MegaQuotaInfo?>(null) }
     var mLoading by remember { mutableStateOf(false) }
-    var shreddingCloudFile by remember { mutableStateOf<Pair<Bitmap, () -> Unit>?>(null) }
     var mErrorMsg by remember { mutableStateOf<String?>(null) }
 
-    // Shared in-app preview, restore backup, & delete dialogs
+    // Shared modals & shredder
+    var shreddingCloudFile by remember { mutableStateOf<Pair<Bitmap, () -> Unit>?>(null) }
     var previewFile by remember { mutableStateOf<DriveFileItem?>(null) }
     var previewBitmaps by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var previewLoading by remember { mutableStateOf(false) }
+    var officePreviewFile by remember { mutableStateOf<DriveFileItem?>(null) }
+    var officePreviewData by remember { mutableStateOf<ParsedCloudDocumentPreview?>(null) }
+    var officePreviewLocalFile by remember { mutableStateOf<File?>(null) }
+    var officePreviewLoading by remember { mutableStateOf(false) }
     var deletingFile by remember { mutableStateOf<DriveFileItem?>(null) }
     var restoringDriveBackup by remember { mutableStateOf<DriveFileItem?>(null) }
     var restoringMegaBackup by remember { mutableStateOf<MegaFileNode?>(null) }
     var restoreBusy by remember { mutableStateOf(false) }
+
+    fun loadGoogleTopFolders() {
+        val token = accessToken ?: return
+        scope.launch {
+            gFoldersLoading = true
+            try {
+                val folders = GoogleDriveService.listTopLevelFolders(token)
+                gTopFolders = folders.map {
+                    SelectableCloudFolder(
+                        id = it.id,
+                        name = it.name,
+                        depth = 0,
+                        docCountLabel = if (it.id == gLumenFolderId) "App folder" else ""
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: GoogleDriveService.AuthExpiredException) {
+                onTokenExpired()
+            } catch (_: Exception) {
+                // Keep existing list if any
+            } finally {
+                gFoldersLoading = false
+            }
+        }
+    }
 
     fun refreshGoogleDrive() {
         val token = accessToken ?: return
@@ -710,11 +820,16 @@ fun DriveBrowserScreen(
             gLoading = true
             gErrorMsg = null
             try {
-                if (gFolderOnly && gFolderId == null) {
-                    gFolderId = GoogleDriveService.ensureLumenScanFolder(token)
+                if (gFolderOnly) {
+                    if (gLumenFolderId == null) {
+                        gLumenFolderId = GoogleDriveService.ensureLumenScanFolder(token)
+                    }
+                    gItems = GoogleDriveService.listFiles(token, true, gLumenFolderId, gSearchQuery)
+                } else {
+                    val parentId = gBreadcrumbs.lastOrNull()?.id
+                    gItems = GoogleDriveService.listFolderContents(token, parentId, gSearchQuery)
                 }
-                gFiles = GoogleDriveService.listFiles(token, gFolderOnly, gFolderId, gSearchQuery)
-            } catch (ce: kotlinx.coroutines.CancellationException) {
+            } catch (ce: CancellationException) {
                 throw ce
             } catch (_: GoogleDriveService.AuthExpiredException) {
                 onTokenExpired()
@@ -732,12 +847,16 @@ fun DriveBrowserScreen(
             mLoading = true
             mErrorMsg = null
             try {
-                val snap = MegaCloudService.fetchCloudSnapshot(session, mFolderOnly, mSearchQuery)
-                mNodes = snap.files
+                val snap = MegaCloudService.fetchFullCloudTree(session)
+                mSnapshot = snap
+                if (mBreadcrumbs.firstOrNull()?.id == null && snap.rootHandle != null) {
+                    mBreadcrumbs = listOf(CloudBreadcrumb(snap.rootHandle, "Supported Docs")) +
+                        mBreadcrumbs.drop(1)
+                }
                 if (mQuota == null) {
                     mQuota = MegaCloudService.fetchQuota(session)
                 }
-            } catch (ce: kotlinx.coroutines.CancellationException) {
+            } catch (ce: CancellationException) {
                 throw ce
             } catch (_: MegaCloudService.MegaSessionExpiredException) {
                 onMegaSessionExpired()
@@ -749,34 +868,264 @@ fun DriveBrowserScreen(
         }
     }
 
-    LaunchedEffect(accessToken, gFolderOnly) {
-        if (accessToken != null) {
-            refreshGoogleDrive()
-        } else {
-            gFiles = emptyList()
-            gFolderId = null
+    suspend fun handlePreviewDownloadedFile(file: DriveFileItem, localFile: File) {
+        val category = SupportedCloudFiles.classify(file.name, file.mimeType)
+        when (category) {
+            CloudFileCategory.WORD, CloudFileCategory.SPREADSHEET -> {
+                val parsed = withContext(Dispatchers.IO) {
+                    CloudDocumentReader.readPreview(localFile, file.name, file.mimeType)
+                }
+                officePreviewLocalFile = localFile
+                officePreviewData = parsed
+            }
+            CloudFileCategory.PDF -> {
+                val bmps = withContext(Dispatchers.IO) {
+                    PdfUtils.renderPdfFileToBitmaps(localFile, 8)
+                }
+                localFile.delete()
+                previewBitmaps = bmps
+            }
+            else -> {
+                val bmps = withContext(Dispatchers.IO) {
+                    listOfNotNull(ScanStorage.decodeSampledBitmapWithExif(localFile.absolutePath, 2200))
+                }
+                localFile.delete()
+                previewBitmaps = bmps
+            }
         }
     }
 
-    LaunchedEffect(megaSession, mFolderOnly) {
+    suspend fun handleImportDownloadedFile(file: DriveFileItem, localFile: File): Boolean {
+        val category = SupportedCloudFiles.classify(file.name, file.mimeType)
+        return when (category) {
+            CloudFileCategory.WORD, CloudFileCategory.SPREADSHEET -> {
+                val parsed = withContext(Dispatchers.IO) {
+                    CloudDocumentReader.readPreview(localFile, file.name, file.mimeType)
+                }
+                if (parsed.lines.isNotEmpty()) {
+                    val bmps = withContext(Dispatchers.IO) {
+                        CloudDocumentReader.renderLinesToA4Bitmaps(
+                            title = file.name.substringBeforeLast('.'),
+                            lines = parsed.lines
+                        )
+                    }
+                    localFile.delete()
+                    if (bmps.isNotEmpty()) {
+                        onImportBitmaps(file.name.substringBeforeLast('.'), bmps)
+                        true
+                    } else false
+                } else {
+                    officePreviewFile = file
+                    officePreviewLocalFile = localFile
+                    officePreviewData = parsed
+                    officePreviewLoading = false
+                    false
+                }
+            }
+            CloudFileCategory.PDF -> {
+                val bmps = withContext(Dispatchers.IO) {
+                    PdfUtils.renderPdfFileToBitmaps(localFile, 10)
+                }
+                localFile.delete()
+                if (bmps.isNotEmpty()) {
+                    onImportBitmaps(file.name.substringBeforeLast('.'), bmps)
+                    true
+                } else false
+            }
+            else -> {
+                val bmps = withContext(Dispatchers.IO) {
+                    listOfNotNull(ScanStorage.decodeSampledBitmapWithExif(localFile.absolutePath, 2600))
+                }
+                localFile.delete()
+                if (bmps.isNotEmpty()) {
+                    onImportBitmaps(file.name.substringBeforeLast('.'), bmps)
+                    true
+                } else false
+            }
+        }
+    }
+
+    fun makeCloudTempFile(prefix: String, file: DriveFileItem, keepInExports: Boolean): File {
+        val safeId = file.id.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(40)
+        val ext = SupportedCloudFiles.extensionOf(file.name).takeIf { it.isNotBlank() } ?: "bin"
+        val dir = if (keepInExports) {
+            File(context.cacheDir, "exports").apply { mkdirs() }
+        } else {
+            context.cacheDir
+        }
+        return File(dir, "${prefix}_${safeId}.$ext")
+    }
+
+    LaunchedEffect(accessToken, gFolderOnly, gBreadcrumbs) {
+        if (accessToken != null) {
+            refreshGoogleDrive()
+        } else {
+            gItems = emptyList()
+            gTopFolders = emptyList()
+            gLumenFolderId = null
+            gBreadcrumbs = listOf(CloudBreadcrumb(null, "Supported Docs"))
+        }
+    }
+
+    LaunchedEffect(megaSession) {
         if (megaSession != null) {
             refreshMegaCloud()
         } else {
-            mNodes = emptyList()
+            mSnapshot = null
             mQuota = null
+            mBreadcrumbs = listOf(CloudBreadcrumb(null, "Supported Docs"))
         }
+    }
+
+    // Hardware / Gesture back pops inside cloud subfolders first
+    BackHandler(
+        enabled = (selectedProvider == CloudProvider.GOOGLE_DRIVE && accessToken != null && !gFolderOnly && gBreadcrumbs.size > 1) ||
+            (selectedProvider == CloudProvider.MEGA && megaSession != null && !mFolderOnly && mBreadcrumbs.size > 1)
+    ) {
+        if (selectedProvider == CloudProvider.GOOGLE_DRIVE && gBreadcrumbs.size > 1) {
+            gBreadcrumbs = gBreadcrumbs.dropLast(1)
+        } else if (selectedProvider == CloudProvider.MEGA && mBreadcrumbs.size > 1) {
+            mBreadcrumbs = mBreadcrumbs.dropLast(1)
+        }
+    }
+
+    // Organized MEGA tree index: recursive supported-doc counts, folder allowlist subtree, and DFS tree
+    val megaNodeMap = remember(mSnapshot) {
+        mSnapshot?.files?.associateBy { it.item.id }.orEmpty()
+    }
+    val megaTreeIndex = remember(mSnapshot, mAccessConfig) {
+        buildMegaTreeIndex(mSnapshot, mAccessConfig)
+    }
+
+    val visibleMegaEntries = remember(mSnapshot, mFolderOnly, mBreadcrumbs, mSearchQuery, mAccessConfig, megaTreeIndex) {
+        val snap = mSnapshot ?: return@remember emptyList()
+        val query = mSearchQuery.trim().lowercase(Locale.US)
+        if (query.isNotEmpty()) {
+            val matchingFolders = if (mFolderOnly) emptyList() else {
+                snap.folders
+                    .filter { folder ->
+                        folder.name.lowercase(Locale.US).contains(query) &&
+                            (megaTreeIndex.allowedSubtreeIds == null || folder.id in megaTreeIndex.allowedSubtreeIds) &&
+                            (!mAccessConfig.hideEmptyOrMediaFolders || (megaTreeIndex.recursiveDocCounts[folder.id] ?: 0) > 0)
+                    }
+                    .map { folder ->
+                        CloudEntry.Folder(
+                            id = folder.id,
+                            name = folder.name,
+                            childFolderCount = megaTreeIndex.visibleChildFolderCounts[folder.id] ?: 0,
+                            childFileCount = megaTreeIndex.recursiveDocCounts[folder.id] ?: 0,
+                            modifiedTime = folder.modifiedTime
+                        )
+                    }
+            }
+            val matchingFiles = snap.files
+                .filter { node ->
+                    node.item.name.lowercase(Locale.US).contains(query) &&
+                        if (mFolderOnly) {
+                            node.parentId == snap.lumenFolderHandle &&
+                                SupportedCloudFiles.isAllowed(node.item, CloudFileCategory.entries.toSet())
+                        } else {
+                            SupportedCloudFiles.isAllowed(node.item, mAccessConfig.allowedCategories) &&
+                                (megaTreeIndex.allowedSubtreeIds == null || node.parentId in megaTreeIndex.allowedSubtreeIds)
+                        }
+                }
+                .map { CloudEntry.FileItem(it.item) }
+            matchingFolders + matchingFiles
+        } else if (mFolderOnly) {
+            val lumenId = snap.lumenFolderHandle ?: return@remember emptyList()
+            snap.files
+                .filter { it.parentId == lumenId }
+                .map { CloudEntry.FileItem(it.item) }
+        } else {
+            val isAtRoot = mBreadcrumbs.size <= 1
+            if (isAtRoot && mAccessConfig.restrictToSelectedFolders && mAccessConfig.allowedFolderIds.isNotEmpty()) {
+                snap.folders
+                    .filter { folder ->
+                        folder.id in mAccessConfig.allowedFolderIds &&
+                            (!mAccessConfig.hideEmptyOrMediaFolders || (megaTreeIndex.recursiveDocCounts[folder.id] ?: 0) > 0)
+                    }
+                    .map { folder ->
+                        CloudEntry.Folder(
+                            id = folder.id,
+                            name = folder.name,
+                            childFolderCount = megaTreeIndex.visibleChildFolderCounts[folder.id] ?: 0,
+                            childFileCount = megaTreeIndex.recursiveDocCounts[folder.id] ?: 0,
+                            modifiedTime = folder.modifiedTime
+                        )
+                    }
+            } else {
+                val currentParent = mBreadcrumbs.lastOrNull()?.id ?: snap.rootHandle
+                val childFolders = snap.folders
+                    .filter { folder ->
+                        folder.parentId == currentParent &&
+                            (!mAccessConfig.hideEmptyOrMediaFolders || (megaTreeIndex.recursiveDocCounts[folder.id] ?: 0) > 0)
+                    }
+                    .map { folder ->
+                        CloudEntry.Folder(
+                            id = folder.id,
+                            name = folder.name,
+                            childFolderCount = megaTreeIndex.visibleChildFolderCounts[folder.id] ?: 0,
+                            childFileCount = megaTreeIndex.recursiveDocCounts[folder.id] ?: 0,
+                            modifiedTime = folder.modifiedTime
+                        )
+                    }
+                val childFiles = snap.files
+                    .filter { node ->
+                        node.parentId == currentParent &&
+                            SupportedCloudFiles.isAllowed(node.item, mAccessConfig.allowedCategories)
+                    }
+                    .map { CloudEntry.FileItem(it.item) }
+                childFolders + childFiles
+            }
+        }
+    }
+
+    // Compute visible Google Drive entries (enforcing selected folders & allowed document categories in Supported Docs tab)
+    val visibleDriveEntries = remember(gItems, gFolderOnly, gBreadcrumbs, gSearchQuery, gAccessConfig) {
+        val isAtRoot = !gFolderOnly && gBreadcrumbs.size <= 1 && gSearchQuery.isBlank()
+        val restrictRoot = isAtRoot && gAccessConfig.restrictToSelectedFolders && gAccessConfig.allowedFolderIds.isNotEmpty()
+        val folders = if (gFolderOnly) {
+            emptyList()
+        } else {
+            gItems
+                .filter { it.mimeType == GOOGLE_FOLDER_MIME }
+                .filter { !restrictRoot || it.id in gAccessConfig.allowedFolderIds }
+                .sortedBy { it.name.lowercase(Locale.US) }
+                .map { CloudEntry.Folder(id = it.id, name = it.name, modifiedTime = it.modifiedTime) }
+        }
+        val files = if (restrictRoot) {
+            emptyList()
+        } else {
+            gItems
+                .filter { it.mimeType != GOOGLE_FOLDER_MIME }
+                .filter {
+                    if (gFolderOnly) SupportedCloudFiles.isAllowed(it, CloudFileCategory.entries.toSet())
+                    else SupportedCloudFiles.isAllowed(it, gAccessConfig.allowedCategories)
+                }
+                .map { CloudEntry.FileItem(it) }
+        }
+        folders + files
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .imePadding()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // Sleek top segmented provider switcher (Google Drive | MEGA Cloud)
+        CloudProviderSegmentedBar(
+            selectedProvider = selectedProvider,
+            driveConnected = accessToken != null,
+            megaConnected = megaSession != null,
+            megaAccent = MegaCrimson,
+            darkTheme = darkTheme,
+            onSelect = { selectedProvider = it }
+        )
+
         if (selectedProvider == CloudProvider.GOOGLE_DRIVE) {
             if (accessToken == null) {
-                // Centered, keyboard-aware Sign-In card
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -797,185 +1146,157 @@ fun DriveBrowserScreen(
                     )
                 }
             } else {
-                // Compact passive account status header at top
-                GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
-                    Row(
+                CloudAccountStrip(
+                    email = accountInfo?.email ?: "Google Drive",
+                    accent = LumenSky,
+                    onSignOut = onSignOut
+                )
+                CloudSearchHeaderBar(
+                    query = gSearchQuery,
+                    placeholder = "Search Google Drive docs…",
+                    isGridView = isGridView,
+                    loading = gLoading,
+                    accent = LumenSky,
+                    darkTheme = darkTheme,
+                    onQueryChange = { gSearchQuery = it },
+                    onSearchSubmit = { refreshGoogleDrive() },
+                    onRefresh = { refreshGoogleDrive() },
+                    onToggleView = { isGridView = !isGridView }
+                )
+                if (gLoading) {
+                    LinearProgressIndicator(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.CloudDone,
-                                contentDescription = null,
-                                tint = LumenEmerald,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = accountInfo?.email ?: "Google Drive Connected",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = LumenSky,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            .height(2.dp),
+                        color = LumenSky,
+                        trackColor = Color.Transparent
+                    )
+                }
+                CloudScopeAndBreadcrumbsBar(
+                    folderOnly = gFolderOnly,
+                    accent = LumenSky,
+                    darkTheme = darkTheme,
+                    accessConfig = gAccessConfig,
+                    breadcrumbs = gBreadcrumbs,
+                    summaryText = formatEntrySummary(visibleDriveEntries),
+                    onSelectScope = { onlyLumen ->
+                        gFolderOnly = onlyLumen
+                        if (!onlyLumen) {
+                            gBreadcrumbs = listOf(CloudBreadcrumb(null, "Supported Docs"))
                         }
-                        TextButton(onClick = onSignOut) {
-                            Text("Sign out")
+                    },
+                    onOpenAccessControls = {
+                        accessDialogProvider = CloudProvider.GOOGLE_DRIVE
+                        if (gTopFolders.isEmpty() && !gFoldersLoading) {
+                            loadGoogleTopFolders()
                         }
+                    },
+                    onBreadcrumbClick = { idx ->
+                        gBreadcrumbs = gBreadcrumbs.take(idx + 1)
                     }
+                )
+                if (!gErrorMsg.isNullOrBlank()) {
+                    Text(
+                        text = gErrorMsg.orEmpty(),
+                        color = LumenRose,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
                 }
 
-                val activeGError = gErrorMsg
-                if (activeGError != null) {
-                    Text(activeGError, color = LumenRose, style = MaterialTheme.typography.bodySmall)
-                }
-
-                if (gLoading && gFiles.isEmpty()) {
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = LumenSky)
-                    }
-                } else if (gFiles.isEmpty()) {
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = "No uploaded scans or backups in Google Drive yet.\nUpload any PDF or Backup ZIP to see it here.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(gFiles, key = { it.id }) { file ->
-                            CloudFileRowCard(
-                                file = file,
-                                darkTheme = darkTheme,
-                                accent = LumenSky,
-                                restoreBusy = restoreBusy,
-                                onView = {
-                                    previewFile = file
-                                    previewBitmaps = emptyList()
-                                    previewLoading = true
-                                    scope.launch {
-                                        try {
-                                            val safeId = file.id.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(40)
-                                            val tmp = File(context.cacheDir, "gdrive_view_$safeId")
-                                            GoogleDriveService.downloadFile(accessToken, file.id, tmp)
-                                            val isPdf = file.mimeType == "application/pdf"
-                                            val bmps = withContext(Dispatchers.IO) {
-                                                if (isPdf) PdfUtils.renderPdfFileToBitmaps(tmp, 8)
-                                                else listOfNotNull(
-                                                    com.lumenscan.app.utils.ScanStorage.decodeSampledBitmapWithExif(tmp.absolutePath, 2200)
-                                                )
-                                            }
-                                            tmp.delete()
-                                            previewBitmaps = bmps
-                                        } catch (ce: kotlinx.coroutines.CancellationException) {
-                                            throw ce
-                                        } catch (_: GoogleDriveService.AuthExpiredException) {
-                                            previewFile = null
-                                            onTokenExpired()
-                                        } catch (e: Exception) {
-                                            gErrorMsg = e.message
-                                            previewFile = null
-                                        } finally {
-                                            previewLoading = false
-                                        }
-                                    }
-                                },
-                                onImport = {
-                                    scope.launch {
-                                        gLoading = true
-                                        try {
-                                            val safeId = file.id.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(40)
-                                            val tmp = File(context.cacheDir, "gdrive_imp_$safeId")
-                                            GoogleDriveService.downloadFile(accessToken, file.id, tmp)
-                                            val isPdf = file.mimeType == "application/pdf"
-                                            val bmps = withContext(Dispatchers.IO) {
-                                                if (isPdf) PdfUtils.renderPdfFileToBitmaps(tmp, 10)
-                                                else listOfNotNull(
-                                                    com.lumenscan.app.utils.ScanStorage.decodeSampledBitmapWithExif(tmp.absolutePath, 2600)
-                                                )
-                                            }
-                                            tmp.delete()
-                                            if (bmps.isNotEmpty()) {
-                                                onImportBitmaps(file.name.substringBeforeLast('.'), bmps)
-                                            }
-                                        } catch (ce: kotlinx.coroutines.CancellationException) {
-                                            throw ce
-                                        } catch (_: GoogleDriveService.AuthExpiredException) {
-                                            onTokenExpired()
-                                        } catch (e: Exception) {
-                                            gErrorMsg = e.message
-                                        } finally {
-                                            gLoading = false
-                                        }
-                                    }
-                                },
-                                onRestoreBackup = { restoringDriveBackup = file },
-                                onDelete = { deletingFile = file }
-                            )
+                CloudBrowserContentList(
+                    entries = visibleDriveEntries,
+                    loading = gLoading,
+                    isGridView = isGridView,
+                    darkTheme = darkTheme,
+                    accent = LumenSky,
+                    restoreBusy = restoreBusy,
+                    emptyTitle = when {
+                        gSearchQuery.isNotBlank() -> "No matching documents"
+                        gFolderOnly -> "LumenScan folder is empty"
+                        else -> "No supported documents here"
+                    },
+                    emptySubtitle = when {
+                        gSearchQuery.isNotBlank() -> "Try another name or adjust Allowed File Types in Access."
+                        gFolderOnly -> "Upload a scan or switch to Supported Docs to browse selected folders."
+                        else -> "Only PDF, Word, Excel/XLSM, Images & Backups are shown here."
+                    },
+                    emptyActionLabel = if (gFolderOnly && gSearchQuery.isBlank()) "Browse Supported Docs" else "Adjust Access",
+                    onEmptyAction = {
+                        if (gFolderOnly && gSearchQuery.isBlank()) {
+                            gFolderOnly = false
+                            gBreadcrumbs = listOf(CloudBreadcrumb(null, "Supported Docs"))
+                        } else {
+                            accessDialogProvider = CloudProvider.GOOGLE_DRIVE
+                            if (gTopFolders.isEmpty() && !gFoldersLoading) loadGoogleTopFolders()
                         }
-                    }
-                }
-
-                // Thumb-zone controls dock (Filter chips + Refresh + Search) right above Provider Switcher
-                GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(
-                                    selected = gFolderOnly,
-                                    onClick = { gFolderOnly = true },
-                                    label = { Text("LumenScan Folder") }
-                                )
-                                FilterChip(
-                                    selected = !gFolderOnly,
-                                    onClick = { gFolderOnly = false },
-                                    label = { Text("All App Files") }
-                                )
-                            }
-                            IconButton(onClick = { refreshGoogleDrive() }) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Google Drive")
+                    },
+                    isSearch = gSearchQuery.isNotBlank(),
+                    onOpenFolder = { folder ->
+                        gFolderOnly = false
+                        gSearchQuery = ""
+                        gBreadcrumbs = gBreadcrumbs + CloudBreadcrumb(folder.id, folder.name)
+                    },
+                    onViewFile = { file ->
+                        val cat = SupportedCloudFiles.classify(file.name, file.mimeType)
+                        val isOffice = cat == CloudFileCategory.WORD || cat == CloudFileCategory.SPREADSHEET
+                        if (isOffice) {
+                            officePreviewFile = file
+                            officePreviewData = null
+                            officePreviewLocalFile = null
+                            officePreviewLoading = true
+                        } else {
+                            previewFile = file
+                            previewBitmaps = emptyList()
+                            previewLoading = true
+                        }
+                        scope.launch {
+                            try {
+                                val tmp = makeCloudTempFile("gdrive_view", file, keepInExports = isOffice)
+                                GoogleDriveService.downloadFile(accessToken, file.id, tmp)
+                                handlePreviewDownloadedFile(file, tmp)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: GoogleDriveService.AuthExpiredException) {
+                                previewFile = null
+                                officePreviewFile = null
+                                onTokenExpired()
+                            } catch (e: Exception) {
+                                gErrorMsg = e.message
+                                previewFile = null
+                                officePreviewFile = null
+                            } finally {
+                                previewLoading = false
+                                officePreviewLoading = false
                             }
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = gSearchQuery,
-                                onValueChange = { gSearchQuery = it },
-                                placeholder = { Text("Search Google Drive PDFs & backups…") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(onClick = { refreshGoogleDrive() }) {
-                                Icon(Icons.Default.Search, contentDescription = "Search")
+                    },
+                    onImportFile = { file ->
+                        scope.launch {
+                            gLoading = true
+                            try {
+                                val tmp = makeCloudTempFile("gdrive_imp", file, keepInExports = true)
+                                GoogleDriveService.downloadFile(accessToken, file.id, tmp)
+                                handleImportDownloadedFile(file, tmp)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: GoogleDriveService.AuthExpiredException) {
+                                onTokenExpired()
+                            } catch (e: Exception) {
+                                gErrorMsg = e.message
+                            } finally {
+                                gLoading = false
                             }
                         }
-                    }
-                }
+                    },
+                    onRestoreBackup = { file -> restoringDriveBackup = file },
+                    onDeleteFile = { file -> deletingFile = file },
+                    modifier = Modifier.weight(1f)
+                )
             }
         } else {
             // MEGA Cloud Tab
             if (megaSession == null) {
-                // Centered, keyboard-aware MEGA Connect card
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -991,248 +1312,160 @@ fun DriveBrowserScreen(
                     )
                 }
             } else {
-                // Compact passive MEGA account & quota header at top
-                GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.CloudDone,
-                                    contentDescription = null,
-                                    tint = MegaCrimson,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = megaSession.email,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MegaCrimson,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            TextButton(onClick = onSignOutMega) {
-                                Text("Sign out")
-                            }
+                CloudAccountStrip(
+                    email = megaSession.email,
+                    accent = MegaCrimson,
+                    quota = mQuota,
+                    onSignOut = onSignOutMega
+                )
+                CloudSearchHeaderBar(
+                    query = mSearchQuery,
+                    placeholder = "Search MEGA docs & folders…",
+                    isGridView = isGridView,
+                    loading = mLoading,
+                    accent = MegaCrimson,
+                    darkTheme = darkTheme,
+                    onQueryChange = { mSearchQuery = it },
+                    onSearchSubmit = { /* live local filter */ },
+                    onRefresh = { refreshMegaCloud() },
+                    onToggleView = { isGridView = !isGridView }
+                )
+                if (mLoading) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp),
+                        color = MegaCrimson,
+                        trackColor = Color.Transparent
+                    )
+                }
+                CloudScopeAndBreadcrumbsBar(
+                    folderOnly = mFolderOnly,
+                    accent = MegaCrimson,
+                    darkTheme = darkTheme,
+                    accessConfig = mAccessConfig,
+                    breadcrumbs = mBreadcrumbs,
+                    summaryText = formatEntrySummary(visibleMegaEntries),
+                    onSelectScope = { onlyLumen ->
+                        mFolderOnly = onlyLumen
+                        if (!onlyLumen && mSnapshot?.rootHandle != null) {
+                            mBreadcrumbs = listOf(CloudBreadcrumb(mSnapshot?.rootHandle, "Supported Docs"))
                         }
-
-                        // Live MEGA Storage Quota Bar
-                        mQuota?.let { quota ->
-                            val frac = (quota.usedBytes.toFloat() / quota.totalBytes.coerceAtLeast(1L).toFloat())
-                                .coerceIn(0f, 1f)
-                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "MEGA Encrypted Storage",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = "${PdfUtils.formatBytes(quota.usedBytes)} / ${PdfUtils.formatBytes(quota.totalBytes)}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = gloss.accent
-                                    )
-                                }
-                                LinearProgressIndicator(
-                                    progress = { frac },
-                                    color = MegaCrimson,
-                                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(5.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                )
-                            }
-                        }
+                    },
+                    onOpenAccessControls = {
+                        accessDialogProvider = CloudProvider.MEGA
+                    },
+                    onBreadcrumbClick = { idx ->
+                        mBreadcrumbs = mBreadcrumbs.take(idx + 1)
                     }
+                )
+                if (!mErrorMsg.isNullOrBlank()) {
+                    Text(
+                        text = mErrorMsg.orEmpty(),
+                        color = LumenRose,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
                 }
 
-                val activeMError = mErrorMsg
-                if (activeMError != null) {
-                    Text(activeMError, color = LumenRose, style = MaterialTheme.typography.bodySmall)
-                }
-
-                if (mLoading && mNodes.isEmpty()) {
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = MegaCrimson)
-                    }
-                } else if (mNodes.isEmpty()) {
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = if (mFolderOnly) {
-                                "No PDFs or backups in MEGA /LumenScan yet.\nSwitch to \"All MEGA\" or upload a scan/backup."
-                            } else {
-                                "No PDF, image, or backup ZIP files found in your MEGA Cloud."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(mNodes, key = { it.item.id }) { node ->
-                            val file = node.item
-                            CloudFileRowCard(
-                                file = file,
-                                darkTheme = darkTheme,
-                                accent = MegaCrimson,
-                                restoreBusy = restoreBusy,
-                                onView = {
-                                    previewFile = file
-                                    previewBitmaps = emptyList()
-                                    previewLoading = true
-                                    scope.launch {
-                                        try {
-                                            val safeId = file.id.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(40)
-                                            val tmp = File(context.cacheDir, "mega_view_$safeId")
-                                            MegaCloudService.downloadFile(megaSession, node, tmp)
-                                            val isPdf = file.mimeType == "application/pdf"
-                                            val bmps = withContext(Dispatchers.IO) {
-                                                if (isPdf) PdfUtils.renderPdfFileToBitmaps(tmp, 8)
-                                                else listOfNotNull(com.lumenscan.app.utils.ScanStorage.decodeSampledBitmapWithExif(tmp.absolutePath, 2200))
-                                            }
-                                            tmp.delete()
-                                            previewBitmaps = bmps
-                                        } catch (ce: kotlinx.coroutines.CancellationException) {
-                                            throw ce
-                                        } catch (_: MegaCloudService.MegaSessionExpiredException) {
-                                            previewFile = null
-                                            onMegaSessionExpired()
-                                        } catch (e: Exception) {
-                                            mErrorMsg = e.message
-                                            previewFile = null
-                                        } finally {
-                                            previewLoading = false
-                                        }
-                                    }
-                                },
-                                onImport = {
-                                    scope.launch {
-                                        mLoading = true
-                                        try {
-                                            val safeId = file.id.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(40)
-                                            val tmp = File(context.cacheDir, "mega_imp_$safeId")
-                                            MegaCloudService.downloadFile(megaSession, node, tmp)
-                                            val isPdf = file.mimeType == "application/pdf"
-                                            val bmps = withContext(Dispatchers.IO) {
-                                                if (isPdf) PdfUtils.renderPdfFileToBitmaps(tmp, 10)
-                                                else listOfNotNull(com.lumenscan.app.utils.ScanStorage.decodeSampledBitmapWithExif(tmp.absolutePath, 2600))
-                                            }
-                                            tmp.delete()
-                                            if (bmps.isNotEmpty()) {
-                                                onImportBitmaps(file.name.substringBeforeLast('.'), bmps)
-                                            }
-                                        } catch (ce: kotlinx.coroutines.CancellationException) {
-                                            throw ce
-                                        } catch (_: MegaCloudService.MegaSessionExpiredException) {
-                                            onMegaSessionExpired()
-                                        } catch (e: Exception) {
-                                            mErrorMsg = e.message
-                                        } finally {
-                                            mLoading = false
-                                        }
-                                    }
-                                },
-                                onRestoreBackup = { restoringMegaBackup = node },
-                                onDelete = { deletingFile = file }
-                            )
+                CloudBrowserContentList(
+                    entries = visibleMegaEntries,
+                    loading = mLoading,
+                    isGridView = isGridView,
+                    darkTheme = darkTheme,
+                    accent = MegaCrimson,
+                    restoreBusy = restoreBusy,
+                    emptyTitle = when {
+                        mSearchQuery.isNotBlank() -> "No matching documents"
+                        mFolderOnly -> "No LumenScan backups yet"
+                        else -> "No supported documents here"
+                    },
+                    emptySubtitle = when {
+                        mSearchQuery.isNotBlank() -> "Try another search term or adjust Allowed File Types in Access."
+                        mFolderOnly -> "Open Supported Docs to browse your organized MEGA folder tree."
+                        else -> "Only PDF, Word, Excel/XLSM, Images & Backups are shown here."
+                    },
+                    emptyActionLabel = if (mFolderOnly && mSearchQuery.isBlank()) "Browse Supported Docs" else "Adjust Access",
+                    onEmptyAction = {
+                        if (mFolderOnly && mSearchQuery.isBlank()) {
+                            mFolderOnly = false
+                            val rootId = mSnapshot?.rootHandle
+                            mBreadcrumbs = listOf(CloudBreadcrumb(rootId, "Supported Docs"))
+                        } else {
+                            accessDialogProvider = CloudProvider.MEGA
                         }
-                    }
-                }
-
-                // Thumb-zone MEGA filter + search dock right above Provider Switcher
-                GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(
-                                    selected = mFolderOnly,
-                                    onClick = { mFolderOnly = true },
-                                    label = { Text("LumenScan Folder") }
-                                )
-                                FilterChip(
-                                    selected = !mFolderOnly,
-                                    onClick = { mFolderOnly = false },
-                                    label = { Text("All MEGA") }
-                                )
-                            }
-                            IconButton(onClick = { refreshMegaCloud() }) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Refresh MEGA")
+                    },
+                    isSearch = mSearchQuery.isNotBlank(),
+                    onOpenFolder = { folder ->
+                        mFolderOnly = false
+                        mSearchQuery = ""
+                        mBreadcrumbs = mBreadcrumbs + CloudBreadcrumb(folder.id, folder.name)
+                    },
+                    onViewFile = { file ->
+                        val node = megaNodeMap[file.id] ?: return@CloudBrowserContentList
+                        val cat = SupportedCloudFiles.classify(file.name, file.mimeType)
+                        val isOffice = cat == CloudFileCategory.WORD || cat == CloudFileCategory.SPREADSHEET
+                        if (isOffice) {
+                            officePreviewFile = file
+                            officePreviewData = null
+                            officePreviewLocalFile = null
+                            officePreviewLoading = true
+                        } else {
+                            previewFile = file
+                            previewBitmaps = emptyList()
+                            previewLoading = true
+                        }
+                        scope.launch {
+                            try {
+                                val tmp = makeCloudTempFile("mega_view", file, keepInExports = isOffice)
+                                MegaCloudService.downloadFile(megaSession, node, tmp)
+                                handlePreviewDownloadedFile(file, tmp)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: MegaCloudService.MegaSessionExpiredException) {
+                                previewFile = null
+                                officePreviewFile = null
+                                onMegaSessionExpired()
+                            } catch (e: Exception) {
+                                mErrorMsg = e.message
+                                previewFile = null
+                                officePreviewFile = null
+                            } finally {
+                                previewLoading = false
+                                officePreviewLoading = false
                             }
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = mSearchQuery,
-                                onValueChange = { mSearchQuery = it },
-                                placeholder = { Text("Search MEGA PDFs & backups…") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(onClick = { refreshMegaCloud() }) {
-                                Icon(Icons.Default.Search, contentDescription = "Search")
+                    },
+                    onImportFile = { file ->
+                        val node = megaNodeMap[file.id] ?: return@CloudBrowserContentList
+                        scope.launch {
+                            mLoading = true
+                            try {
+                                val tmp = makeCloudTempFile("mega_imp", file, keepInExports = true)
+                                MegaCloudService.downloadFile(megaSession, node, tmp)
+                                handleImportDownloadedFile(file, tmp)
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (_: MegaCloudService.MegaSessionExpiredException) {
+                                onMegaSessionExpired()
+                            } catch (e: Exception) {
+                                mErrorMsg = e.message
+                            } finally {
+                                mLoading = false
                             }
                         }
-                    }
-                }
+                    },
+                    onRestoreBackup = { file ->
+                        restoringMegaBackup = megaNodeMap[file.id]
+                    },
+                    onDeleteFile = { file -> deletingFile = file },
+                    modifier = Modifier.weight(1f)
+                )
             }
-        }
-
-        // Bottom Thumb-Zone Multi-Cloud Provider Switcher (Direct Google Drive <-> Direct MEGA Cloud)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            CloudProviderTabCard(
-                title = "Google Drive",
-                subtitle = if (accessToken != null) "Connected" else "Direct Sync",
-                connected = accessToken != null,
-                selected = selectedProvider == CloudProvider.GOOGLE_DRIVE,
-                accent = LumenSky,
-                darkTheme = darkTheme,
-                onClick = { selectedProvider = CloudProvider.GOOGLE_DRIVE },
-                modifier = Modifier.weight(1f)
-            )
-            CloudProviderTabCard(
-                title = "MEGA Cloud",
-                subtitle = if (megaSession != null) "Connected" else "20 GB Free",
-                connected = megaSession != null,
-                selected = selectedProvider == CloudProvider.MEGA,
-                accent = MegaCrimson,
-                darkTheme = darkTheme,
-                onClick = { selectedProvider = CloudProvider.MEGA },
-                modifier = Modifier.weight(1f)
-            )
         }
     }
 
-    // 1-Tap Cloud Backup ZIP Restore Confirmation (Google Drive)
+    // Backup ZIP Restore Confirmation (Google Drive)
     val driveZipToRestore = restoringDriveBackup
     if (driveZipToRestore != null) {
         AlertDialog(
@@ -1258,7 +1491,7 @@ fun DriveBrowserScreen(
                                 GoogleDriveService.downloadFile(token, target.id, tmpZip)
                                 restoringDriveBackup = null
                                 onRestoreBackupZipFile(tmpZip, target.name)
-                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                            } catch (ce: CancellationException) {
                                 throw ce
                             } catch (_: GoogleDriveService.AuthExpiredException) {
                                 restoringDriveBackup = null
@@ -1287,7 +1520,7 @@ fun DriveBrowserScreen(
         )
     }
 
-    // 1-Tap Cloud Backup ZIP Restore Confirmation (MEGA Cloud)
+    // Backup ZIP Restore Confirmation (MEGA Cloud)
     val megaZipToRestore = restoringMegaBackup
     if (megaZipToRestore != null) {
         val item = megaZipToRestore.item
@@ -1314,7 +1547,7 @@ fun DriveBrowserScreen(
                                 MegaCloudService.downloadFile(session, targetNode, tmpZip)
                                 restoringMegaBackup = null
                                 onRestoreBackupZipFile(tmpZip, item.name)
-                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                            } catch (ce: CancellationException) {
                                 throw ce
                             } catch (_: MegaCloudService.MegaSessionExpiredException) {
                                 restoringMegaBackup = null
@@ -1352,7 +1585,9 @@ fun DriveBrowserScreen(
             text = {
                 if (previewLoading) {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(24.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         CircularProgressIndicator(
@@ -1369,7 +1604,7 @@ fun DriveBrowserScreen(
                         previewBitmaps.forEach { bmp ->
                             Image(
                                 bitmap = bmp.asImageBitmap(),
-                                contentDescription = null,
+                                contentDescription = viewing.name,
                                 contentScale = ContentScale.FillWidth,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -1398,7 +1633,7 @@ fun DriveBrowserScreen(
         )
     }
 
-    // Shared Explicit Delete Confirmation Dialog + Paper Shredder & Dissolve animation
+    // Delete Confirmation + Shred Animation
     val toDelete = deletingFile
     if (toDelete != null) {
         ShredDeleteConfirmDialog(
@@ -1419,8 +1654,10 @@ fun DriveBrowserScreen(
                             val session = megaSession ?: return@launch
                             try {
                                 MegaCloudService.deleteFile(session, target.id)
-                                mNodes = mNodes.filterNot { it.item.id == target.id }
-                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                mSnapshot = mSnapshot?.let { snap ->
+                                    snap.copy(files = snap.files.filterNot { it.item.id == target.id })
+                                }
+                            } catch (ce: CancellationException) {
                                 throw ce
                             } catch (_: MegaCloudService.MegaSessionExpiredException) {
                                 onMegaSessionExpired()
@@ -1431,8 +1668,8 @@ fun DriveBrowserScreen(
                             val token = accessToken ?: return@launch
                             try {
                                 GoogleDriveService.deleteFile(token, target.id)
-                                gFiles = gFiles.filterNot { it.id == target.id }
-                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                gItems = gItems.filterNot { it.id == target.id }
+                            } catch (ce: CancellationException) {
                                 throw ce
                             } catch (_: GoogleDriveService.AuthExpiredException) {
                                 onTokenExpired()
@@ -1444,6 +1681,89 @@ fun DriveBrowserScreen(
                 }
             },
             onDismiss = { deletingFile = null }
+        )
+    }
+
+    // Office Document Preview & Open-in-App Modal (.doc, .docx, .xls, .xlsx, .xlsm, .csv, .txt)
+    val activeOfficeFile = officePreviewFile
+    if (activeOfficeFile != null) {
+        val officeAccent = if (activeOfficeFile.provider == CloudProvider.MEGA) MegaCrimson else LumenSky
+        CloudOfficePreviewDialog(
+            loading = officePreviewLoading,
+            preview = officePreviewData,
+            accent = officeAccent,
+            onOpenInExternalApp = {
+                val localFile = officePreviewLocalFile
+                if (localFile != null && localFile.exists()) {
+                    runCatching {
+                        val uri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            localFile
+                        )
+                        val mime = SupportedCloudFiles.resolvedMimeType(activeOfficeFile)
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, mime)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "Open ${activeOfficeFile.name}"))
+                    }.onFailure {
+                        onCopyFeedback("No installed app found for ${SupportedCloudFiles.extensionBadge(activeOfficeFile)} files")
+                    }
+                }
+            },
+            onImportAsPages = { parsed ->
+                val title = activeOfficeFile.name.substringBeforeLast('.')
+                scope.launch {
+                    val bmps = withContext(Dispatchers.IO) {
+                        CloudDocumentReader.renderLinesToA4Bitmaps(title, parsed.lines)
+                    }
+                    officePreviewFile = null
+                    officePreviewData = null
+                    officePreviewLocalFile?.delete()
+                    officePreviewLocalFile = null
+                    if (bmps.isNotEmpty()) {
+                        onImportBitmaps(title, bmps)
+                    }
+                }
+            },
+            onDismiss = {
+                officePreviewFile = null
+                officePreviewData = null
+                officePreviewLocalFile?.delete()
+                officePreviewLocalFile = null
+            }
+        )
+    }
+
+    // Folder & File-Type Access Control Dialog
+    val activeAccessProvider = accessDialogProvider
+    if (activeAccessProvider != null) {
+        val isMegaDialog = activeAccessProvider == CloudProvider.MEGA
+        CloudAccessControlDialog(
+            providerTitle = if (isMegaDialog) "MEGA Cloud" else "Google Drive",
+            accent = if (isMegaDialog) MegaCrimson else LumenSky,
+            initialConfig = if (isMegaDialog) mAccessConfig else gAccessConfig,
+            availableFolders = if (isMegaDialog) megaTreeIndex.selectableFolders else gTopFolders,
+            foldersLoading = if (isMegaDialog) mLoading else gFoldersLoading,
+            onRefreshFolders = {
+                if (isMegaDialog) refreshMegaCloud() else loadGoogleTopFolders()
+            },
+            onApply = { updated ->
+                CloudAccessPrefs.save(context, activeAccessProvider, updated)
+                if (isMegaDialog) {
+                    mAccessConfig = updated
+                    mFolderOnly = false
+                    mBreadcrumbs = listOf(CloudBreadcrumb(mSnapshot?.rootHandle, "Supported Docs"))
+                } else {
+                    gAccessConfig = updated
+                    gFolderOnly = false
+                    gBreadcrumbs = listOf(CloudBreadcrumb(null, "Supported Docs"))
+                    refreshGoogleDrive()
+                }
+                accessDialogProvider = null
+            },
+            onDismiss = { accessDialogProvider = null }
         )
     }
 
@@ -1460,134 +1780,240 @@ fun DriveBrowserScreen(
     }
 }
 
+private data class MegaTreeIndex(
+    val recursiveDocCounts: Map<String, Int>,
+    val visibleChildFolderCounts: Map<String, Int>,
+    val allowedSubtreeIds: Set<String>?,
+    val selectableFolders: List<SelectableCloudFolder>
+)
+
+private fun buildMegaTreeIndex(
+    snap: MegaCloudSnapshot?,
+    config: CloudAccessConfig
+): MegaTreeIndex {
+    if (snap == null) {
+        return MegaTreeIndex(emptyMap(), emptyMap(), null, emptyList())
+    }
+    val directDocCounts = HashMap<String, Int>()
+    snap.files.forEach { node ->
+        if (SupportedCloudFiles.isAllowed(node.item, config.allowedCategories)) {
+            directDocCounts[node.parentId] = (directDocCounts[node.parentId] ?: 0) + 1
+        }
+    }
+
+    val childrenByParent = HashMap<String, MutableList<MegaFolderNode>>()
+    snap.folders.forEach { folder ->
+        childrenByParent.getOrPut(folder.parentId) { mutableListOf() }.add(folder)
+    }
+    childrenByParent.values.forEach { list -> list.sortBy { it.name.lowercase(Locale.US) } }
+
+    val recursiveCache = HashMap<String, Int>()
+    val visiting = HashSet<String>()
+    fun calcRecursiveCount(folderId: String): Int {
+        recursiveCache[folderId]?.let { return it }
+        if (!visiting.add(folderId)) return 0
+        var total = directDocCounts[folderId] ?: 0
+        childrenByParent[folderId].orEmpty().forEach { child ->
+            total += calcRecursiveCount(child.id)
+        }
+        visiting.remove(folderId)
+        recursiveCache[folderId] = total
+        return total
+    }
+    snap.folders.forEach { calcRecursiveCount(it.id) }
+    snap.rootHandle?.let { calcRecursiveCount(it) }
+
+    val visibleChildFolderCounts = HashMap<String, Int>()
+    snap.folders.forEach { folder ->
+        val count = childrenByParent[folder.id].orEmpty().count { child ->
+            !config.hideEmptyOrMediaFolders || (recursiveCache[child.id] ?: 0) > 0
+        }
+        visibleChildFolderCounts[folder.id] = count
+    }
+
+    val allowedSubtreeIds = if (config.restrictToSelectedFolders && config.allowedFolderIds.isNotEmpty()) {
+        val allowed = HashSet<String>()
+        val queue = ArrayDeque<String>()
+        config.allowedFolderIds.forEach { id ->
+            if (allowed.add(id)) queue.addLast(id)
+        }
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            childrenByParent[cur].orEmpty().forEach { child ->
+                if (allowed.add(child.id)) queue.addLast(child.id)
+            }
+        }
+        allowed
+    } else null
+
+    val selectable = mutableListOf<SelectableCloudFolder>()
+    val visitedTree = HashSet<String>()
+    fun walkTree(parentId: String, depth: Int) {
+        childrenByParent[parentId].orEmpty().forEach { folder ->
+            if (visitedTree.add(folder.id)) {
+                val docs = recursiveCache[folder.id] ?: 0
+                if (!config.hideEmptyOrMediaFolders || docs > 0 || folder.id in config.allowedFolderIds) {
+                    val label = when {
+                        docs > 0 -> "$docs doc${if (docs == 1) "" else "s"}"
+                        else -> "Empty"
+                    }
+                    selectable.add(
+                        SelectableCloudFolder(
+                            id = folder.id,
+                            name = folder.name,
+                            depth = depth.coerceAtMost(4),
+                            docCountLabel = label
+                        )
+                    )
+                    walkTree(folder.id, depth + 1)
+                }
+            }
+        }
+    }
+    snap.rootHandle?.let { walkTree(it, 0) }
+    // Ensure any top-level/shared folder not under rootHandle is also appended cleanly
+    snap.folders.forEach { folder ->
+        if (folder.id !in visitedTree) {
+            val docs = recursiveCache[folder.id] ?: 0
+            if (!config.hideEmptyOrMediaFolders || docs > 0 || folder.id in config.allowedFolderIds) {
+                visitedTree.add(folder.id)
+                selectable.add(
+                    SelectableCloudFolder(
+                        id = folder.id,
+                        name = folder.name,
+                        depth = 0,
+                        docCountLabel = if (docs > 0) "$docs doc${if (docs == 1) "" else "s"}" else "Empty"
+                    )
+                )
+                walkTree(folder.id, 1)
+            }
+        }
+    }
+
+    return MegaTreeIndex(
+        recursiveDocCounts = recursiveCache,
+        visibleChildFolderCounts = visibleChildFolderCounts,
+        allowedSubtreeIds = allowedSubtreeIds,
+        selectableFolders = selectable
+    )
+}
+
 @Composable
-private fun CloudProviderTabCard(
-    title: String,
-    subtitle: String,
-    connected: Boolean,
-    selected: Boolean,
-    accent: Color,
+private fun CloudBrowserContentList(
+    entries: List<CloudEntry>,
+    loading: Boolean,
+    isGridView: Boolean,
     darkTheme: Boolean,
-    onClick: () -> Unit,
+    accent: Color,
+    restoreBusy: Boolean,
+    emptyTitle: String,
+    emptySubtitle: String,
+    emptyActionLabel: String?,
+    onEmptyAction: (() -> Unit)?,
+    isSearch: Boolean,
+    onOpenFolder: (CloudEntry.Folder) -> Unit,
+    onViewFile: (DriveFileItem) -> Unit,
+    onImportFile: (DriveFileItem) -> Unit,
+    onRestoreBackup: (DriveFileItem) -> Unit,
+    onDeleteFile: (DriveFileItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val gloss = LocalGlossPalette.current
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(
-                if (selected) accent.copy(alpha = if (darkTheme) 0.22f else 0.14f)
-                else gloss.panelTop
-            )
-            .border(
-                width = if (selected) 1.5.dp else 1.dp,
-                color = if (selected) accent else gloss.rimTop,
-                shape = RoundedCornerShape(14.dp)
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(9.dp)
-                .clip(CircleShape)
-                .background(if (connected) LumenEmerald else accent.copy(alpha = 0.55f))
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = if (selected) accent else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                color = if (connected) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
-            )
+    when {
+        loading && entries.isEmpty() -> {
+            Box(
+                modifier = modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    color = accent,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+        }
+        entries.isEmpty() -> {
+            Box(
+                modifier = modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                CloudEmptyStateView(
+                    title = emptyTitle,
+                    subtitle = emptySubtitle,
+                    accent = accent,
+                    isSearch = isSearch,
+                    actionLabel = emptyActionLabel,
+                    onAction = onEmptyAction
+                )
+            }
+        }
+        isGridView -> {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(top = 2.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(entries, key = { it.key }) { entry ->
+                    when (entry) {
+                        is CloudEntry.Folder -> CompactCloudFolderGridTile(
+                            folder = entry,
+                            darkTheme = darkTheme,
+                            onClick = { onOpenFolder(entry) }
+                        )
+                        is CloudEntry.FileItem -> CompactCloudFileGridTile(
+                            file = entry.item,
+                            accent = accent,
+                            darkTheme = darkTheme,
+                            restoreBusy = restoreBusy,
+                            onView = { onViewFile(entry.item) },
+                            onImport = { onImportFile(entry.item) },
+                            onRestoreBackup = { onRestoreBackup(entry.item) },
+                            onDelete = { onDeleteFile(entry.item) }
+                        )
+                    }
+                }
+            }
+        }
+        else -> {
+            LazyColumn(
+                modifier = modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(top = 2.dp, bottom = 12.dp)
+            ) {
+                items(entries, key = { it.key }) { entry ->
+                    when (entry) {
+                        is CloudEntry.Folder -> CompactCloudFolderRow(
+                            folder = entry,
+                            onClick = { onOpenFolder(entry) }
+                        )
+                        is CloudEntry.FileItem -> CompactCloudFileRow(
+                            file = entry.item,
+                            accent = accent,
+                            restoreBusy = restoreBusy,
+                            onView = { onViewFile(entry.item) },
+                            onImport = { onImportFile(entry.item) },
+                            onRestoreBackup = { onRestoreBackup(entry.item) },
+                            onDelete = { onDeleteFile(entry.item) }
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
-@Composable
-private fun CloudFileRowCard(
-    file: DriveFileItem,
-    darkTheme: Boolean,
-    accent: Color,
-    restoreBusy: Boolean = false,
-    onView: () -> Unit,
-    onImport: () -> Unit,
-    onRestoreBackup: () -> Unit = {},
-    onDelete: () -> Unit
-) {
-    val isZip = file.mimeType == "application/zip" ||
-        file.mimeType == "application/x-zip-compressed" ||
-        file.name.endsWith(".zip", ignoreCase = true)
-    val isPdf = file.mimeType == "application/pdf"
-    GlossPanel(darkTheme = darkTheme, modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = when {
-                    isZip -> Icons.Default.Archive
-                    isPdf -> Icons.Default.PictureAsPdf
-                    else -> Icons.Default.Image
-                },
-                contentDescription = null,
-                tint = when {
-                    isZip -> LumenEmerald
-                    isPdf -> LumenRose
-                    else -> accent
-                },
-                modifier = Modifier.size(28.dp)
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = file.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${
-                        when {
-                            isZip -> "Backup ZIP"
-                            isPdf -> "PDF"
-                            else -> "Image"
-                        }
-                    } · ${PdfUtils.formatBytes(file.sizeBytes)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isZip) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (isZip) {
-                IconButton(enabled = !restoreBusy, onClick = onRestoreBackup) {
-                    Icon(
-                        imageVector = Icons.Default.Restore,
-                        contentDescription = "Restore Backup ZIP",
-                        tint = LumenEmerald
-                    )
-                }
-            } else {
-                IconButton(onClick = onView) {
-                    Icon(Icons.Default.Visibility, contentDescription = "View")
-                }
-                IconButton(onClick = onImport) {
-                    Icon(Icons.Default.FileUpload, contentDescription = "Import", tint = accent)
-                }
-            }
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Default.Delete, contentDescription = "Delete", tint = LumenRose)
-            }
-        }
+private fun formatEntrySummary(entries: List<CloudEntry>): String {
+    if (entries.isEmpty()) return ""
+    val folders = entries.count { it is CloudEntry.Folder }
+    val files = entries.count { it is CloudEntry.FileItem }
+    return when {
+        folders > 0 && files > 0 -> "$folders folder${if (folders == 1) "" else "s"} · $files file${if (files == 1) "" else "s"}"
+        folders > 0 -> "$folders folder${if (folders == 1) "" else "s"}"
+        else -> "$files file${if (files == 1) "" else "s"}"
     }
+}
+
+private fun copyToClipboard(context: Context, label: String, text: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    cm?.setPrimaryClip(ClipData.newPlainText(label, text))
 }
