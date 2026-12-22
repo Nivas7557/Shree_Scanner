@@ -190,8 +190,12 @@ object FolderImportUtils {
                 }
             }
         }
-        val mime = context.contentResolver.getType(uri)
-            ?: guessMimeFromName(displayName)
+        val rawMime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+        val mime = if (rawMime.isNotBlank() && !rawMime.equals("application/octet-stream", ignoreCase = true)) {
+            rawMime
+        } else {
+            guessMimeFromName(displayName)
+        }
         if (displayName.isEmpty()) {
             val ext = if (mime.equals("application/pdf", true)) "pdf" else "jpg"
             val seg = uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()

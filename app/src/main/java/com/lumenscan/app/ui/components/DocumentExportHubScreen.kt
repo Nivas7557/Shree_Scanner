@@ -5,8 +5,11 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
@@ -969,13 +972,67 @@ fun DocumentExportHubScreen(
                                 }
                             }
 
-                            // Target File Size Presets + Custom KB/MB Input (Max-Clarity Letters-First Engine)
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            // Redesigned Modern Target File Size Optimizer (PDF & JPG Max-Clarity Fit)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(subtleFill)
+                                    .border(1.dp, borderCol, RoundedCornerShape(14.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Tune,
+                                            contentDescription = null,
+                                            tint = LumenSky,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Target File Size Optimizer",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    if (targetMaxBytes > 0L) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = LumenEmerald.copy(alpha = 0.16f),
+                                            border = BorderStroke(1.dp, LumenEmerald.copy(alpha = 0.4f)),
+                                            modifier = Modifier.clickable {
+                                                targetMaxBytes = 0L
+                                                targetLabel = "No Limit"
+                                                isCustomTargetOpen = false
+                                            }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Text(targetLabel, fontSize = 11.sp, color = LumenEmerald, fontWeight = FontWeight.Bold)
+                                                Icon(Icons.Default.Close, contentDescription = "Clear limit", tint = LumenEmerald, modifier = Modifier.size(12.dp))
+                                            }
+                                        }
+                                    }
+                                }
+
                                 Text(
-                                    text = "Target File Size Limit (PDF & JPG Max-Clarity Fit)",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                    text = "Guarantees your exported PDF or JPG stays under official KYC / exam portal upload limits without sacrificing text sharpness.",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+
+                                // Preset Pills Grid
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -998,7 +1055,7 @@ fun DocumentExportHubScreen(
                                     }
                                     val customSel = isCustomTargetOpen || (targetMaxBytes > 0L && TargetPdfSize.entries.none { it.label == targetLabel })
                                     SlimOptionChip(
-                                        text = if (customSel && !isCustomTargetOpen) targetLabel else "Custom…",
+                                        text = if (customSel && !isCustomTargetOpen) targetLabel else "Custom Size…",
                                         selected = customSel,
                                         darkTheme = darkTheme,
                                         borderCol = borderCol,
@@ -1008,59 +1065,97 @@ fun DocumentExportHubScreen(
                                     }
                                 }
 
-                                // Inline Custom Size KB/MB input box
-                                if (isCustomTargetOpen) {
-                                    Row(
+                                // Sleek Dedicated Custom Size Card
+                                AnimatedVisibility(
+                                    visible = isCustomTargetOpen,
+                                    enter = fadeIn() + expandVertically(),
+                                    exit = fadeOut() + shrinkVertically()
+                                ) {
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(subtleFill)
-                                            .border(0.75.dp, LumenSky.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(cardBg)
+                                            .border(1.dp, LumenSky.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Text("Max:", style = MaterialTheme.typography.labelMedium)
-                                        BasicTextField(
-                                            value = customSizeText,
-                                            onValueChange = { raw ->
-                                                val clean = raw.filter { it.isDigit() || it == '.' }.take(6)
-                                                customSizeText = clean
-                                            },
-                                            singleLine = true,
-                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                fontWeight = FontWeight.SemiBold
-                                            ),
-                                            cursorBrush = SolidColor(LumenSky),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(cardBg)
-                                                .border(0.75.dp, borderCol, RoundedCornerShape(8.dp))
-                                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                        Text(
+                                            text = "Enter Exact Target Ceiling:",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        // KB / MB toggle pill
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(LumenSky.copy(alpha = 0.16f))
-                                                .clickable { customUnitIsMb = !customUnitIsMb }
-                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Text(
-                                                text = if (customUnitIsMb) "MB" else "KB",
-                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                color = LumenSky
+                                            BasicTextField(
+                                                value = customSizeText,
+                                                onValueChange = { raw ->
+                                                    val clean = raw.filter { it.isDigit() || it == '.' }.take(6)
+                                                    customSizeText = clean
+                                                },
+                                                singleLine = true,
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                cursorBrush = SolidColor(LumenSky),
+                                                decorationBox = { innerTextField ->
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(subtleFill)
+                                                            .border(1.dp, borderCol, RoundedCornerShape(8.dp))
+                                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                                    ) {
+                                                        if (customSizeText.isEmpty()) {
+                                                            Text(
+                                                                "e.g. 150",
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                                                style = MaterialTheme.typography.bodyMedium
+                                                            )
+                                                        }
+                                                        innerTextField()
+                                                    }
+                                                },
+                                                modifier = Modifier.weight(1f)
                                             )
-                                        }
-                                        // Apply Custom Limit
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(LumenEmerald)
-                                                .clickable {
+
+                                            // Unit switch: KB vs MB
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(subtleFill)
+                                                    .border(1.dp, borderCol, RoundedCornerShape(8.dp))
+                                                    .padding(2.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                listOf(false to "KB", true to "MB").forEach { (isMb, label) ->
+                                                    val active = customUnitIsMb == isMb
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(if (active) LumenSky else Color.Transparent)
+                                                            .clickable { customUnitIsMb = isMb }
+                                                            .padding(horizontal = 9.dp, vertical = 6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = label,
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                            color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            // Apply button
+                                            Button(
+                                                onClick = {
                                                     val parsed = customSizeText.toDoubleOrNull()
                                                     if (parsed != null && parsed > 0.0) {
                                                         val bytes = if (customUnitIsMb) {
@@ -1073,14 +1168,39 @@ fun DocumentExportHubScreen(
                                                         targetLabel = "≤ ${customSizeText.trim()} $unitStr"
                                                         isCustomTargetOpen = false
                                                     }
-                                                }
-                                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = LumenEmerald),
+                                                shape = RoundedCornerShape(8.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                            ) {
+                                                Text("Apply", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                            }
+                                        }
+
+                                        // Quick portal shortcuts
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(
-                                                text = "Apply",
-                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                color = Color.White
-                                            )
+                                            Text("Portals:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            listOf(50, 150, 250, 300, 750).forEach { kb ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = subtleFill,
+                                                    border = BorderStroke(0.75.dp, borderCol),
+                                                    modifier = Modifier.clickable {
+                                                        customSizeText = kb.toString()
+                                                        customUnitIsMb = false
+                                                    }
+                                                ) {
+                                                    Text(
+                                                        "$kb KB",
+                                                        fontSize = 10.sp,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }

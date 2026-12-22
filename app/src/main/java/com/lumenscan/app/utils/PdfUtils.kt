@@ -67,7 +67,11 @@ private data class OptimizedJpeg(
 // Watermark Rendering, EXIF Decoding, Gallery/Downloads Saving, and Android Printing
 object PdfUtils {
 
-    // Decodes an image URI with full EXIF orientation correction so gallery/shared photos never import sideways
+    /**
+     * Decodes an image from an Android content URI with complete EXIF orientation normalization.
+     * Ensures images captured by third-party camera apps or saved from gallery never import rotated.
+     * Guards maxDim against zero or negative values to prevent infinite sampling loops.
+     */
     fun decodeUriWithExif(context: Context, uri: Uri, maxDim: Int = 2600): Bitmap? {
         val orientation = runCatching {
             context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -78,11 +82,12 @@ object PdfUtils {
             }
         }.getOrDefault(ExifInterface.ORIENTATION_NORMAL) ?: ExifInterface.ORIENTATION_NORMAL
 
+        val targetDim = maxDim.coerceAtLeast(64)
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
         if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
         var sample = 1
-        while (boundsOpts.outWidth / sample > maxDim || boundsOpts.outHeight / sample > maxDim) {
+        while (boundsOpts.outWidth / sample > targetDim || boundsOpts.outHeight / sample > targetDim) {
             sample *= 2
         }
 

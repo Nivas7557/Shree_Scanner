@@ -3033,28 +3033,29 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                 float minC = std::min(nr, std::min(ng, nb));
                 float normChroma = maxC - minC;
 
-                // Gentle white-floor lift ONLY on bright neutral paper (preserves subtle light grays & shading!)
-                float paperLift = clampf((normLuma - 222.0f) / 24.0f, 0.0f, 1.0f);
-                float neutralFactor = clampf((22.0f - normChroma) / 14.0f, 0.0f, 1.0f);
+                // Adaptive white-floor lift: smoothly brightens shadowed indoor paper into clean flatbed white
+                // while neutral factor ensures colored text, blue pens, stamps, and photos stay vivid!
+                float paperLift = clampf((normLuma - 192.0f) / 44.0f, 0.0f, 1.0f);
+                float neutralFactor = clampf((30.0f - normChroma) / 18.0f, 0.0f, 1.0f);
                 float whiteBlend = paperLift * paperLift * (3.0f - 2.0f * paperLift) * neutralFactor;
 
-                // Gentle single contrast curve: deepens dark ink naturally while keeping midtones & thin strokes intact
+                // Precision contrast curve: deepens printed and handwritten ink while keeping thin strokes intact
                 auto toneCurve = [](float v) -> float {
                     float t = clampf(v / 255.0f, 0.0f, 1.0f);
-                    // Mild S-curve blended only 35% with linear so gradients, photos & thin strokes never crush!
+                    // S-curve blend for punchy text contrast and smooth midtones
                     float s = t * t * (3.0f - 2.0f * t);
-                    float y = t * 0.65f + s * 0.35f;
-                    // Gentle crisp ink pull at bottom + clean brightness at top
-                    return clampf((y - 0.03f) / 0.94f * 255.0f, 0.0f, 255.0f);
+                    float y = t * 0.52f + s * 0.48f;
+                    // Crisp laser-sharp ink pull at bottom + snow-white highlights
+                    return clampf((y - 0.04f) / 0.92f * 255.0f, 0.0f, 255.0f);
                 };
 
                 float tr = toneCurve(nr);
                 float tg = toneCurve(ng);
                 float tb = toneCurve(nb);
 
-                // Subtle saturation fidelity for colored pens, stamps, logos & photos (zero artificial neon!)
+                // High-fidelity saturation preservation for official seals, color stamps, and signatures
                 float meanC = (tr + tg + tb) / 3.0f;
-                float satBoost = (normChroma > 14.0f) ? 1.12f : 0.92f;
+                float satBoost = (normChroma > 12.0f) ? 1.18f : 0.95f;
                 float cr = clampf(meanC + (tr - meanC) * satBoost, 0.0f, 255.0f);
                 float cg = clampf(meanC + (tg - meanC) * satBoost, 0.0f, 255.0f);
                 float cb = clampf(meanC + (tb - meanC) * satBoost, 0.0f, 255.0f);
@@ -3102,24 +3103,25 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                 float effBgG = bgG * 0.82f + bgL * 0.18f;
                 float effBgB = bgB * 0.82f + bgL * 0.18f;
 
-                float nr = clampf((r / effBgR) * 252.0f, 0.0f, 255.0f);
-                float ng = clampf((g / effBgG) * 252.0f, 0.0f, 255.0f);
-                float nb = clampf((b / effBgB) * 252.0f, 0.0f, 255.0f);
+                float nr = clampf((r / effBgR) * 255.0f, 0.0f, 255.0f);
+                float ng = clampf((g / effBgG) * 255.0f, 0.0f, 255.0f);
+                float nb = clampf((b / effBgB) * 255.0f, 0.0f, 255.0f);
                 float normL = 0.299f * nr + 0.587f * ng + 0.114f * nb;
                 float normChroma = std::max(nr, std::max(ng, nb)) - std::min(nr, std::min(ng, nb));
 
-                if (normL >= 224.0f && normChroma < 18.0f) {
-                    float t = clampf((normL - 224.0f) / 16.0f, 0.0f, 1.0f);
+                if (normL >= 208.0f && normChroma < 22.0f) {
+                    float t = clampf((normL - 208.0f) / 26.0f, 0.0f, 1.0f);
                     nr += (255.0f - nr) * t;
                     ng += (255.0f - ng) * t;
                     nb += (255.0f - nb) * t;
                 }
                 float meanC = (nr + ng + nb) / 3.0f;
-                outR = clampf(((meanC + (nr - meanC) * 1.24f) - 128.0f) * 1.15f + 130.0f, 0.0f, 255.0f);
-                outG = clampf(((meanC + (ng - meanC) * 1.24f) - 128.0f) * 1.15f + 130.0f, 0.0f, 255.0f);
-                outB = clampf(((meanC + (nb - meanC) * 1.24f) - 128.0f) * 1.15f + 130.0f, 0.0f, 255.0f);
+                float sat = (normChroma > 12.0f) ? 1.30f : 1.10f;
+                outR = clampf(((meanC + (nr - meanC) * sat) - 128.0f) * 1.18f + 132.0f, 0.0f, 255.0f);
+                outG = clampf(((meanC + (ng - meanC) * sat) - 128.0f) * 1.18f + 132.0f, 0.0f, 255.0f);
+                outB = clampf(((meanC + (nb - meanC) * sat) - 128.0f) * 1.18f + 132.0f, 0.0f, 255.0f);
             } else if (filterMode == 2) {
-                // B&W CRISP v2 (Sauvola Adaptive Local-Variance Threshold):
+                // B&W CRISP v3 (Sauvola Adaptive Local-Variance Threshold):
                 // Uses local mean & standard deviation so flat/textured paper backgrounds stay 100% spotless white
                 // (zero salt-and-pepper noise dots!) while thin text & blue pen ink stay jet-black!
                 float localMean = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, bwRadius));
@@ -3129,9 +3131,9 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                 float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
 
                 // Sauvola threshold: drops safely below localMean in low-variance paper regions
-                float sauvolaT = localMean * (1.0f + 0.28f * ((stdDev / 128.0f) - 1.0f));
+                float sauvolaT = localMean * (1.0f + 0.32f * ((stdDev / 128.0f) - 1.0f));
                 // Guard against high-contrast ink bleeding or faint fold triggers
-                float maxAllowedT = std::min(bg * 0.90f, localMean - 10.0f);
+                float maxAllowedT = std::min(bg * 0.92f, localMean - 8.0f);
                 float thresh = std::min(sauvolaT, maxAllowedT);
 
                 // Include minimum RGB channel lightly so blue ballpoint ink doesn't drop out in B&W

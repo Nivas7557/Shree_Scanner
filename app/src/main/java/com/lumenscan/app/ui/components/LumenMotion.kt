@@ -35,53 +35,54 @@ val LocalAnimatedVisibilityScope = staticCompositionLocalOf<AnimatedVisibilitySc
  * Centralized fluid motion specs tuned for silky 60/120 Hz navigation without harsh overshoot.
  */
 object LumenMotionSpecs {
+    // Ultra-fluid critically-damped spring for high refresh rate (90Hz / 120Hz) displays
     val fluidOffsetSpring = spring<IntOffset>(
-        dampingRatio = 0.88f,
-        stiffness = 360f
-    )
-    val fluidScaleSpring = spring<Float>(
-        dampingRatio = 0.84f,
-        stiffness = 340f
-    )
-    val pillPopSpring = spring<Float>(
-        dampingRatio = 0.72f,
+        dampingRatio = 0.92f,
         stiffness = 420f
     )
-    val crispFadeIn = tween<Float>(durationMillis = 210, easing = FastOutSlowInEasing)
-    val crispFadeOut = tween<Float>(durationMillis = 150, easing = FastOutSlowInEasing)
+    val fluidScaleSpring = spring<Float>(
+        dampingRatio = 0.88f,
+        stiffness = 380f
+    )
+    val pillPopSpring = spring<Float>(
+        dampingRatio = 0.76f,
+        stiffness = 450f
+    )
+    val crispFadeIn = tween<Float>(durationMillis = 180, easing = FastOutSlowInEasing)
+    val crispFadeOut = tween<Float>(durationMillis = 140, easing = FastOutSlowInEasing)
 
     // Smooth parallax slide + fade transition between bottom-nav tabs.
     fun tabTransition(forward: Boolean): ContentTransform {
-        val enterOffset = if (forward) { full: Int -> full / 12 } else { full: Int -> -full / 12 }
-        val exitOffset = if (forward) { full: Int -> -full / 18 } else { full: Int -> full / 18 }
+        val enterOffset = if (forward) { full: Int -> full / 14 } else { full: Int -> -full / 14 }
+        val exitOffset = if (forward) { full: Int -> -full / 20 } else { full: Int -> full / 20 }
         return (fadeIn(crispFadeIn) + slideInHorizontally(fluidOffsetSpring, enterOffset)) togetherWith
-            (fadeOut(crispFadeOut) + slideOutHorizontally(tween(180, easing = FastOutSlowInEasing), exitOffset))
+            (fadeOut(crispFadeOut) + slideOutHorizontally(fluidOffsetSpring, exitOffset))
     }
 
-    // Silky slide + subtle scale transition between scanner workflow stages.
+    // Silky slide + subtle scale transition between scanner workflow stages (Camera -> Crop -> Studio -> Export).
     fun stageTransition(forward: Boolean): ContentTransform {
-        val enterOffset = if (forward) { full: Int -> full / 8 } else { full: Int -> -full / 8 }
-        val exitOffset = if (forward) { full: Int -> -full / 12 } else { full: Int -> full / 12 }
+        val enterOffset = if (forward) { full: Int -> full / 10 } else { full: Int -> -full / 10 }
+        val exitOffset = if (forward) { full: Int -> -full / 16 } else { full: Int -> full / 16 }
         return (fadeIn(crispFadeIn) +
             slideInHorizontally(fluidOffsetSpring, enterOffset) +
-            scaleIn(initialScale = 0.985f, animationSpec = fluidScaleSpring)) togetherWith
+            scaleIn(initialScale = 0.98f, animationSpec = fluidScaleSpring)) togetherWith
             (fadeOut(crispFadeOut) +
-                slideOutHorizontally(tween(180, easing = FastOutSlowInEasing), exitOffset) +
-                scaleOut(targetScale = 0.99f, animationSpec = crispFadeOut))
+                slideOutHorizontally(fluidOffsetSpring, exitOffset) +
+                scaleOut(targetScale = 0.985f, animationSpec = fluidScaleSpring))
     }
 
     // Soft depth reveal when opening or closing the editor from the library.
     fun editorReveal(opening: Boolean): ContentTransform {
         return if (opening) {
-            (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
-                scaleIn(initialScale = 0.955f, animationSpec = fluidScaleSpring)) togetherWith
-                (fadeOut(tween(170, easing = FastOutSlowInEasing)) +
-                    scaleOut(targetScale = 0.985f, animationSpec = tween(170, easing = FastOutSlowInEasing)))
+            (fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                scaleIn(initialScale = 0.96f, animationSpec = fluidScaleSpring)) togetherWith
+                (fadeOut(tween(140, easing = FastOutSlowInEasing)) +
+                    scaleOut(targetScale = 0.985f, animationSpec = fluidScaleSpring))
         } else {
-            (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+            (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
                 scaleIn(initialScale = 0.985f, animationSpec = fluidScaleSpring)) togetherWith
-                (fadeOut(tween(160, easing = FastOutSlowInEasing)) +
-                    scaleOut(targetScale = 0.955f, animationSpec = tween(160, easing = FastOutSlowInEasing)))
+                (fadeOut(tween(130, easing = FastOutSlowInEasing)) +
+                    scaleOut(targetScale = 0.96f, animationSpec = fluidScaleSpring))
         }
     }
 }

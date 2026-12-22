@@ -150,10 +150,10 @@ object CameraResolutionCatalog {
             val mp = mpOf(sz)
             val longSide = max(sz.width, sz.height)
             val (tierLabel, hint, procCap) = when {
-                idx == 0 -> Triple("Ultra HD", "Fine print, certificates & zoom", longSide.coerceIn(2600, 3600))
-                idx == 1 -> Triple("High HD", "Recommended · 300 DPI A4", longSide.coerceIn(2200, 2900))
-                idx == 2 -> Triple("Standard", "Fast batch notes & books", longSide.coerceIn(1800, 2300))
-                else -> Triple("Compact", "Small PDF & quick bills", longSide.coerceIn(1450, 1800))
+                idx == 0 -> Triple("Ultra HD", "Fine print, certificates & zoom", longSide.coerceIn(3200, 4200))
+                idx == 1 -> Triple("High HD", "Recommended · 300 DPI A4", longSide.coerceIn(2600, 3400))
+                idx == 2 -> Triple("Standard", "Fast batch notes & books", longSide.coerceIn(2000, 2600))
+                else -> Triple("Compact", "Small PDF & quick bills", longSide.coerceIn(1600, 2000))
             }
             CameraResolutionOption(
                 id = "${sz.width}x${sz.height}",
@@ -182,9 +182,9 @@ object CameraResolutionCatalog {
     }
 
     private fun fallbackOptions(): List<CameraResolutionOption> = listOf(
-        CameraResolutionOption("4032x3024", 4032, 3024, 12.2, "Ultra HD", "Fine print, certificates & zoom", 3600, "~2.2 MB/pg", false),
-        CameraResolutionOption("3264x2448", 3264, 2448, 8.0, "High HD", "Recommended · 300 DPI A4", 2800, "~1.4 MB/pg", true),
-        CameraResolutionOption("2592x1944", 2592, 1944, 5.0, "Standard", "Fast batch notes & books", 2200, "~920 KB/pg", false),
-        CameraResolutionOption("2048x1536", 2048, 1536, 3.1, "Compact", "Small PDF & quick bills", 1650, "~570 KB/pg", false)
+        CameraResolutionOption("4032x3024", 4032, 3024, 12.2, "Ultra HD", "Fine print, certificates & zoom", 4032, "~2.4 MB/pg", false),
+        CameraResolutionOption("3264x2448", 3264, 2448, 8.0, "High HD", "Recommended · 300 DPI A4", 3264, "~1.5 MB/pg", true),
+        CameraResolutionOption("2592x1944", 2592, 1944, 5.0, "Standard", "Fast batch notes & books", 2592, "~980 KB/pg", false),
+        CameraResolutionOption("2048x1536", 2048, 1536, 3.1, "Compact", "Small PDF & quick bills", 2048, "~600 KB/pg", false)
     )
 }

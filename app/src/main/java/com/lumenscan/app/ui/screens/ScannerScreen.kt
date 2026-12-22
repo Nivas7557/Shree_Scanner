@@ -379,7 +379,11 @@ fun ScannerScreen(
                         val buffer = image.planes.firstOrNull()?.buffer ?: return
                         val bytes = ByteArray(buffer.remaining())
                         buffer.get(bytes)
-                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        // Decode raw camera byte stream with high-fidelity ARGB_8888 configuration
+                        val decodeOpts = BitmapFactory.Options().apply {
+                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                        }
+                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
                         if (decoded != null) {
                             val rotated = NativeScannerEngine.rotateBitmap(
                                 decoded,
@@ -396,8 +400,8 @@ fun ScannerScreen(
                     isCapturing = false
                     if (decodedBitmap == null) return
 
-                    // Memory guard: cap decoded capture dimension to user-selected MP ceiling.
-                    val targetCap = activeResolution.maxProcessingDim.coerceIn(1600, 3800)
+                    // Processing dimension cap tuned for ultra-crisp document text without OOM crashes
+                    val targetCap = activeResolution.maxProcessingDim.coerceIn(2000, 4200)
                     val maxDim = max(decodedBitmap.width, decodedBitmap.height)
                     val finalBmp = if (maxDim > targetCap) {
                         val scale = targetCap.toFloat() / maxDim.toFloat()
@@ -497,9 +501,6 @@ fun ScannerScreen(
             val provider = runCatching { providerFuture.get() }.getOrNull() ?: return@addListener
             cameraProviderRef = provider
 
-            val preview = Preview.Builder().build().also {
-                it.surfaceProvider = previewView.surfaceProvider
-            }
             val resolutionSelector = ResolutionSelector.Builder()
                 .setResolutionStrategy(
                     ResolutionStrategy(
@@ -508,14 +509,26 @@ fun ScannerScreen(
                     )
                 )
                 .build()
-            val capture = ImageCapture.Builder()
-                .setCaptureMode(
-                    if (activeResolution.megapixels >= 7.0) {
-                        ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
-                    } else {
-                        ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
-                    }
+
+            // High-DPI 4:3 document stream resolution for silky sharp live camera preview
+            val previewResolutionSelector = ResolutionSelector.Builder()
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        android.util.Size(1920, 1440),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                    )
                 )
+                .build()
+
+            val preview = Preview.Builder()
+                .setResolutionSelector(previewResolutionSelector)
+                .build().also {
+                    it.surfaceProvider = previewView.surfaceProvider
+                }
+
+            val capture = ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                .setJpegQuality(98)
                 .setResolutionSelector(resolutionSelector)
                 .build()
             imageCapture = capture

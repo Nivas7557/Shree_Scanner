@@ -69,6 +69,24 @@
                 <data android:mimeType="application/pdf" />
             </intent-filter>
 
+            <!-- Allow opening images and PDFs directly via 'Open With...' from file managers, downloads, and messaging apps -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/pdf" />
+            </intent-filter>
+
             <!-- Static long-press App Icon Shortcuts (Quick Scan, ⭐ Important, Import Files) -->
             <meta-data
                 android:name="android.app.shortcuts"

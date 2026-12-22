@@ -77,22 +77,37 @@ object ScanStorage {
     private fun signatureFile(context: Context): File =
         File(scansRoot(context), "saved_signature.png")
 
-    // Saves a JPEG bitmap under internal app storage and returns its absolute file path
+    /**
+     * Saves a JPEG bitmap into the internal application cache storage.
+     * Validates that the bitmap is active (not already recycled) before compressing.
+     * Enforces JPEG quality bounds [10..100] to prevent compressor errors.
+     * Returns the absolute file path of the persisted image.
+     */
     fun saveBitmapFile(context: Context, prefix: String, bitmap: Bitmap, quality: Int = 92): String {
+        // Defensive check: prevent crash if bitmap was recycled on a background thread
+        if (bitmap.isRecycled) return ""
         val dir = File(scansRoot(context), "images").apply { mkdirs() }
         val file = File(dir, "${prefix}_${System.currentTimeMillis()}_${(1000..9999).random()}.jpg")
         FileOutputStream(file).use { fos ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, fos)
+            bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(10, 100), fos)
         }
         return file.absolutePath
     }
 
-    // Decodes a file path downsampled safely to maxDim in ARGB_8888 format
+    /**
+     * Decodes an image file safely downsampled to maxDim in ARGB_8888 pixel format.
+     * Validates image dimensions and guards maxDim to prevent infinite loops or integer overflow.
+     * Returns null if the file cannot be decoded or has non-positive dimensions.
+     */
     fun decodeSampledBitmap(path: String, maxDim: Int = 2000): Bitmap? {
+        // Guard maxDim to at least 64px to prevent division-by-zero or infinite loop
+        val targetDim = maxDim.coerceAtLeast(64)
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, opts)
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
+
         var sample = 1
-        while (opts.outWidth / sample > maxDim || opts.outHeight / sample > maxDim) {
+        while (opts.outWidth / sample > targetDim || opts.outHeight / sample > targetDim) {
             sample *= 2
         }
         val decodeOpts = BitmapFactory.Options().apply {
@@ -380,8 +395,13 @@ object ScanStorage {
         }.getOrNull()
     }
 
-    // Saves the user's transparent E-Signature PNG for instant reuse on future documents
+    /**
+     * Saves the user's transparent E-Signature PNG for instant reuse on future documents.
+     * Validates that the bitmap is not recycled before writing atomically via a temporary file.
+     */
     fun saveSignatureBitmap(context: Context, bitmap: Bitmap) {
+        // Guard against writing from an already recycled bitmap
+        if (bitmap.isRecycled) return
         val dest = signatureFile(context)
         val tmp = File(dest.parentFile, "${dest.name}.tmp")
         FileOutputStream(tmp).use { fos ->

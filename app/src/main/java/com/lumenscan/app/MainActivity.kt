@@ -223,30 +223,63 @@ class MainActivity : ComponentActivity() {
         extractShortcutAction(intent)?.let { pendingShortcutAction.value = it }
     }
 
-    // Extracts shared image or PDF URIs safely across Android API levels
+    /**
+     * Extracts shared or opened image/PDF URIs across Android API levels and intent actions.
+     * Supports ACTION_VIEW ("Open with..."), ACTION_SEND (single share), and ACTION_SEND_MULTIPLE (bulk share).
+     * Inspects intent.data, clipData items, and EXTRA_STREAM with safe permission acquisition.
+     * Deduplicates URIs to prevent ghost/duplicate pages or files.
+     */
     private fun extractSharedUris(intent: Intent?): List<Uri> {
         if (intent == null) return emptyList()
-        return when (intent.action) {
+        val collected = mutableListOf<Uri>()
+
+        // 1. Check clipData items (commonly used by modern system choosers and file managers)
+        intent.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i).uri?.let { uri -> collected.add(uri) }
+            }
+        }
+
+        // 2. Check primary action-specific payload
+        when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                intent.data?.let { uri -> collected.add(uri) }
+            }
             Intent.ACTION_SEND -> {
-                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
                 } else {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(Intent.EXTRA_STREAM)
                 }
-                listOfNotNull(uri)
+                streamUri?.let { collected.add(it) }
+                if (collected.isEmpty()) {
+                    intent.data?.let { collected.add(it) }
+                }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
-                val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val streamList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
                 } else {
                     @Suppress("DEPRECATION")
                     intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
                 }
-                list?.filterNotNull() ?: emptyList()
+                streamList?.filterNotNull()?.let { collected.addAll(it) }
             }
-            else -> emptyList()
         }
+
+        // 3. Request persistable read permissions if granted by calling app
+        val takeFlags = intent.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (takeFlags != 0) {
+            collected.forEach { uri ->
+                if (uri.scheme == "content") {
+                    runCatching { contentResolver.takePersistableUriPermission(uri, takeFlags) }
+                }
+            }
+        }
+
+        // 4. Return distinct list to prevent duplicate page ingestion
+        return collected.distinct()
     }
 
     @OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
@@ -1274,15 +1307,36 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Decodes multiple image/PDF URIs with full EXIF auto-rotation at crisp HD resolution
+            /**
+             * Decodes multiple image or PDF URIs with complete EXIF auto-rotation and high-fidelity downsampling.
+             * Accurately distinguishes PDFs even when calling apps send generic 'application/octet-stream' MIME types.
+             * Isolates exceptions per URI so a single corrupted file never aborts the entire import batch.
+             */
             suspend fun decodeUrisToBitmaps(uris: List<Uri>): List<Bitmap> = withContext(Dispatchers.IO) {
                 val list = mutableListOf<Bitmap>()
                 for (uri in uris) {
-                    val mime = contentResolver.getType(uri) ?: ""
-                    if (mime == "application/pdf") {
-                        list.addAll(PdfUtils.renderPdfUriToBitmaps(this@MainActivity, uri, 14))
-                    } else {
-                        PdfUtils.decodeUriWithExif(this@MainActivity, uri, activeMaxDim)?.let { list.add(it) }
+                    runCatching {
+                        val mime = contentResolver.getType(uri).orEmpty()
+                        val isPdf = mime.equals("application/pdf", ignoreCase = true) ||
+                            uri.toString().endsWith(".pdf", ignoreCase = true) ||
+                            uri.path?.endsWith(".pdf", ignoreCase = true) == true ||
+                            runCatching {
+                                contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                                    if (cursor.moveToFirst()) {
+                                        val name = cursor.getString(0).orEmpty()
+                                        name.endsWith(".pdf", ignoreCase = true)
+                                    } else false
+                                }
+                            }.getOrDefault(false)
+
+                        if (isPdf) {
+                            val rendered = PdfUtils.renderPdfUriToBitmaps(this@MainActivity, uri, maxPages = 24)
+                            list.addAll(rendered)
+                        } else {
+                            PdfUtils.decodeUriWithExif(this@MainActivity, uri, activeMaxDim)?.let {
+                                list.add(it)
+                            }
+                        }
                     }
                 }
                 list
