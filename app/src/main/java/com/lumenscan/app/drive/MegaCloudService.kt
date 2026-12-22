@@ -562,6 +562,54 @@ object MegaCloudService {
         throw RuntimeException("Failed to create LumenScan folder on MEGA.")
     }
 
+    const val BACKUPS_FOLDER_NAME = "Backups"
+
+    suspend fun ensureBackupsFolder(session: MegaSession): String = withContext(Dispatchers.IO) {
+        val snap = fetchCloudSnapshot(session, folderOnly = false, searchQuery = "")
+        val lumenHandle = snap.lumenFolderHandle ?: ensureLumenScanFolder(session)
+        val existing = snap.folders.firstOrNull {
+            it.parentId == lumenHandle && it.name.equals(BACKUPS_FOLDER_NAME, ignoreCase = true)
+        }
+        if (existing != null) return@withContext existing.id
+
+        val folderKey = ByteArray(16).also { secureRandom.nextBytes(it) }
+        val encAttr = encryptAttributes(BACKUPS_FOLDER_NAME, folderKey)
+        val encKey = aesEcbEncrypt(folderKey, session.masterKey)
+        val nodeObj = JSONObject().apply {
+            put("h", "xxxxxxxx")
+            put("t", 1)
+            put("a", encAttr)
+            put("k", b64UrlEncode(encKey))
+        }
+        val req = JSONArray().put(
+            JSONObject().apply {
+                put("a", "p")
+                put("t", lumenHandle)
+                put("n", JSONArray().put(nodeObj))
+            }
+        )
+        val res = postMegaApi(req, session.sid).getJSONObject(0)
+        val createdArr = res.optJSONArray("f")
+        if (createdArr != null && createdArr.length() > 0) {
+            return@withContext createdArr.getJSONObject(0).getString("h")
+        }
+        throw RuntimeException("Failed to create Backups folder inside $FOLDER_NAME on MEGA.")
+    }
+
+    suspend fun listBackupZips(session: MegaSession): List<MegaFileNode> = withContext(Dispatchers.IO) {
+        val snap = fetchCloudSnapshot(session, folderOnly = false, searchQuery = "")
+        val lumenHandle = snap.lumenFolderHandle ?: return@withContext emptyList()
+        val backupsHandle = snap.folders.firstOrNull {
+            it.parentId == lumenHandle && it.name.equals(BACKUPS_FOLDER_NAME, ignoreCase = true)
+        }?.id
+        snap.files
+            .filter { node ->
+                val inTarget = node.parentId == lumenHandle || (backupsHandle != null && node.parentId == backupsHandle)
+                inTarget && node.item.name.lowercase(Locale.US).endsWith(".zip")
+            }
+            .sortedByDescending { it.item.modifiedTime }
+    }
+
     suspend fun uploadPdf(
         session: MegaSession,
         file: File,
@@ -691,7 +739,8 @@ object MegaCloudService {
     suspend fun downloadFile(
         session: MegaSession,
         node: MegaFileNode,
-        targetFile: File
+        targetFile: File,
+        onProgress: ((bytesRead: Long, totalBytes: Long) -> Unit)? = null
     ): File = withContext(Dispatchers.IO) {
         val req = JSONArray().put(
             JSONObject().apply {
@@ -706,7 +755,7 @@ object MegaCloudService {
         val conn = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 25_000
-            readTimeout = 60_000
+            readTimeout = 90_000
         }
         try {
             val code = conn.responseCode
@@ -714,12 +763,29 @@ object MegaCloudService {
                 throw RuntimeException("MEGA download failed ($code)")
             }
 
+            val totalBytes = node.item.sizeBytes.takeIf { it > 0L } ?: conn.contentLengthLong.takeIf { it > 0L } ?: 0L
             val iv16 = ByteArray(16).apply { System.arraycopy(node.nonce, 0, this, 0, 8) }
             val ctrCipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
                 init(Cipher.DECRYPT_MODE, SecretKeySpec(node.aesKey, "AES"), IvParameterSpec(iv16))
             }
+            val buf = ByteArray(32 * 1024)
+            var readTotal = 0L
+            var lastReport = -1L
+            val step = if (totalBytes > 0L) (totalBytes / 100L).coerceAtLeast(64L * 1024L) else 128L * 1024L
             CipherInputStream(conn.inputStream, ctrCipher).use { input ->
-                targetFile.outputStream().use { output -> input.copyTo(output) }
+                targetFile.outputStream().use { output ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        output.write(buf, 0, n)
+                        readTotal += n
+                        if (onProgress != null && (readTotal - lastReport >= step || (totalBytes > 0L && readTotal >= totalBytes))) {
+                            lastReport = readTotal
+                            onProgress(readTotal, totalBytes)
+                        }
+                    }
+                }
             }
             targetFile
         } finally {

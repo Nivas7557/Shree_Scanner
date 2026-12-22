@@ -1,5 +1,11 @@
 package com.lumenscan.app.ui.components
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -57,6 +63,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenAmber
 import com.lumenscan.app.ui.theme.LumenEmerald
@@ -66,6 +75,74 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+/**
+ * Mirrors active background transfers (uploads, local backup saves, restores)
+ * into a quiet, low-importance Android notification bar entry when permitted.
+ */
+object TransferNotificationHelper {
+    private const val CHANNEL_ID = "lumenscan_transfers"
+    private const val CHANNEL_NAME = "Uploads & Backups"
+
+    private fun canPost(context: Context): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun ensureChannel(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (mgr.getNotificationChannel(CHANNEL_ID) == null) {
+                val ch = NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Shows progress for cloud uploads, local backups, and restores."
+                    setShowBadge(false)
+                    enableVibration(false)
+                    setSound(null, null)
+                }
+                mgr.createNotificationChannel(ch)
+            }
+        }
+    }
+
+    fun showProgress(context: Context, notifId: Int, title: String, subtitle: String, progress01: Float) {
+        if (!canPost(context)) return
+        ensureChannel(context)
+        val indeterminate = progress01 < 0f
+        val pct = if (indeterminate) 0 else (progress01 * 100f).toInt().coerceIn(0, 100)
+        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setProgress(100, pct, indeterminate)
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(notifId, notif) }
+    }
+
+    fun showFinished(context: Context, notifId: Int, title: String, subtitle: String, success: Boolean) {
+        if (!canPost(context)) return
+        ensureChannel(context)
+        val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(if (success) android.R.drawable.stat_sys_upload_done else android.R.drawable.stat_notify_error)
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setProgress(0, 0, false)
+            .build()
+        runCatching { NotificationManagerCompat.from(context).notify(notifId, notif) }
+    }
+
+    fun dismiss(context: Context, notifId: Int) {
+        runCatching { NotificationManagerCompat.from(context).cancel(notifId) }
+    }
+}
 
 enum class TransferStatus {
     RUNNING,
@@ -96,11 +173,43 @@ private class TransferEntry(
  * Lightweight background transfer manager for uploads & backup ZIP creation.
  * Supports live byte progress, cooperative Pause/Resume, and instant Cancel without blocking the UI.
  */
-class TransferController(private val scope: CoroutineScope) {
+class TransferController(
+    private val scope: CoroutineScope,
+    private val notificationContext: Context? = null
+) {
     val items = mutableStateListOf<TransferItem>()
     private val jobs = mutableMapOf<String, Job>()
     private val entries = mutableMapOf<String, TransferEntry>()
     private val stopReasons = mutableMapOf<String, TransferStatus>()
+    private val lastNotifMs = mutableMapOf<String, Long>()
+
+    private fun notifId(id: String): Int = 40_000 + (id.hashCode() and 0x3FFF)
+
+    private fun mirrorProgress(item: TransferItem, force: Boolean = false) {
+        val ctx = notificationContext ?: return
+        val now = System.currentTimeMillis()
+        if (!force && now - (lastNotifMs[item.id] ?: 0L) < 350L) return
+        lastNotifMs[item.id] = now
+        val text = if (item.totalBytes > 0L && item.progress >= 0f) {
+            val pct = (item.progress * 100f).toInt().coerceIn(0, 100)
+            "${PdfUtils.formatBytes(item.bytesTransferred)} / ${PdfUtils.formatBytes(item.totalBytes)} · $pct%"
+        } else {
+            item.subtitle
+        }
+        TransferNotificationHelper.showProgress(ctx, notifId(item.id), item.title, text, item.progress)
+    }
+
+    private fun mirrorFinish(item: TransferItem, text: String, success: Boolean) {
+        val ctx = notificationContext ?: return
+        lastNotifMs.remove(item.id)
+        TransferNotificationHelper.showFinished(ctx, notifId(item.id), item.title, text, success)
+    }
+
+    private fun mirrorDismiss(id: String) {
+        val ctx = notificationContext ?: return
+        lastNotifMs.remove(id)
+        TransferNotificationHelper.dismiss(ctx, notifId(id))
+    }
 
     val runningCount: Int
         get() = items.count { it.status == TransferStatus.RUNNING }
@@ -145,6 +254,7 @@ class TransferController(private val scope: CoroutineScope) {
         )
         val existingIdx = items.indexOfFirst { it.id == id }
         if (existingIdx >= 0) items[existingIdx] = item else items.add(0, item)
+        mirrorProgress(item, force = true)
         launchEntry(id)
     }
 
@@ -153,7 +263,9 @@ class TransferController(private val scope: CoroutineScope) {
         if (idx < 0 || items[idx].status != TransferStatus.RUNNING) return
         stopReasons[id] = TransferStatus.PAUSED
         jobs.remove(id)?.cancel()
-        items[idx] = items[idx].copy(status = TransferStatus.PAUSED)
+        val pausedItem = items[idx].copy(status = TransferStatus.PAUSED)
+        items[idx] = pausedItem
+        mirrorFinish(pausedItem, "Paused — open app to resume", success = true)
     }
 
     fun resume(id: String) {
@@ -162,12 +274,14 @@ class TransferController(private val scope: CoroutineScope) {
         if (!entries.containsKey(id)) return
         stopReasons.remove(id)
         val prev = items[idx]
-        items[idx] = prev.copy(
+        val restarted = prev.copy(
             status = TransferStatus.RUNNING,
             progress = if (prev.totalBytes > 0L) 0f else -1f,
             bytesTransferred = 0L,
             errorMessage = null
         )
+        items[idx] = restarted
+        mirrorProgress(restarted, force = true)
         launchEntry(id)
     }
 
@@ -178,11 +292,14 @@ class TransferController(private val scope: CoroutineScope) {
         if (status == TransferStatus.RUNNING || status == TransferStatus.PAUSED) {
             stopReasons[id] = TransferStatus.CANCELLED
             jobs.remove(id)?.cancel()
-            items[idx] = items[idx].copy(status = TransferStatus.CANCELLED)
+            val cancelledItem = items[idx].copy(status = TransferStatus.CANCELLED)
+            items[idx] = cancelledItem
             entries.remove(id)?.onCancelCleanup?.invoke()
+            mirrorFinish(cancelledItem, "Cancelled", success = false)
         } else {
             entries.remove(id)
             items.removeAt(idx)
+            mirrorDismiss(id)
         }
     }
 
@@ -195,6 +312,7 @@ class TransferController(private val scope: CoroutineScope) {
             jobs.remove(id)?.cancel()
             entries.remove(id)
             stopReasons.remove(id)
+            mirrorDismiss(id)
         }
         items.removeAll { it.id in removableIds }
     }
@@ -206,21 +324,30 @@ class TransferController(private val scope: CoroutineScope) {
                 entry.runner { progress, bytesSent, statusNote ->
                     updateItem(id) { cur ->
                         if (cur.status != TransferStatus.RUNNING) cur
-                        else cur.copy(
-                            progress = progress.coerceIn(-1f, 1f),
-                            bytesTransferred = bytesSent.coerceAtLeast(0L),
-                            subtitle = statusNote ?: cur.subtitle
-                        )
+                        else {
+                            val updated = cur.copy(
+                                progress = progress.coerceIn(-1f, 1f),
+                                bytesTransferred = bytesSent.coerceAtLeast(0L),
+                                subtitle = statusNote ?: cur.subtitle
+                            )
+                            mirrorProgress(updated, force = progress >= 1f)
+                            updated
+                        }
                     }
                 }
                 if (stopReasons[id] == null) {
+                    var completedItem: TransferItem? = null
                     updateItem(id) { cur ->
                         cur.copy(
                             progress = 1f,
                             bytesTransferred = if (cur.totalBytes > 0L) cur.totalBytes else cur.bytesTransferred,
                             status = TransferStatus.COMPLETED,
                             errorMessage = null
-                        )
+                        ).also { completedItem = it }
+                    }
+                    completedItem?.let { done ->
+                        val summary = if (done.totalBytes > 0L) "Done · ${PdfUtils.formatBytes(done.totalBytes)}" else "Completed"
+                        mirrorFinish(done, summary, success = true)
                     }
                     entries.remove(id)
                 }
@@ -228,11 +355,15 @@ class TransferController(private val scope: CoroutineScope) {
                 val reason = stopReasons.remove(id) ?: TransferStatus.CANCELLED
                 updateItem(id) { cur -> cur.copy(status = reason) }
             } catch (e: Exception) {
+                var failedItem: TransferItem? = null
                 updateItem(id) { cur ->
                     cur.copy(
                         status = TransferStatus.FAILED,
                         errorMessage = e.message?.take(120) ?: "Transfer failed"
-                    )
+                    ).also { failedItem = it }
+                }
+                failedItem?.let { fail ->
+                    mirrorFinish(fail, fail.errorMessage ?: "Transfer failed", success = false)
                 }
             } finally {
                 jobs.remove(id)

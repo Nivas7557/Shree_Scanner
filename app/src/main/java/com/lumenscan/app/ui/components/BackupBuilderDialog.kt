@@ -69,15 +69,46 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ArrowBack
+import com.lumenscan.app.model.DriveFileItem
+import com.lumenscan.app.ui.theme.LumenSky
+import kotlinx.coroutines.launch
+
+enum class BackupDestination {
+    LOCAL,
+    GOOGLE_DRIVE,
+    MEGA
+}
+
+enum class RestoreCloudSource {
+    GOOGLE_DRIVE,
+    MEGA
+}
+
+data class CloudBackupOption(
+    val id: String,
+    val name: String,
+    val sizeBytes: Long,
+    val modifiedLabel: String,
+    val source: RestoreCloudSource,
+    val driveItem: DriveFileItem? = null
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BackupBuilderDialog(
     allDocuments: List<SavedDocument>,
     customFolders: List<String>,
     darkTheme: Boolean,
+    driveConnectedEmail: String? = null,
+    megaConnectedEmail: String? = null,
     onDismiss: () -> Unit,
-    onConfirmExport: (BackupOptions) -> Unit
+    onConfirmDestination: (BackupOptions, BackupDestination) -> Unit
 ) {
+    var step by remember { mutableStateOf(0) } // 0 = options, 1 = pick destination (zero bytes written yet!)
     val palette = LocalGlossPalette.current
     var options by remember { mutableStateOf(BackupOptions()) }
     var pickingStartDate by remember { mutableStateOf(false) }
@@ -116,14 +147,23 @@ fun BackupBuilderDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Default.Archive, contentDescription = null, tint = palette.accent, modifier = Modifier.size(22.dp))
+                Icon(
+                    imageVector = if (step == 0) Icons.Default.Archive else Icons.Default.CloudUpload,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(22.dp)
+                )
                 Column {
                     Text(
-                        text = "Custom Backup (.zip)",
+                        text = if (step == 0) "Custom Backup (.zip)" else "Choose Destination",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
-                        text = "Choose what to pack & compression mode",
+                        text = if (step == 0) {
+                            "Choose what to pack & compression mode"
+                        } else {
+                            "ZIP is built only after you pick a destination"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -131,6 +171,83 @@ fun BackupBuilderDialog(
             }
         },
         text = {
+            if (step == 1) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.accent.copy(alpha = if (darkTheme) 0.14f else 0.10f),
+                        border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.42f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "${matchedDocs.size} scan(s) · $matchedPages page(s)",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "${options.compressionMode.label} · 0 B used until started",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = "~${PdfUtils.formatBytes(estimatedBytes)}",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = palette.accent
+                            )
+                        }
+                    }
+
+                    BackupDestinationRow(
+                        icon = Icons.Default.PhoneAndroid,
+                        iconTint = palette.accent,
+                        title = "Save to Phone (Local)",
+                        subtitle = "Pick a folder first — streams ZIP directly with zero duplicate cache copy",
+                        cardFill = cardFill,
+                        cardBorder = cardBorder,
+                        onClick = { onConfirmDestination(options, BackupDestination.LOCAL) }
+                    )
+
+                    BackupDestinationRow(
+                        icon = Icons.Default.CloudUpload,
+                        iconTint = LumenSky,
+                        title = "Google Drive · LumenScan/Backups",
+                        subtitle = if (!driveConnectedEmail.isNullOrBlank()) {
+                            "Signed in as $driveConnectedEmail · builds & uploads in background"
+                        } else {
+                            "Sign in & upload to LumenScan/Backups folder"
+                        },
+                        cardFill = cardFill,
+                        cardBorder = cardBorder,
+                        onClick = { onConfirmDestination(options, BackupDestination.GOOGLE_DRIVE) }
+                    )
+
+                    BackupDestinationRow(
+                        icon = Icons.Default.CloudUpload,
+                        iconTint = Color(0xFFEF4444),
+                        title = "MEGA Cloud · LumenScan/Backups",
+                        subtitle = if (!megaConnectedEmail.isNullOrBlank()) {
+                            "Signed in as $megaConnectedEmail · builds & uploads in background"
+                        } else {
+                            "Sign in & upload to LumenScan/Backups folder"
+                        },
+                        cardFill = cardFill,
+                        cardBorder = cardBorder,
+                        onClick = { onConfirmDestination(options, BackupDestination.MEGA) }
+                    )
+                }
+            } else {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -418,18 +535,25 @@ fun BackupBuilderDialog(
                     }
                 }
             }
+            }
         },
         confirmButton = {
-            Button(
-                enabled = matchedDocs.isNotEmpty() || options.includeSettings,
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accentDeep),
-                onClick = { onConfirmExport(options) }
-            ) {
-                Text("Create Backup ZIP", color = Color.White, fontWeight = FontWeight.SemiBold)
+            if (step == 0) {
+                Button(
+                    enabled = matchedDocs.isNotEmpty() || options.includeSettings,
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accentDeep),
+                    onClick = { step = 1 }
+                ) {
+                    Text("Next: Destination", color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            if (step == 1) {
+                TextButton(onClick = { step = 0 }) { Text("Back") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
         }
     )
 
@@ -705,6 +829,287 @@ fun BackupReadyDestinationDialog(
                     text = if (savedLocal || savedDrive || savedMega) "Done" else "Close",
                     fontWeight = FontWeight.SemiBold
                 )
+            }
+        }
+    )
+}
+
+@Composable
+private fun BackupDestinationRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    cardFill: Color,
+    cardBorder: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(cardFill)
+            .border(1.dp, cardBorder, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(11.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(iconTint.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(19.dp))
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/**
+ * Lets users choose whether to restore a backup ZIP from Local Phone Storage
+ * or directly from their Cloud `LumenScan/Backups` folder (Google Drive / MEGA).
+ */
+@Composable
+fun RestoreSourceDialog(
+    darkTheme: Boolean,
+    driveConnectedEmail: String?,
+    megaConnectedEmail: String?,
+    onPickLocalZip: () -> Unit,
+    onLoadCloudBackups: suspend (RestoreCloudSource) -> Result<List<CloudBackupOption>>,
+    onSelectCloudBackup: (CloudBackupOption) -> Unit,
+    onSignInAndLoad: (RestoreCloudSource, onSignedIn: () -> Unit) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalGlossPalette.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val cardFill = if (darkTheme) Color(0xFF101B2E) else Color(0xFFF3F8FD)
+    val cardBorder = palette.rimTop.copy(alpha = 0.55f)
+
+    var activeSource by remember { mutableStateOf<RestoreCloudSource?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var cloudItems by remember { mutableStateOf<List<CloudBackupOption>>(emptyList()) }
+
+    fun fetchList(source: RestoreCloudSource) {
+        activeSource = source
+        loading = true
+        errorMsg = null
+        scope.launch {
+            val res = onLoadCloudBackups(source)
+            loading = false
+            res.onSuccess { cloudItems = it }
+                .onFailure {
+                    cloudItems = emptyList()
+                    errorMsg = it.message ?: "Could not load backups"
+                }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = if (darkTheme) Color(0xF60E1728) else Color(0xFAFFFFFF),
+        shape = RoundedCornerShape(22.dp),
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Restore,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(22.dp)
+                )
+                Column {
+                    Text(
+                        text = when (activeSource) {
+                            RestoreCloudSource.GOOGLE_DRIVE -> "Google Drive Backups"
+                            RestoreCloudSource.MEGA -> "MEGA Cloud Backups"
+                            null -> "Restore Backup"
+                        },
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = if (activeSource == null) {
+                            "Choose local ZIP or cloud LumenScan/Backups"
+                        } else {
+                            "Tap a backup ZIP to download & restore"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        text = {
+            val source = activeSource
+            if (source == null) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    BackupDestinationRow(
+                        icon = Icons.Default.PhoneAndroid,
+                        iconTint = palette.accent,
+                        title = "From Phone (Local ZIP)",
+                        subtitle = "Pick a saved .zip backup from Downloads or SD card",
+                        cardFill = cardFill,
+                        cardBorder = cardBorder,
+                        onClick = {
+                            onDismiss()
+                            onPickLocalZip()
+                        }
+                    )
+                    BackupDestinationRow(
+                        icon = Icons.Default.Cloud,
+                        iconTint = LumenSky,
+                        title = "From Google Drive",
+                        subtitle = if (!driveConnectedEmail.isNullOrBlank()) {
+                            "Browse LumenScan/Backups ($driveConnectedEmail)"
+                        } else {
+                            "Sign in to browse LumenScan/Backups"
+                        },
+                        cardFill = cardFill,
+                        cardBorder = cardBorder,
+                        onClick = {
+                            if (!driveConnectedEmail.isNullOrBlank()) {
+                                fetchList(RestoreCloudSource.GOOGLE_DRIVE)
+                            } else {
+                                onSignInAndLoad(RestoreCloudSource.GOOGLE_DRIVE) {
+                                    fetchList(RestoreCloudSource.GOOGLE_DRIVE)
+                                }
+                            }
+                        }
+                    )
+                    BackupDestinationRow(
+                        icon = Icons.Default.Cloud,
+                        iconTint = Color(0xFFEF4444),
+                        title = "From MEGA Cloud",
+                        subtitle = if (!megaConnectedEmail.isNullOrBlank()) {
+                            "Browse LumenScan/Backups ($megaConnectedEmail)"
+                        } else {
+                            "Sign in to browse LumenScan/Backups"
+                        },
+                        cardFill = cardFill,
+                        cardBorder = cardBorder,
+                        onClick = {
+                            if (!megaConnectedEmail.isNullOrBlank()) {
+                                fetchList(RestoreCloudSource.MEGA)
+                            } else {
+                                onSignInAndLoad(RestoreCloudSource.MEGA) {
+                                    fetchList(RestoreCloudSource.MEGA)
+                                }
+                            }
+                        }
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    when {
+                        loading -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 22.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(strokeWidth = 2.4.dp, modifier = Modifier.size(20.dp))
+                                Text(
+                                    text = "  Loading backups…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        errorMsg != null -> {
+                            Text(
+                                text = errorMsg.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFEF4444),
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
+                        cloudItems.isEmpty() -> {
+                            Text(
+                                text = "No backup .zip files found inside LumenScan/Backups yet.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+                        }
+                        else -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                cloudItems.forEach { backup ->
+                                    BackupDestinationRow(
+                                        icon = Icons.Default.Archive,
+                                        iconTint = if (source == RestoreCloudSource.GOOGLE_DRIVE) LumenSky else Color(0xFFEF4444),
+                                        title = backup.name,
+                                        subtitle = buildString {
+                                            if (backup.sizeBytes > 0L) append(PdfUtils.formatBytes(backup.sizeBytes))
+                                            if (backup.modifiedLabel.isNotBlank()) {
+                                                if (isNotEmpty()) append(" · ")
+                                                append(backup.modifiedLabel)
+                                            }
+                                        }.ifBlank { "Backup ZIP" },
+                                        cardFill = cardFill,
+                                        cardBorder = cardBorder,
+                                        onClick = {
+                                            onDismiss()
+                                            onSelectCloudBackup(backup)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            val source = activeSource
+            if (source != null) {
+                TextButton(onClick = { fetchList(source) }) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text(" Refresh")
+                }
+            }
+        },
+        dismissButton = {
+            if (activeSource != null) {
+                TextButton(onClick = {
+                    activeSource = null
+                    errorMsg = null
+                }) {
+                    Icon(Icons.Default.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text(" Back")
+                }
+            } else {
+                TextButton(onClick = onDismiss) { Text("Close") }
             }
         }
     )

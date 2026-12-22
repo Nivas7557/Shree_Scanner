@@ -140,7 +140,87 @@ object GoogleDriveService {
         created.getString("id")
     }
 
+    const val BACKUPS_FOLDER_NAME = "Backups"
+
     private const val FOLDER_MIME = "application/vnd.google-apps.folder"
+
+    suspend fun ensureBackupsFolder(token: String): String = withContext(Dispatchers.IO) {
+        val parentId = ensureLumenScanFolder(token)
+        val query = URLEncoder.encode(
+            "name='$BACKUPS_FOLDER_NAME' and mimeType='$FOLDER_MIME' and '$parentId' in parents and trashed=false",
+            "UTF-8"
+        )
+        val searchJson = requestJson(
+            url = "$DRIVE_API/files?q=$query&fields=files(id,name)&spaces=drive",
+            token = token,
+            method = "GET"
+        )
+        val files = searchJson.optJSONArray("files")
+        if (files != null && files.length() > 0) {
+            return@withContext files.getJSONObject(0).getString("id")
+        }
+
+        val body = JSONObject().apply {
+            put("name", BACKUPS_FOLDER_NAME)
+            put("mimeType", FOLDER_MIME)
+            put("parents", org.json.JSONArray().put(parentId))
+        }.toString()
+
+        val created = requestJson(
+            url = "$DRIVE_API/files?fields=id,name",
+            token = token,
+            method = "POST",
+            jsonBody = body
+        )
+        created.getString("id")
+    }
+
+    suspend fun listBackupZips(token: String): List<DriveFileItem> = withContext(Dispatchers.IO) {
+        val lumenId = ensureLumenScanFolder(token)
+        val backupsQuery = URLEncoder.encode(
+            "name='$BACKUPS_FOLDER_NAME' and mimeType='$FOLDER_MIME' and '$lumenId' in parents and trashed=false",
+            "UTF-8"
+        )
+        val backupsRes = requestJson(
+            url = "$DRIVE_API/files?q=$backupsQuery&fields=files(id,name)&spaces=drive",
+            token = token,
+            method = "GET"
+        )
+        val backupsId = backupsRes.optJSONArray("files")
+            ?.takeIf { it.length() > 0 }
+            ?.getJSONObject(0)
+            ?.getString("id")
+
+        val parentFilter = if (backupsId != null) {
+            "('$backupsId' in parents or '$lumenId' in parents)"
+        } else {
+            "'$lumenId' in parents"
+        }
+        val q = URLEncoder.encode(
+            "trashed=false and $parentFilter and (mimeType='application/zip' or mimeType='application/x-zip-compressed' or name contains '.zip')",
+            "UTF-8"
+        )
+        val fields = URLEncoder.encode("files(id,name,mimeType,size,modifiedTime,webViewLink)", "UTF-8")
+        val res = requestJson(
+            url = "$DRIVE_API/files?q=$q&orderBy=modifiedTime%20desc&pageSize=30&fields=$fields",
+            token = token,
+            method = "GET"
+        )
+        val arr = res.optJSONArray("files") ?: return@withContext emptyList()
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.getJSONObject(i)
+            val name = o.getString("name")
+            if (!name.lowercase(Locale.US).endsWith(".zip")) return@mapNotNull null
+            DriveFileItem(
+                id = o.getString("id"),
+                name = name,
+                mimeType = o.optString("mimeType", "application/zip"),
+                sizeBytes = o.optString("size", "0").toLongOrNull() ?: 0L,
+                modifiedTime = o.optString("modifiedTime", ""),
+                webViewLink = o.optString("webViewLink").ifBlank { null }
+            )
+        }
+    }
 
     suspend fun listFolderContents(
         token: String,
@@ -339,13 +419,18 @@ object GoogleDriveService {
         }
     }
 
-    suspend fun downloadFile(token: String, fileId: String, targetFile: File): File =
+    suspend fun downloadFile(
+        token: String,
+        fileId: String,
+        targetFile: File,
+        onProgress: ((bytesRead: Long, totalBytes: Long) -> Unit)? = null
+    ): File =
         withContext(Dispatchers.IO) {
             val conn = (URL("$DRIVE_API/files/$fileId?alt=media").openConnection() as HttpURLConnection)
                 .apply {
                     requestMethod = "GET"
                     connectTimeout = 20_000
-                    readTimeout = 60_000
+                    readTimeout = 90_000
                     setRequestProperty("Authorization", "Bearer $token")
                 }
             try {
@@ -354,8 +439,25 @@ object GoogleDriveService {
                 if (code !in 200..299) {
                     throw RuntimeException("Drive download failed ($code)")
                 }
+                val totalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: 0L
+                val buf = ByteArray(32 * 1024)
+                var readTotal = 0L
+                var lastReport = -1L
+                val step = if (totalBytes > 0L) (totalBytes / 100L).coerceAtLeast(64L * 1024L) else 128L * 1024L
                 conn.inputStream.use { input ->
-                    targetFile.outputStream().use { output -> input.copyTo(output, 16 * 1024) }
+                    targetFile.outputStream().use { output ->
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            readTotal += n
+                            if (onProgress != null && (readTotal - lastReport >= step || (totalBytes > 0L && readTotal >= totalBytes))) {
+                                lastReport = readTotal
+                                onProgress(readTotal, totalBytes)
+                            }
+                        }
+                    }
                 }
                 targetFile
             } finally {

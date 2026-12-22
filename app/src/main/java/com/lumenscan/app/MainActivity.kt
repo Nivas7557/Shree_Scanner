@@ -125,8 +125,12 @@ import com.lumenscan.app.nativebridge.NativeScannerEngine
 import com.lumenscan.app.state.rememberDocumentEditStateManager
 import com.lumenscan.app.ui.components.ActiveDidYouKnowHint
 import com.lumenscan.app.ui.components.BackupBuilderDialog
+import com.lumenscan.app.ui.components.BackupDestination
 import com.lumenscan.app.ui.components.BackupReadyDestinationDialog
+import com.lumenscan.app.ui.components.CloudBackupOption
 import com.lumenscan.app.ui.components.ReadyBackupFile
+import com.lumenscan.app.ui.components.RestoreCloudSource
+import com.lumenscan.app.ui.components.RestoreSourceDialog
 import com.lumenscan.app.ui.screens.ScannerScreen
 import com.lumenscan.app.ui.components.ContextualHintSheet
 import com.lumenscan.app.ui.components.CropMeshCanvas
@@ -352,6 +356,8 @@ class MainActivity : ComponentActivity() {
             var backupBusy by remember { mutableStateOf(false) }
             var exportBusyLabel by remember { mutableStateOf<String?>(null) }
             var showBackupBuilderDialog by remember { mutableStateOf(false) }
+            var showRestoreSourceDialog by remember { mutableStateOf(false) }
+            val megaBackupNodeCache = remember { mutableMapOf<String, com.lumenscan.app.drive.MegaFileNode>() }
             var pendingBackupOptions by remember { mutableStateOf(BackupOptions()) }
             var readyBackupFile by remember { mutableStateOf<ReadyBackupFile?>(null) }
             var backupSavedLocal by remember { mutableStateOf(false) }
@@ -555,7 +561,7 @@ class MainActivity : ComponentActivity() {
 
             val toastController = rememberLumenToastController()
             val scope = rememberCoroutineScope()
-            val transferController = remember(scope) { TransferController(scope) }
+            val transferController = remember(scope) { TransferController(scope, this@MainActivity) }
 
             // Clear stale passive feedback & auto-trigger 5-sec "Did you know?" on Home & Scanner
             // (ONLY on cold launch or first open of a new day, and ONLY during first 30 days; veteran 1+ month users use manual bulb tap)
@@ -1629,41 +1635,35 @@ class MainActivity : ComponentActivity() {
             }
 
             // Selective Compressed Backup (.zip) exporter via Android Storage Access Framework
+            // Only creates & streams the ZIP AFTER the user confirms the destination folder (zero duplicate cache copy!).
             val exportBackupLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.CreateDocument("application/zip")
             ) { destUri: Uri? ->
                 if (destUri == null) return@rememberLauncherForActivityResult
-                val ready = readyBackupFile
                 val chosenOptions = pendingBackupOptions
-                scope.launch {
+                val modeTag = if (chosenOptions.compressionMode == BackupCompressionMode.SMART_COMPACT) "Compact" else "Lossless"
+                val transferId = "backup_local_${System.currentTimeMillis()}"
+                transferController.enqueue(
+                    id = transferId,
+                    title = "Saving Local Backup ($modeTag)",
+                    subtitle = "Packing & streaming to chosen folder…",
+                    totalBytes = 0L,
+                    canPauseResume = false
+                ) { onProgress ->
                     backupBusy = true
                     try {
-                        if (ready != null && ready.file.exists()) {
-                            withContext(Dispatchers.IO) {
-                                contentResolver.openOutputStream(destUri)?.use { out ->
-                                    ready.file.inputStream().use { input ->
-                                        input.copyTo(out, 16 * 1024)
-                                    }
-                                    out.flush()
-                                } ?: throw IllegalStateException("Unable to open backup destination")
-                            }
-                            backupSavedLocal = true
-                            showToast("Saved ${ready.displayName} locally (${PdfUtils.formatBytes(ready.file.length())})")
-                        } else {
-                            val result = withContext(Dispatchers.IO) {
-                                contentResolver.openOutputStream(destUri)?.use { out ->
-                                    ScanStorage.exportBackupZip(this@MainActivity, out, appSettings, chosenOptions)
-                                } ?: throw IllegalStateException("Unable to open backup destination")
-                            }
-                            val modeTag = if (chosenOptions.compressionMode == BackupCompressionMode.SMART_COMPACT) "Compact" else "Lossless"
-                            showToast("$modeTag backup saved: ${result.documentCount} scans (${result.imageCount} images)")
+                        onProgress(-1f, 0L, "Compressing & saving backup ZIP…")
+                        val result = withContext(Dispatchers.IO) {
+                            contentResolver.openOutputStream(destUri)?.use { out ->
+                                ScanStorage.exportBackupZip(this@MainActivity, out, appSettings, chosenOptions)
+                            } ?: throw IllegalStateException("Unable to open backup destination")
                         }
-                    } catch (e: Exception) {
-                        showToast("Backup failed: ${e.message ?: "Unknown error"}")
+                        showToast("$modeTag backup saved: ${result.documentCount} scans (${result.imageCount} images)")
                     } finally {
                         backupBusy = false
                     }
                 }
+                showToast("Saving backup locally — check notification panel or top-right ring")
             }
 
             // 1-Tap Local Full Restore (.zip) importer via Android Storage Access Framework
@@ -1671,9 +1671,17 @@ class MainActivity : ComponentActivity() {
                 ActivityResultContracts.OpenDocument()
             ) { srcUri: Uri? ->
                 if (srcUri == null) return@rememberLauncherForActivityResult
-                scope.launch {
+                val transferId = "restore_local_${System.currentTimeMillis()}"
+                transferController.enqueue(
+                    id = transferId,
+                    title = "Restoring Local Backup",
+                    subtitle = "Reading backup archive…",
+                    totalBytes = 0L,
+                    canPauseResume = false
+                ) { onProgress ->
                     backupBusy = true
                     try {
+                        onProgress(-1f, 0L, "Extracting scans & settings…")
                         val result = withContext(Dispatchers.IO) {
                             contentResolver.openInputStream(srcUri)?.use { input ->
                                 ScanStorage.restoreBackupZip(this@MainActivity, input, appSettings)
@@ -1682,12 +1690,11 @@ class MainActivity : ComponentActivity() {
                         result.restoredSettings?.let { updateSettings(it) }
                         libraryDocs = withContext(Dispatchers.IO) { ScanStorage.loadLibrary(this@MainActivity) }
                         showToast("Restored ${result.documentCount} scans (${result.imageCount} images)")
-                    } catch (e: Exception) {
-                        showToast("Restore failed: ${e.message ?: "Invalid ZIP backup"}")
                     } finally {
                         backupBusy = false
                     }
                 }
+                showToast("Restoring backup — check notification panel or top-right ring")
             }
 
             // Default Export Save Location picker via Android Storage Access Framework (persists across restarts)
@@ -4251,7 +4258,7 @@ class MainActivity : ComponentActivity() {
                                     showBackupBuilderDialog = true
                                 },
                                 onRestoreBackupZip = {
-                                    restoreBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+                                    showRestoreSourceDialog = true
                                 },
                                 onOpenQuickStartGuide = {
                                     showQuickStartGuide = true
@@ -4325,14 +4332,18 @@ class MainActivity : ComponentActivity() {
                 )
                 }
 
-                // Selective Compressed Backup Builder Popup
+                // Lazy 2-Step Backup Builder: ZERO bytes written until destination (Local / Drive / MEGA) is picked!
                 if (showBackupBuilderDialog) {
+                    val connectedDriveEmail = driveAccountInfo?.email?.ifBlank { null }
+                        ?: appSettings.savedGoogleDriveEmail.ifBlank { null }
                     BackupBuilderDialog(
                         allDocuments = libraryDocs,
                         customFolders = appSettings.customFolders,
                         darkTheme = appSettings.darkTheme,
+                        driveConnectedEmail = connectedDriveEmail,
+                        megaConnectedEmail = megaSession?.email,
                         onDismiss = { showBackupBuilderDialog = false },
-                        onConfirmExport = { chosen ->
+                        onConfirmDestination = { chosen, destination ->
                             pendingBackupOptions = chosen
                             showBackupBuilderDialog = false
                             val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmm", java.util.Locale.US)
@@ -4344,46 +4355,271 @@ class MainActivity : ComponentActivity() {
                             }
                             val fileName = "${AppConstants.folderName(this@MainActivity)}_${scopeTag}_$stamp.zip"
                             val modeTag = if (chosen.compressionMode == BackupCompressionMode.SMART_COMPACT) "Compact" else "Lossless"
-                            val buildTransferId = "backup_build_${System.currentTimeMillis()}"
+
+                            when (destination) {
+                                BackupDestination.LOCAL -> {
+                                    // Opens Android folder picker first — ZIP is created ONLY after user chooses location!
+                                    exportBackupLauncher.launch(fileName)
+                                }
+
+                                BackupDestination.GOOGLE_DRIVE -> {
+                                    val launchDriveUpload: (String) -> Unit = { initialToken ->
+                                        val exportDir = File(cacheDir, "exports").apply { mkdirs() }
+                                        val tempZip = File(exportDir, fileName)
+                                        val uploadId = "backup_gdrive_${System.currentTimeMillis()}"
+                                        activeTransferFilePaths.add(tempZip.absolutePath)
+                                        transferController.enqueue(
+                                            id = uploadId,
+                                            title = "Backup → Google Drive/Backups",
+                                            subtitle = "Packing $fileName ($modeTag)…",
+                                            totalBytes = 0L,
+                                            canPauseResume = true,
+                                            onCancelCleanup = {
+                                                activeTransferFilePaths.remove(tempZip.absolutePath)
+                                                runCatching { tempZip.delete() }
+                                            }
+                                        ) { onProgress ->
+                                            backupBusy = true
+                                            try {
+                                                onProgress(-1f, 0L, "Packing backup ZIP ($modeTag)…")
+                                                withContext(Dispatchers.IO) {
+                                                    tempZip.outputStream().use { out ->
+                                                        ScanStorage.exportBackupZip(this@MainActivity, out, appSettings, chosen)
+                                                    }
+                                                }
+                                                val totalZipBytes = tempZip.length().coerceAtLeast(1L)
+                                                onProgress(0f, 0L, "Uploading to LumenScan/Backups…")
+                                                val tok = driveToken ?: initialToken
+                                                val uploaded = try {
+                                                    val backupsFolderId = GoogleDriveService.ensureBackupsFolder(tok)
+                                                    GoogleDriveService.uploadPdf(
+                                                        token = tok,
+                                                        file = tempZip,
+                                                        displayName = fileName,
+                                                        folderId = backupsFolderId,
+                                                        mimeType = "application/zip"
+                                                    ) { sent, tot ->
+                                                        onProgress(
+                                                            sent.toFloat() / tot.coerceAtLeast(1L),
+                                                            sent,
+                                                            "${PdfUtils.formatBytes(sent)} / ${PdfUtils.formatBytes(totalZipBytes)}"
+                                                        )
+                                                    }
+                                                } catch (_: GoogleDriveService.AuthExpiredException) {
+                                                    val refreshed = trySilentGoogleDriveRefresh(tok)
+                                                        ?: throw GoogleDriveService.AuthExpiredException()
+                                                    val backupsFolderId = GoogleDriveService.ensureBackupsFolder(refreshed)
+                                                    GoogleDriveService.uploadPdf(
+                                                        token = refreshed,
+                                                        file = tempZip,
+                                                        displayName = fileName,
+                                                        folderId = backupsFolderId,
+                                                        mimeType = "application/zip"
+                                                    ) { sent, tot ->
+                                                        onProgress(
+                                                            sent.toFloat() / tot.coerceAtLeast(1L),
+                                                            sent,
+                                                            "${PdfUtils.formatBytes(sent)} / ${PdfUtils.formatBytes(totalZipBytes)}"
+                                                        )
+                                                    }
+                                                }
+                                                showToast("Uploaded ${uploaded.name} to Google Drive · LumenScan/Backups")
+                                            } catch (_: GoogleDriveService.AuthExpiredException) {
+                                                driveToken = null
+                                                throw RuntimeException("Google Drive session expired")
+                                            } finally {
+                                                backupBusy = false
+                                                activeTransferFilePaths.remove(tempZip.absolutePath)
+                                                runCatching { tempZip.delete() }
+                                            }
+                                        }
+                                        showToast("Packing & uploading to Drive/Backups — check top-right ring")
+                                    }
+                                    val tok = driveToken
+                                    if (tok != null) launchDriveUpload(tok) else promptDriveAuth(launchDriveUpload)
+                                }
+
+                                BackupDestination.MEGA -> {
+                                    val launchMegaUpload: (MegaSession) -> Unit = { initialSession ->
+                                        val exportDir = File(cacheDir, "exports").apply { mkdirs() }
+                                        val tempZip = File(exportDir, fileName)
+                                        val uploadId = "backup_mega_${System.currentTimeMillis()}"
+                                        activeTransferFilePaths.add(tempZip.absolutePath)
+                                        transferController.enqueue(
+                                            id = uploadId,
+                                            title = "Backup → MEGA/Backups",
+                                            subtitle = "Packing $fileName ($modeTag)…",
+                                            totalBytes = 0L,
+                                            canPauseResume = true,
+                                            onCancelCleanup = {
+                                                activeTransferFilePaths.remove(tempZip.absolutePath)
+                                                runCatching { tempZip.delete() }
+                                            }
+                                        ) { onProgress ->
+                                            backupBusy = true
+                                            try {
+                                                onProgress(-1f, 0L, "Packing backup ZIP ($modeTag)…")
+                                                withContext(Dispatchers.IO) {
+                                                    tempZip.outputStream().use { out ->
+                                                        ScanStorage.exportBackupZip(this@MainActivity, out, appSettings, chosen)
+                                                    }
+                                                }
+                                                val totalZipBytes = tempZip.length().coerceAtLeast(1L)
+                                                onProgress(0f, 0L, "Uploading to LumenScan/Backups…")
+                                                val session = megaSession ?: initialSession
+                                                val backupsFolderId = MegaCloudService.ensureBackupsFolder(session)
+                                                val uploaded = MegaCloudService.uploadPdf(
+                                                    session = session,
+                                                    file = tempZip,
+                                                    displayName = fileName,
+                                                    targetFolderHandle = backupsFolderId,
+                                                    mimeType = "application/zip"
+                                                ) { sent, tot ->
+                                                    onProgress(
+                                                        sent.toFloat() / tot.coerceAtLeast(1L),
+                                                        sent,
+                                                        "${PdfUtils.formatBytes(sent)} / ${PdfUtils.formatBytes(totalZipBytes)}"
+                                                    )
+                                                }
+                                                showToast("Uploaded ${uploaded.name} to MEGA · LumenScan/Backups")
+                                            } catch (_: MegaCloudService.MegaSessionExpiredException) {
+                                                MegaCloudService.clearSavedSession(this@MainActivity)
+                                                megaSession = null
+                                                throw RuntimeException("MEGA session expired")
+                                            } finally {
+                                                backupBusy = false
+                                                activeTransferFilePaths.remove(tempZip.absolutePath)
+                                                runCatching { tempZip.delete() }
+                                            }
+                                        }
+                                        showToast("Packing & uploading to MEGA/Backups — check top-right ring")
+                                    }
+                                    val activeMega = megaSession
+                                    if (activeMega != null) launchMegaUpload(activeMega) else promptMegaAuth(launchMegaUpload)
+                                }
+                            }
+                        }
+                    )
+                }
+
+                // Unified Restore Source Picker: Local ZIP vs Cloud LumenScan/Backups (Google Drive / MEGA)
+                if (showRestoreSourceDialog) {
+                    val connectedDriveEmail = driveAccountInfo?.email?.ifBlank { null }
+                        ?: appSettings.savedGoogleDriveEmail.ifBlank { null }
+                    RestoreSourceDialog(
+                        darkTheme = appSettings.darkTheme,
+                        driveConnectedEmail = connectedDriveEmail,
+                        megaConnectedEmail = megaSession?.email,
+                        onPickLocalZip = {
+                            restoreBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+                        },
+                        onLoadCloudBackups = { source ->
+                            runCatching {
+                                when (source) {
+                                    RestoreCloudSource.GOOGLE_DRIVE -> {
+                                        val tok = driveToken ?: throw IllegalStateException("Please sign in to Google Drive first.")
+                                        val items = try {
+                                            GoogleDriveService.listBackupZips(tok)
+                                        } catch (_: GoogleDriveService.AuthExpiredException) {
+                                            val refreshed = trySilentGoogleDriveRefresh(tok)
+                                                ?: throw IllegalStateException("Google Drive session expired. Please sign in again.")
+                                            GoogleDriveService.listBackupZips(refreshed)
+                                        }
+                                        items.map { item ->
+                                            CloudBackupOption(
+                                                id = item.id,
+                                                name = item.name,
+                                                sizeBytes = item.sizeBytes,
+                                                modifiedLabel = item.modifiedTime.take(10),
+                                                source = RestoreCloudSource.GOOGLE_DRIVE,
+                                                driveItem = item
+                                            )
+                                        }
+                                    }
+                                    RestoreCloudSource.MEGA -> {
+                                        val session = megaSession ?: throw IllegalStateException("Please sign in to MEGA Cloud first.")
+                                        val nodes = MegaCloudService.listBackupZips(session)
+                                        megaBackupNodeCache.clear()
+                                        nodes.forEach { megaBackupNodeCache[it.item.id] = it }
+                                        nodes.map { node ->
+                                            CloudBackupOption(
+                                                id = node.item.id,
+                                                name = node.item.name,
+                                                sizeBytes = node.item.sizeBytes,
+                                                modifiedLabel = node.item.modifiedTime.take(10),
+                                                source = RestoreCloudSource.MEGA,
+                                                driveItem = node.item
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        onSignInAndLoad = { source, onSignedIn ->
+                            when (source) {
+                                RestoreCloudSource.GOOGLE_DRIVE -> promptDriveAuth { onSignedIn() }
+                                RestoreCloudSource.MEGA -> promptMegaAuth { onSignedIn() }
+                            }
+                        },
+                        onSelectCloudBackup = { option ->
                             val exportDir = File(cacheDir, "exports").apply { mkdirs() }
-                            val outFile = File(exportDir, fileName)
+                            val tempZip = File(exportDir, "restore_${option.name}")
+                            val transferId = "restore_cloud_${option.id}"
                             transferController.enqueue(
-                                id = buildTransferId,
-                                title = "Creating Backup ZIP",
-                                subtitle = "$fileName · $modeTag",
-                                totalBytes = 0L,
-                                canPauseResume = false,
-                                onCancelCleanup = { runCatching { outFile.delete() } }
+                                id = transferId,
+                                title = "Restoring ${option.name}",
+                                subtitle = "Downloading from ${if (option.source == RestoreCloudSource.GOOGLE_DRIVE) "Google Drive" else "MEGA"}…",
+                                totalBytes = option.sizeBytes,
+                                canPauseResume = true,
+                                onCancelCleanup = { runCatching { tempZip.delete() } }
                             ) { onProgress ->
                                 backupBusy = true
                                 try {
-                                    onProgress(-1f, 0L, "Compressing scans ($modeTag)…")
-                                    readyBackupFile?.file?.let { old ->
-                                        if (old.absolutePath !in activeTransferFilePaths) runCatching { old.delete() }
-                                    }
-                                    val result = withContext(Dispatchers.IO) {
-                                        outFile.outputStream().use { out ->
-                                            ScanStorage.exportBackupZip(this@MainActivity, out, appSettings, chosen)
+                                    when (option.source) {
+                                        RestoreCloudSource.GOOGLE_DRIVE -> {
+                                            val tok = driveToken ?: throw RuntimeException("Google Drive not signed in")
+                                            try {
+                                                GoogleDriveService.downloadFile(tok, option.id, tempZip) { read, tot ->
+                                                    val frac = if (tot > 0L) read.toFloat() / tot else -1f
+                                                    onProgress(frac, read, "Downloading ${option.name}…")
+                                                }
+                                            } catch (_: GoogleDriveService.AuthExpiredException) {
+                                                val refreshed = trySilentGoogleDriveRefresh(tok)
+                                                    ?: throw RuntimeException("Google Drive session expired")
+                                                GoogleDriveService.downloadFile(refreshed, option.id, tempZip) { read, tot ->
+                                                    val frac = if (tot > 0L) read.toFloat() / tot else -1f
+                                                    onProgress(frac, read, "Downloading ${option.name}…")
+                                                }
+                                            }
+                                        }
+                                        RestoreCloudSource.MEGA -> {
+                                            val session = megaSession ?: throw RuntimeException("MEGA Cloud not signed in")
+                                            val node = megaBackupNodeCache[option.id]
+                                                ?: MegaCloudService.listBackupZips(session).firstOrNull { it.item.id == option.id }
+                                                ?: throw RuntimeException("Backup file no longer found on MEGA")
+                                            MegaCloudService.downloadFile(session, node, tempZip) { read, tot ->
+                                                val frac = if (tot > 0L) read.toFloat() / tot else -1f
+                                                onProgress(frac, read, "Decrypting & downloading…")
+                                            }
                                         }
                                     }
-                                    backupSavedLocal = false
-                                    backupSavedDrive = false
-                                    backupSavedMega = false
-                                    backupUploadTarget = null
-                                    readyBackupFile = ReadyBackupFile(
-                                        file = outFile,
-                                        displayName = fileName,
-                                        documentCount = result.documentCount,
-                                        imageCount = result.imageCount,
-                                        compressionLabel = modeTag
-                                    )
-                                    showToast("Backup ZIP ready (${PdfUtils.formatBytes(outFile.length())}) — choose Local or Cloud")
+                                    onProgress(-1f, option.sizeBytes, "Extracting scans & settings…")
+                                    val result = withContext(Dispatchers.IO) {
+                                        tempZip.inputStream().use { input ->
+                                            ScanStorage.restoreBackupZip(this@MainActivity, input, appSettings)
+                                        }
+                                    }
+                                    result.restoredSettings?.let { updateSettings(it) }
+                                    libraryDocs = withContext(Dispatchers.IO) { ScanStorage.loadLibrary(this@MainActivity) }
+                                    showToast("Restored ${result.documentCount} scans (${result.imageCount} images) from ${option.name}")
                                 } finally {
                                     backupBusy = false
+                                    runCatching { tempZip.delete() }
                                 }
                             }
-                            showToast("Building backup ZIP — check top-right progress icon")
-                        }
+                            showToast("Downloading & restoring — check notification panel or top-right ring")
+                        },
+                        onDismiss = { showRestoreSourceDialog = false }
                     )
                 }
 
