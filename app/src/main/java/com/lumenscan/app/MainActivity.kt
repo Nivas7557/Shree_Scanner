@@ -2455,10 +2455,10 @@ class MainActivity : ComponentActivity() {
 
             // Dynamic compact percentage-based chrome heights adapted to each phone's screen height
             val screenHeightDp = LocalConfiguration.current.screenHeightDp.coerceAtLeast(540)
-            val dynamicTopBarHeight = (screenHeightDp * 0.054f).dp.coerceIn(44.dp, 52.dp)
-            val dynamicLogoHeight = (screenHeightDp * 0.042f).dp.coerceIn(32.dp, 42.dp)
-            val dynamicBottomBarHeight = (screenHeightDp * 0.062f).dp.coerceIn(50.dp, 58.dp)
-            val dynamicNavIconSize = (dynamicBottomBarHeight * 0.37f).coerceIn(19.dp, 22.dp)
+            val dynamicTopBarHeight = (screenHeightDp * 0.048f).dp.coerceIn(40.dp, 46.dp)
+            val dynamicLogoHeight = (screenHeightDp * 0.036f).dp.coerceIn(28.dp, 36.dp)
+            val dynamicBottomBarHeight = (screenHeightDp * 0.058f).dp.coerceIn(48.dp, 54.dp)
+            val dynamicNavIconSize = (dynamicBottomBarHeight * 0.37f).coerceIn(19.dp, 21.dp)
 
             val toastBottomOffset by animateDpAsState(
                 targetValue = when {
@@ -2598,7 +2598,7 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .navigationBarsPadding()
-                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    .padding(horizontal = 12.dp, vertical = 2.dp)
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -4575,8 +4575,9 @@ class MainActivity : ComponentActivity() {
                                         try {
                                             val savedBytes = withContext(Dispatchers.IO) {
                                                 ScanStorage.recompressDocumentStorage(
+                                                    context = this@MainActivity,
                                                     doc = doc,
-                                                    jpegQuality = 66,
+                                                    jpegQuality = 72,
                                                     onProgress = { cur, tot ->
                                                         if (batchJobId >= 0L) {
                                                             batchController.update(batchJobId, cur, tot, "Optimizing page $cur of $tot…")

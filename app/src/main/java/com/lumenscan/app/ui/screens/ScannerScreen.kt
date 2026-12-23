@@ -702,10 +702,10 @@ fun ScannerScreen(
                 it.surfaceProvider = previewView.surfaceProvider
             }
 
-            // Full-quality JPEG builder configured with OIS, minimal ISP noise smudge, and clean edges for C++
+            // Max-quality still capture fed directly into lossless PNG internal storage & C++ pipeline
             val captureBuilder = ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                .setJpegQuality(99)
+                .setJpegQuality(100)
                 .setResolutionSelector(resolutionSelector)
             Camera2HardwareManager.applyHalCaptureOptions(
                 extender = Camera2Interop.Extender(captureBuilder),

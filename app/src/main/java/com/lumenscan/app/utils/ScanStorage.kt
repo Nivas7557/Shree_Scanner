@@ -205,16 +205,17 @@ object ScanStorage {
     }
 
     /**
-     * Saves a JPEG bitmap into DCIM/Camera/LumenScan/Raw (for raw src captures) or Scans/ (processed pages)
+     * Saves a lossless PNG bitmap into DCIM/Camera/LumenScan/Raw (for raw src captures) or Scans/ (processed pages)
      * when visible public storage is active, otherwise falls back to app-internal storage.
+     * Final exports/shares encode to optimized JPEG on demand via PdfUtils so intermediate edits never suffer JPEG loss.
      */
-    fun saveBitmapFile(context: Context, prefix: String, bitmap: Bitmap, quality: Int = 92): String {
+    fun saveBitmapFile(context: Context, prefix: String, bitmap: Bitmap, quality: Int = 100): String {
         // Defensive check: prevent crash if bitmap was recycled on a background thread
         if (bitmap.isRecycled) return ""
         val dir = if (isRawFileName(prefix)) rawImagesDir(context) else processedImagesDir(context)
-        val file = File(dir, "${prefix}_${System.currentTimeMillis()}_${(1000..9999).random()}.jpg")
+        val file = File(dir, "${prefix}_${System.currentTimeMillis()}_${(1000..9999).random()}.png")
         FileOutputStream(file).use { fos ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(10, 100), fos)
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
         }
         if (isUsingPublicStorage(context)) {
             notifyMediaScanner(context, listOf(file.absolutePath))
@@ -610,25 +611,34 @@ object ScanStorage {
         kept to (movedToBin to toPurge.size)
     }
 
-    // Re-compresses processed page JPEGs in place for 1-tap Storage Saver without losing readability
+    // Re-compresses large processed pages into space-saving JPEGs for 1-tap Storage Saver without losing readability
     fun recompressDocumentStorage(
+        context: Context,
         doc: SavedDocument,
-        jpegQuality: Int = 66,
+        jpegQuality: Int = 72,
         onProgress: ((current: Int, total: Int) -> Unit)? = null
     ): Long {
         var bytesSaved = 0L
         val total = doc.pages.size.coerceAtLeast(1)
+        val pathUpdates = HashMap<String, String>()
         for ((idx, page) in doc.pages.withIndex()) {
             onProgress?.invoke(idx + 1, total)
             val file = File(page.processedPath)
             if (!file.exists()) continue
             val before = file.length()
             if (before < 180_000L) continue
-            val bmp = decodeSampledBitmap(file.absolutePath, 1650) ?: continue
-            val tmp = File(file.parentFile, "${file.name}.tmp")
+            val bmp = decodeSampledBitmap(file.absolutePath, 1800) ?: continue
+            val targetJpg = if (file.extension.equals("jpg", ignoreCase = true) ||
+                file.extension.equals("jpeg", ignoreCase = true)
+            ) {
+                file
+            } else {
+                File(file.parentFile, "${file.nameWithoutExtension}.jpg")
+            }
+            val tmp = File(file.parentFile, "${targetJpg.name}.tmp")
             val ok = try {
                 FileOutputStream(tmp).use { fos ->
-                    bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(52, 85), fos)
+                    bmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(58, 88), fos)
                 }
             } catch (_: Exception) {
                 false
@@ -637,12 +647,30 @@ object ScanStorage {
             }
             if (ok && tmp.exists() && tmp.length() in 10_000L until before) {
                 bytesSaved += (before - tmp.length())
-                if (!tmp.renameTo(file)) {
-                    runCatching { tmp.copyTo(file, overwrite = true) }
-                    tmp.delete()
+                val moved = if (tmp.renameTo(targetJpg)) {
+                    true
+                } else {
+                    runCatching { tmp.copyTo(targetJpg, overwrite = true); true }.getOrDefault(false)
+                        .also { tmp.delete() }
+                }
+                if (moved && targetJpg.absolutePath != file.absolutePath) {
+                    if (page.sourcePath != page.processedPath) {
+                        runCatching { file.delete() }
+                    }
+                    pathUpdates[page.id] = targetJpg.absolutePath
                 }
             } else {
                 tmp.delete()
+            }
+        }
+        if (pathUpdates.isNotEmpty()) {
+            updateDocumentIfPresent(context, doc.id) { currentDoc ->
+                currentDoc.copy(
+                    pages = currentDoc.pages.map { p ->
+                        val nextPath = pathUpdates[p.id]
+                        if (nextPath != null) p.copy(processedPath = nextPath) else p
+                    }
+                )
             }
         }
         return bytesSaved

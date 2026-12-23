@@ -1582,7 +1582,7 @@ fun SettingsScreen(
                     .widthIn(max = 720.dp)
                     .testTag("settings_list"),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom)
             ) {
                 if (showScan) {
                     item(key = "s_scan") {
@@ -1732,7 +1732,11 @@ fun SettingsScreen(
                         .fillMaxSize()
                         .testTag(if (pageIdx == 0) "settings_list" else "settings_page_${cat.name.lowercase()}"),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = if (cat == SettingsCategory.ALL) {
+                        Arrangement.spacedBy(8.dp)
+                    } else {
+                        Arrangement.spacedBy(8.dp, Alignment.Bottom)
+                    }
                 ) {
                     when (cat) {
                         SettingsCategory.ALL -> {
@@ -2086,7 +2090,7 @@ fun SettingsScreen(
                                     summary = "$versionDisplay · Non-Profit Mission",
                                     icon = Icons.Default.Shield,
                                     darkTheme = settings.darkTheme,
-                                    initialExpanded = true,
+                                    initialExpanded = false,
                                     testTag = "settings_section_creator_note"
                                 ) {
                                     ChangelogAndAuthorContent()

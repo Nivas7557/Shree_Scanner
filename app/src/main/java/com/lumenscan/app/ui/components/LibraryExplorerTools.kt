@@ -543,8 +543,8 @@ fun LibraryDocGridCard(
 
     val gridPalette = LocalGlossPalette.current
     val gradientEnabled = com.lumenscan.app.ui.theme.LocalGradientThemesEnabled.current
-    val cardShape = RoundedCornerShape(20.dp)
-    val coverShape = RoundedCornerShape(16.dp)
+    val cardShape = RoundedCornerShape(16.dp)
+    val coverShape = RoundedCornerShape(12.dp)
     val itemBrush = androidx.compose.ui.graphics.Brush.verticalGradient(
         colors = when {
             isPicked -> listOf(
@@ -576,14 +576,14 @@ fun LibraryDocGridCard(
                 onClick = onCardClick,
                 onLongClick = onCardLongClick
             )
-            .padding(6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+            .padding(5.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         // Floating paper cover resting inside the theme-tinted glass tile
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(0.90f)
+                .aspectRatio(1.06f)
                 .lumenSharedElement("doc-cover-${doc.id}", enabled = enableSharedElement)
                 .shadow(
                     elevation = if (darkTheme) 5.dp else 6.dp,
