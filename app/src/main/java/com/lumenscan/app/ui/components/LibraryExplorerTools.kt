@@ -50,6 +50,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -60,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -74,8 +76,6 @@ import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
-import com.lumenscan.app.ui.theme.embeddedWell
-import com.lumenscan.app.ui.theme.raisedBevel
 import com.lumenscan.app.utils.ScanStorage
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -543,225 +543,250 @@ fun LibraryDocGridCard(
     val shortTermBadge = doc.expiresAt?.let { formatShortTermBadge(it, nowMillis) }
 
     val gridPalette = LocalGlossPalette.current
-    Box(
+    val coverShape = RoundedCornerShape(18.dp)
+    val itemBg = when {
+        isPicked -> LumenSky.copy(alpha = if (darkTheme) 0.22f else 0.14f)
+        doc.isImportant -> LumenAmber.copy(alpha = if (darkTheme) 0.08f else 0.07f)
+        else -> Color.Transparent
+    }
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .raisedBevel(
-                darkTheme = darkTheme,
-                cornerRadius = 15.dp,
-                topColor = if (isPicked) LumenSky.copy(alpha = if (darkTheme) 0.24f else 0.14f) else gridPalette.panelTop,
-                bottomColor = if (isPicked) LumenSky.copy(alpha = if (darkTheme) 0.12f else 0.08f) else gridPalette.panelBottom,
-                accentRim = when {
-                    isPicked -> LumenSky
-                    doc.isImportant -> LumenAmber.copy(alpha = 0.68f)
-                    else -> gridPalette.rimTop
-                },
-                borderWidth = if (isPicked || doc.isImportant) 1.25.dp else 0.9.dp,
-                lipDepth = 1.8.dp
+            .clip(RoundedCornerShape(20.dp))
+            .background(itemBg)
+            .then(
+                if (isPicked) Modifier.border(1.2.dp, LumenSky, RoundedCornerShape(20.dp))
+                else Modifier
             )
             .combinedClickable(
                 onClick = onCardClick,
                 onLongClick = onCardLongClick
             )
+            .padding(4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(
+        // Floating paper cover resting directly on the gradient canvas (zero double-box)
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(5.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+                .aspectRatio(0.82f)
+                .lumenSharedElement("doc-cover-${doc.id}", enabled = enableSharedElement)
+                .shadow(
+                    elevation = if (darkTheme) 8.dp else 10.dp,
+                    shape = coverShape,
+                    ambientColor = gridPalette.accent.copy(alpha = 0.18f),
+                    clip = false
+                )
+                .clip(coverShape)
+                .background(if (darkTheme) Color(0xFF162032) else Color.White)
+                .border(
+                    width = 0.65.dp,
+                    color = when {
+                        isPicked -> LumenSky
+                        doc.isImportant -> LumenAmber.copy(alpha = 0.60f)
+                        else -> Color.White.copy(alpha = if (darkTheme) 0.14f else 0.90f)
+                    },
+                    shape = coverShape
+                )
         ) {
-            // Document Page Thumbnail recessed inside 3D well with overlay badges
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(0.84f)
-                    .lumenSharedElement("doc-cover-${doc.id}", enabled = enableSharedElement)
-                    .embeddedWell(darkTheme = darkTheme, cornerRadius = 10.dp)
-            ) {
-                val thumbBmp = thumb
-                if (thumbBmp != null) {
-                    Image(
-                        bitmap = thumbBmp.asImageBitmap(),
-                        contentDescription = doc.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+            val thumbBmp = thumb
+            if (thumbBmp != null) {
+                Image(
+                    bitmap = thumbBmp.asImageBitmap(),
+                    contentDescription = doc.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(subtleFill),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Description,
+                        contentDescription = null,
+                        tint = LumenSky,
+                        modifier = Modifier.size(30.dp)
                     )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(subtleFill),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Default.Description,
-                            contentDescription = null,
-                            tint = LumenSky,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-                }
-
-                // Top-left: Selection checkbox (when in multi-select) OR Page count pill
-                if (selectionMode) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(6.dp)
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xCC0B111E)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isPicked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                            contentDescription = null,
-                            tint = if (isPicked) LumenSky else Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(6.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xB8070B14))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "${doc.pages.size}p",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = Color.White
-                        )
-                    }
-                }
-
-                // Top-right: ⭐ Important spring button
-                if (!selectionMode) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(5.dp)
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xB8070B14))
-                            .clickable(onClick = onStarClick),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (doc.isImportant) Icons.Default.Star else Icons.Default.StarOutline,
-                            contentDescription = if (doc.isImportant) "Remove Important" else "Mark Important",
-                            tint = if (doc.isImportant) LumenAmber else Color.White.copy(alpha = 0.85f),
-                            modifier = Modifier
-                                .size(16.dp)
-                                .scale(starScale)
-                        )
-                    }
-                }
-
-                // Bottom-left: Live Short-Term expiry pill if set
-                if (shortTermBadge != null) {
-                    val (expLabel, urgent) = shortTermBadge
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(5.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (urgent) LumenRose.copy(alpha = 0.90f) else Color(0xCC0B111E))
-                            .clickable(onClick = onExpiryBadgeClick)
-                            .padding(horizontal = 5.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.AccessTime,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(10.dp)
-                        )
-                        Text(
-                            text = expLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = Color.White
-                        )
-                    }
                 }
             }
 
-            // Card footer: title + date + compact quick actions
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 7.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = doc.title,
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.5.sp
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.lumenSharedBounds("doc-title-${doc.id}", enabled = enableSharedElement)
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            // Top-left: Selection checkbox OR Page count pill
+            if (selectionMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xCC0B111E)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isPicked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                        contentDescription = null,
+                        tint = if (isPicked) LumenSky else Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xB8070B14))
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
-                        text = shortDate,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                        text = "${doc.pages.size}p",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = Color.White
                     )
-                    if (!selectionMode) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                }
+            }
+
+            // Top-right: ⭐ Important spring button with 48dp accessible touch target
+            if (!selectionMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .minimumInteractiveComponentSize()
+                        .clickable(onClick = onStarClick)
+                        .padding(8.dp)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xB8070B14)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (doc.isImportant) Icons.Default.Star else Icons.Default.StarOutline,
+                        contentDescription = if (doc.isImportant) "Remove Important" else "Mark Important",
+                        tint = if (doc.isImportant) LumenAmber else Color.White.copy(alpha = 0.88f),
+                        modifier = Modifier
+                            .size(16.dp)
+                            .scale(starScale)
+                    )
+                }
+            }
+
+            // Bottom-left: Live Short-Term expiry pill if set
+            if (shortTermBadge != null) {
+                val (expLabel, urgent) = shortTermBadge
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .minimumInteractiveComponentSize()
+                        .padding(8.dp)
+                        .clip(CircleShape)
+                        .background(if (urgent) LumenRose.copy(alpha = 0.92f) else Color(0xCC0B111E))
+                        .clickable(onClick = onExpiryBadgeClick)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        Icons.Default.AccessTime,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(10.dp)
+                    )
+                    Text(
+                        text = expLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = Color.White
+                    )
+                }
+            }
+        }
+
+        // Open editorial footer directly on gradient canvas
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = doc.title,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
+                ),
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.lumenSharedBounds("doc-title-${doc.id}", enabled = enableSharedElement)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = shortDate,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+                if (!selectionMode) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable(onClick = onExportHubClick)
+                                .padding(6.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            IconButton(
-                                onClick = onExportHubClick,
-                                modifier = Modifier.size(24.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.Outbox,
-                                    contentDescription = "Export Hub",
-                                    tint = LumenSky,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = onShareClick,
-                                modifier = Modifier.size(24.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.Share,
-                                    contentDescription = "Share PDF",
-                                    tint = LumenEmerald,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = onDeleteClick,
-                                modifier = Modifier.size(24.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.Delete,
-                                    contentDescription = "Delete",
-                                    tint = LumenRose,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
+                            Icon(
+                                Icons.Default.Outbox,
+                                contentDescription = "Export Hub",
+                                tint = LumenSky,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable(onClick = onShareClick)
+                                .padding(6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Share,
+                                contentDescription = "Share PDF",
+                                tint = LumenEmerald,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable(onClick = onDeleteClick)
+                                .padding(6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = "Delete",
+                                tint = LumenRose,
+                                modifier = Modifier.size(15.dp)
+                            )
                         }
                     }
                 }

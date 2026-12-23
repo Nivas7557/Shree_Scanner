@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -64,6 +65,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -155,263 +157,270 @@ fun DriveConnectPanel(
     var manualToken by remember { mutableStateOf("") }
     val palette = LocalGlossPalette.current
 
-    Box(
+    val heroTint = if (darkTheme) LumenSky.copy(alpha = 0.16f) else LumenSky.copy(alpha = 0.12f)
+    val softFill = if (darkTheme) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.62f)
+
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .raisedBevel(
-                darkTheme = darkTheme,
-                cornerRadius = 20.dp,
-                topColor = palette.panelTop,
-                bottomColor = palette.panelBottom,
-                accentRim = palette.rimTop,
-                borderWidth = 1.dp,
-                lipDepth = 2.2.dp
-            )
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .size(64.dp)
+                .clip(CircleShape)
+                .background(heroTint),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .embeddedWell(darkTheme = darkTheme, cornerRadius = 14.dp, tint = LumenSky, accentBorder = LumenSky.copy(alpha = 0.5f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Default.Cloud,
-                    contentDescription = null,
-                    tint = LumenSky,
-                    modifier = Modifier.size(26.dp)
-                )
-            }
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = "Google Drive",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
-                Text(
-                    text = "Sync and browse your LumenScan folder & PDFs",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-            }
+            Icon(
+                Icons.Default.Cloud,
+                contentDescription = null,
+                tint = LumenSky,
+                modifier = Modifier.size(30.dp)
+            )
+        }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = "Google Drive",
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+            )
+            Text(
+                text = "Sync and browse your LumenScan folder & PDFs",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
+        ) {
+            FilterChip(
+                selected = mode == DriveAuthMode.AUTOMATIC,
+                onClick = { mode = DriveAuthMode.AUTOMATIC },
+                shape = CircleShape,
+                label = { Text("1-Tap Sign In") },
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.AccountCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            )
+            FilterChip(
+                selected = mode == DriveAuthMode.MANUAL,
+                onClick = { mode = DriveAuthMode.MANUAL },
+                shape = CircleShape,
+                label = { Text("Email / Token") },
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.Email,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            )
+        }
+
+        if (mode == DriveAuthMode.AUTOMATIC) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .raisedAccentButton(
+                        accentDeep = if (authBusy) LumenSkyDeep.copy(alpha = 0.55f) else LumenSkyDeep,
+                        accentBright = if (authBusy) LumenSky.copy(alpha = 0.55f) else LumenSky,
+                        cornerRadius = 25.dp
+                    )
+                    .let { mod ->
+                        if (!authBusy) mod.clickable(onClick = onConnectAutomatic) else mod
+                    },
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                FilterChip(
-                    selected = mode == DriveAuthMode.AUTOMATIC,
-                    onClick = { mode = DriveAuthMode.AUTOMATIC },
-                    label = { Text("1-Tap Sign In") },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Default.AccountCircle,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                )
-                FilterChip(
-                    selected = mode == DriveAuthMode.MANUAL,
-                    onClick = { mode = DriveAuthMode.MANUAL },
-                    label = { Text("Email / Token") },
-                    leadingIcon = {
-                        Icon(
-                            Icons.Default.Email,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                )
+                if (authBusy) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Icon(
+                        Icons.Default.AccountCircle,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Connect Google Drive", color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
             }
-
-            if (mode == DriveAuthMode.AUTOMATIC) {
-                Row(
+            if (onPickDeviceAccount != null) {
+                Surface(
+                    onClick = onPickDeviceAccount,
+                    enabled = !authBusy,
+                    shape = CircleShape,
+                    color = softFill,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .raisedAccentButton(
-                            accentDeep = if (authBusy) LumenSkyDeep.copy(alpha = 0.55f) else LumenSkyDeep,
-                            accentBright = if (authBusy) LumenSky.copy(alpha = 0.55f) else LumenSky,
-                            cornerRadius = 12.dp
-                        )
-                        .let { mod ->
-                            if (!authBusy) mod.clickable(onClick = onConnectAutomatic) else mod
-                        },
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (authBusy) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    } else {
-                        Icon(
-                            Icons.Default.AccountCircle,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Connect Google Drive", color = Color.White, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                if (onPickDeviceAccount != null) {
-                    OutlinedButton(
-                        enabled = !authBusy,
-                        onClick = onPickDeviceAccount,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             Icons.Default.Email,
                             contentDescription = null,
+                            tint = LumenSky,
                             modifier = Modifier.size(17.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Choose Account on Phone")
-                    }
-                }
-            } else {
-                OutlinedTextField(
-                    value = manualEmail,
-                    onValueChange = { manualEmail = it },
-                    label = { Text("Google Account Email") },
-                    placeholder = { Text("name@gmail.com") },
-                    leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Email,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            if (!authBusy && manualEmail.trim().contains("@")) {
-                                onConnectManualEmail(manualEmail.trim())
-                            }
-                        }
-                    ),
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        enabled = !authBusy && manualEmail.trim().contains("@"),
-                        onClick = { onConnectManualEmail(manualEmail.trim()) },
-                        colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                    ) {
-                        Text("Connect Email", color = Color.White, maxLines = 1)
-                    }
-                    OutlinedButton(
-                        enabled = !authBusy,
-                        onClick = onAddDeviceAccount,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.height(48.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.PersonAdd,
-                            contentDescription = "Add Google account to phone",
-                            modifier = Modifier.size(18.dp)
+                        Text(
+                            "Choose Account on Phone",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
-
-                EmbeddedGrooveDivider(darkTheme = darkTheme)
-
-                OutlinedTextField(
-                    value = manualToken,
-                    onValueChange = { manualToken = it },
-                    label = { Text("OAuth 2.0 Access Token (Optional)") },
-                    placeholder = { Text("ya29.a0...") },
-                    leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            if (!authBusy && manualToken.trim().length > 12) {
-                                onConnectManualToken(manualToken.trim())
-                            }
+            }
+        } else {
+            OutlinedTextField(
+                value = manualEmail,
+                onValueChange = { manualEmail = it },
+                label = { Text("Google Account Email") },
+                placeholder = { Text("name@gmail.com") },
+                leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Email,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (!authBusy && manualEmail.trim().contains("@")) {
+                            onConnectManualEmail(manualEmail.trim())
                         }
-                    ),
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedButton(
-                    enabled = !authBusy && manualToken.trim().length > 12,
-                    onClick = { onConnectManualToken(manualToken.trim()) },
-                    shape = RoundedCornerShape(12.dp),
+                    }
+                ),
+                singleLine = true,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    enabled = !authBusy && manualEmail.trim().contains("@"),
+                    onClick = { onConnectManualEmail(manualEmail.trim()) },
+                    colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
+                    shape = CircleShape,
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .weight(1f)
                         .height(48.dp)
                 ) {
-                    Text(if (authBusy) "Verifying token…" else "Connect with Access Token")
+                    Text("Connect Email", color = Color.White, maxLines = 1)
                 }
-            }
-
-            if (!authError.isNullOrBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = LumenRose.copy(alpha = 0.11f),
-                    modifier = Modifier.fillMaxWidth()
+                OutlinedButton(
+                    enabled = !authBusy,
+                    onClick = onAddDeviceAccount,
+                    shape = CircleShape,
+                    modifier = Modifier.height(48.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Info,
-                            contentDescription = null,
-                            tint = LumenRose,
-                            modifier = Modifier
-                                .size(17.dp)
-                                .padding(top = 1.dp)
-                        )
-                        Text(
-                            text = authError,
-                            color = LumenRose,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                    Icon(
+                        Icons.Default.PersonAdd,
+                        contentDescription = "Add Google account to phone",
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
-
-            // Developer OAuth keys & SHA-1 fingerprints are never exposed on the public sign-in screen.
-            // Admins can unlock developer OAuth details via Settings → Diagnostics (7 taps on version).
 
             EmbeddedGrooveDivider(darkTheme = darkTheme)
 
-            TextButton(onClick = onOpenSystemDrivePicker) {
-                Icon(
-                    Icons.Default.FolderOpen,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Import via Phone File Picker")
+            OutlinedTextField(
+                value = manualToken,
+                onValueChange = { manualToken = it },
+                label = { Text("OAuth 2.0 Access Token (Optional)") },
+                placeholder = { Text("ya29.a0...") },
+                leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (!authBusy && manualToken.trim().length > 12) {
+                            onConnectManualToken(manualToken.trim())
+                        }
+                    }
+                ),
+                singleLine = true,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedButton(
+                enabled = !authBusy && manualToken.trim().length > 12,
+                onClick = { onConnectManualToken(manualToken.trim()) },
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Text(if (authBusy) "Verifying token…" else "Connect with Access Token")
             }
+        }
+
+        if (!authError.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = LumenRose.copy(alpha = 0.12f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Info,
+                        contentDescription = null,
+                        tint = LumenRose,
+                        modifier = Modifier
+                            .size(17.dp)
+                            .padding(top = 1.dp)
+                    )
+                    Text(
+                        text = authError,
+                        color = LumenRose,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // Developer OAuth keys & SHA-1 fingerprints are never exposed on the public sign-in screen.
+        // Admins can unlock developer OAuth details via Settings → Diagnostics (7 taps on version).
+
+        EmbeddedGrooveDivider(darkTheme = darkTheme)
+
+        TextButton(
+            onClick = onOpenSystemDrivePicker,
+            modifier = Modifier.minimumInteractiveComponentSize()
+        ) {
+            Icon(
+                Icons.Default.FolderOpen,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Import via Phone File Picker")
         }
     }
 }
@@ -423,11 +432,13 @@ private fun KeyCopyRow(
     darkTheme: Boolean,
     onCopy: () -> Unit
 ) {
+    val rowBg = if (darkTheme) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.56f)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .embeddedWell(darkTheme = darkTheme, cornerRadius = 9.dp)
-            .padding(start = 10.dp, top = 4.dp, bottom = 4.dp),
+            .clip(RoundedCornerShape(16.dp))
+            .background(rowBg)
+            .padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -473,90 +484,103 @@ fun MegaConnectPanel(
     var mfaCode by remember { mutableStateOf("") }
     val palette = LocalGlossPalette.current
 
-    Box(
+    val heroTint = if (darkTheme) MegaCrimson.copy(alpha = 0.16f) else MegaCrimson.copy(alpha = 0.12f)
+
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .raisedBevel(
-                darkTheme = darkTheme,
-                cornerRadius = 20.dp,
-                topColor = palette.panelTop,
-                bottomColor = palette.panelBottom,
-                accentRim = MegaCrimson.copy(alpha = 0.45f),
-                borderWidth = 1.dp,
-                lipDepth = 2.2.dp
-            )
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .size(64.dp)
+                .clip(CircleShape)
+                .background(heroTint),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .embeddedWell(darkTheme = darkTheme, cornerRadius = 14.dp, tint = MegaCrimson, accentBorder = MegaCrimson.copy(alpha = 0.55f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "M",
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
-                    color = MegaCrimson
-                )
-            }
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = "MEGA Cloud",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
-                Text(
-                    text = "End-to-end encrypted folders & document backups",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-            }
-
-            val canConnect = !authBusy && email.trim().contains("@") && password.isNotEmpty() &&
-                (!mfaRequired || mfaCode.length >= 6)
-
-            OutlinedTextField(
-                value = email,
-                onValueChange = { email = it },
-                label = { Text("Email") },
-                placeholder = { Text("you@example.com") },
-                leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Email,
-                    imeAction = ImeAction.Next
-                ),
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
+            Text(
+                text = "M",
+                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
+                color = MegaCrimson
             )
+        }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = "MEGA Cloud",
+                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+            )
+            Text(
+                text = "End-to-end encrypted folders & document backups",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
 
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("Password") },
-                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
-                trailingIcon = {
-                    IconButton(onClick = { showPassword = !showPassword }) {
-                        Icon(
-                            imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = if (showPassword) "Hide password" else "Show password"
-                        )
+        val canConnect = !authBusy && email.trim().contains("@") && password.isNotEmpty() &&
+            (!mfaRequired || mfaCode.length >= 6)
+
+        OutlinedTextField(
+            value = email,
+            onValueChange = { email = it },
+            label = { Text("Email") },
+            placeholder = { Text("you@example.com") },
+            leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Email,
+                imeAction = ImeAction.Next
+            ),
+            singleLine = true,
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        OutlinedTextField(
+            value = password,
+            onValueChange = { password = it },
+            label = { Text("Password") },
+            leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+            trailingIcon = {
+                IconButton(onClick = { showPassword = !showPassword }) {
+                    Icon(
+                        imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                        contentDescription = if (showPassword) "Hide password" else "Show password"
+                    )
+                }
+            },
+            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                imeAction = if (mfaRequired) ImeAction.Next else ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = {
+                    if (canConnect) {
+                        onConnectMega(email.trim(), password, mfaCode.takeIf { it.isNotBlank() })
                     }
-                },
-                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                }
+            ),
+            singleLine = true,
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        if (mfaRequired) {
+            OutlinedTextField(
+                value = mfaCode,
+                onValueChange = { raw -> mfaCode = raw.filter { it.isDigit() }.take(8) },
+                label = { Text("2FA Code") },
+                placeholder = { Text("6-digit code") },
+                leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
                 keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
-                    imeAction = if (mfaRequired) ImeAction.Next else ImeAction.Done
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done
                 ),
                 keyboardActions = KeyboardActions(
                     onDone = {
@@ -566,92 +590,68 @@ fun MegaConnectPanel(
                     }
                 ),
                 singleLine = true,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(18.dp),
                 modifier = Modifier.fillMaxWidth()
             )
+        }
 
-            if (mfaRequired) {
-                OutlinedTextField(
-                    value = mfaCode,
-                    onValueChange = { raw -> mfaCode = raw.filter { it.isDigit() }.take(8) },
-                    label = { Text("2FA Code") },
-                    placeholder = { Text("6-digit code") },
-                    leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Number,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            if (canConnect) {
-                                onConnectMega(email.trim(), password, mfaCode.takeIf { it.isNotBlank() })
-                            }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp)
+                .raisedAccentButton(
+                    accentDeep = if (canConnect) MegaCrimson else MegaCrimson.copy(alpha = 0.42f),
+                    accentBright = if (canConnect) Color(0xFFEF4444) else MegaCrimson.copy(alpha = 0.35f),
+                    cornerRadius = 25.dp
+                )
+                .let { mod ->
+                    if (canConnect) {
+                        mod.clickable {
+                            onConnectMega(email.trim(), password, mfaCode.takeIf { it.isNotBlank() })
                         }
-                    ),
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    } else mod
+                },
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (authBusy) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Signing in…", color = Color.White, fontWeight = FontWeight.SemiBold)
+            } else {
+                Text(
+                    text = if (mfaRequired) "Verify 2FA & Sign In" else "Sign In to MEGA",
+                    color = Color.White.copy(alpha = if (canConnect) 1f else 0.7f),
+                    fontWeight = FontWeight.SemiBold
                 )
             }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .raisedAccentButton(
-                        accentDeep = if (canConnect) MegaCrimson else MegaCrimson.copy(alpha = 0.42f),
-                        accentBright = if (canConnect) Color(0xFFEF4444) else MegaCrimson.copy(alpha = 0.35f),
-                        cornerRadius = 12.dp
-                    )
-                    .let { mod ->
-                        if (canConnect) {
-                            mod.clickable {
-                                onConnectMega(email.trim(), password, mfaCode.takeIf { it.isNotBlank() })
-                            }
-                        } else mod
-                    },
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (authBusy) {
-                    CircularProgressIndicator(
-                        color = Color.White,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Signing in…", color = Color.White, fontWeight = FontWeight.SemiBold)
-                } else {
-                    Text(
-                        text = if (mfaRequired) "Verify 2FA & Sign In" else "Sign In to MEGA",
-                        color = Color.White.copy(alpha = if (canConnect) 1f else 0.7f),
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-
-            if (!authError.isNullOrBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = LumenRose.copy(alpha = 0.11f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = authError,
-                        color = LumenRose,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-            }
-
-            Text(
-                text = "Password is never saved. Session key is encrypted in Android Keystore.",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
         }
+
+        if (!authError.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = LumenRose.copy(alpha = 0.12f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = authError,
+                    color = LumenRose,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
+        Text(
+            text = "Password is never saved. Session key is encrypted in Android Keystore.",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
     }
 }
 

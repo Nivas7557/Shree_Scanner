@@ -119,8 +119,7 @@ import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenAmber
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
-import com.lumenscan.app.ui.theme.embeddedWell
-import com.lumenscan.app.ui.theme.raisedBevel
+import com.lumenscan.app.ui.theme.floatingGlassDock
 import com.lumenscan.app.ui.theme.resolveGlossPalette
 import com.lumenscan.app.utils.AppConstants
 import com.lumenscan.app.utils.AppIntegrityGuard
@@ -418,6 +417,7 @@ fun SettingsScreen(
                                             onClick = {
                                                 onSettingsChange(settings.copy(captureResolutionId = opt.id))
                                             },
+                                            shape = CircleShape,
                                             label = { Text("${opt.tierLabel} ${opt.mpShortLabel}", maxLines = 1) },
                                             modifier = Modifier.testTag("settings_cam_res_${opt.id}")
                                         )
@@ -511,55 +511,56 @@ fun SettingsScreen(
                         )
 
                         val hasCustomSave = settings.customSaveTreeUri.isNotBlank()
-                        Box(
+                        val subTint = if (settings.darkTheme) Color.White.copy(alpha = 0.045f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f)
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .embeddedWell(darkTheme = settings.darkTheme, cornerRadius = 14.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(subTint)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.FolderOpen,
-                                        contentDescription = null,
-                                        tint = glossPalette.accent,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text("Default Save Location", style = MaterialTheme.typography.titleSmall)
-                                }
-                                Text(
-                                    text = if (hasCustomSave) {
-                                        "Custom folder: ${settings.customSaveFolderLabel.ifBlank { "Selected Folder" }}"
-                                    } else {
-                                        "PDF/ZIP → Downloads/$appFolder · JPG → Pictures/$appFolder"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                Icon(
+                                    Icons.Default.FolderOpen,
+                                    contentDescription = null,
+                                    tint = glossPalette.accent,
+                                    modifier = Modifier.size(16.dp)
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = onPickCustomSaveFolder,
-                                        colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep),
-                                        modifier = Modifier.testTag("settings_pick_save_folder")
+                                Text("Default Save Location", style = MaterialTheme.typography.titleSmall)
+                            }
+                            Text(
+                                text = if (hasCustomSave) {
+                                    "Custom folder: ${settings.customSaveFolderLabel.ifBlank { "Selected Folder" }}"
+                                } else {
+                                    "PDF/ZIP → Downloads/$appFolder · JPG → Pictures/$appFolder"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = onPickCustomSaveFolder,
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep),
+                                    modifier = Modifier.testTag("settings_pick_save_folder")
+                                ) {
+                                    Text(
+                                        text = if (hasCustomSave) "Change Folder" else "Choose Folder",
+                                        color = Color.White,
+                                        maxLines = 1
+                                    )
+                                }
+                                if (hasCustomSave) {
+                                    OutlinedButton(
+                                        onClick = onResetSaveFolder,
+                                        shape = CircleShape,
+                                        modifier = Modifier.testTag("settings_reset_save_folder")
                                     ) {
-                                        Text(
-                                            text = if (hasCustomSave) "Change Folder" else "Choose Folder",
-                                            color = Color.White,
-                                            maxLines = 1
-                                        )
-                                    }
-                                    if (hasCustomSave) {
-                                        OutlinedButton(
-                                            onClick = onResetSaveFolder,
-                                            modifier = Modifier.testTag("settings_reset_save_folder")
-                                        ) {
-                                            Text("Reset Default", maxLines = 1)
-                                        }
+                                        Text("Reset Default", maxLines = 1)
                                     }
                                 }
                             }
@@ -633,85 +634,67 @@ fun SettingsScreen(
                                         gradientThemes = settings.gradientThemesEnabled
                                     )
                                     val isSelected = settings.glossThemeStyle == style
-                                    val swatchShape = RoundedCornerShape(14.dp)
-                                    val swatchModifier = if (settings.gradientThemesEnabled) {
-                                        Modifier
-                                            .weight(1f)
-                                            .raisedBevel(
-                                                darkTheme = settings.darkTheme,
-                                                cornerRadius = 14.dp,
-                                                topColor = preview.panelTop,
-                                                bottomColor = preview.panelBottom,
-                                                accentRim = if (isSelected) preview.accent else preview.rimTop.copy(alpha = 0.55f),
-                                                borderWidth = if (isSelected) 1.6.dp else 0.9.dp,
-                                                lipDepth = if (isSelected) 2.dp else 1.4.dp
-                                            )
+                                    val swatchShape = RoundedCornerShape(20.dp)
+                                    val tileFill = if (isSelected) {
+                                        preview.accent.copy(alpha = if (settings.darkTheme) 0.22f else 0.14f)
                                     } else {
-                                        Modifier
-                                            .weight(1f)
-                                            .clip(swatchShape)
-                                            .background(preview.surfaceBase)
-                                            .border(
-                                                width = if (isSelected) 1.75.dp else 1.dp,
-                                                color = if (isSelected) preview.accent else preview.rimTop,
-                                                shape = swatchShape
-                                            )
+                                        if (settings.darkTheme) Color.White.copy(alpha = 0.05f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f)
                                     }
 
-                                    Box(
-                                        modifier = swatchModifier
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(swatchShape)
+                                            .background(tileFill)
+                                            .then(
+                                                if (isSelected) Modifier.border(1.2.dp, preview.accent.copy(alpha = 0.72f), swatchShape)
+                                                else Modifier
+                                            )
                                             .clickable {
                                                 onSettingsChange(settings.copy(glossThemeStyle = style))
                                             }
                                             .testTag("settings_theme_${style.name.lowercase()}")
+                                            .padding(horizontal = 6.dp, vertical = 12.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(7.dp)
                                     ) {
-                                        Box(modifier = Modifier.fillMaxWidth()) {
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 6.dp, vertical = 10.dp),
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                val orbModifier = if (settings.gradientThemesEnabled) {
-                                                    Modifier
-                                                        .size(26.dp)
-                                                        .clip(CircleShape)
-                                                        .background(
-                                                            Brush.linearGradient(
-                                                                listOf(preview.accent, preview.secondaryGlow, preview.tertiaryGlow)
-                                                            )
-                                                        )
-                                                } else {
-                                                    Modifier
-                                                        .size(26.dp)
-                                                        .clip(CircleShape)
-                                                        .background(preview.accent)
-                                                }
-                                                Box(
-                                                    modifier = orbModifier,
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    if (isSelected) {
-                                                        Icon(
-                                                            Icons.Default.Check,
-                                                            contentDescription = "Active theme",
-                                                            tint = MaterialTheme.colorScheme.onPrimary,
-                                                            modifier = Modifier.size(14.dp)
-                                                        )
-                                                    }
-                                                }
-                                                Text(
-                                                    text = style.shortLabel,
-                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                        fontSize = 11.sp
-                                                    ),
-                                                    color = if (isSelected) preview.accent else MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1
+                                        val orbModifier = if (settings.gradientThemesEnabled) {
+                                            Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(preview.accent, preview.secondaryGlow, preview.tertiaryGlow)
+                                                    )
+                                                )
+                                        } else {
+                                            Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(preview.accent)
+                                        }
+                                        Box(
+                                            modifier = orbModifier,
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (isSelected) {
+                                                Icon(
+                                                    Icons.Default.Check,
+                                                    contentDescription = "Active theme",
+                                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                                    modifier = Modifier.size(14.dp)
                                                 )
                                             }
                                         }
+                                        Text(
+                                            text = style.shortLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                fontSize = 11.sp
+                                            ),
+                                            color = if (isSelected) preview.accent else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1
+                                        )
                                     }
                                 }
                             }
@@ -730,6 +713,7 @@ fun SettingsScreen(
                             label = { Text("Default Document Title") },
                             placeholder = { Text(AppConstants.DEFAULT_DOC_PREFIX) },
                             singleLine = true,
+                            shape = RoundedCornerShape(18.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("settings_doc_prefix_input")
@@ -741,6 +725,7 @@ fun SettingsScreen(
                             label = { Text("Default Privacy Watermark (Optional)") },
                             placeholder = { Text("e.g. FOR VERIFICATION ONLY") },
                             singleLine = true,
+                            shape = RoundedCornerShape(18.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("settings_watermark_input")
@@ -775,30 +760,29 @@ fun SettingsScreen(
                             testTag = "settings_toggle_vault_lock"
                         )
 
-                        Box(
+                        val softCardBg = if (settings.darkTheme) Color.White.copy(alpha = 0.045f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f)
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .embeddedWell(darkTheme = settings.darkTheme, cornerRadius = 14.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(softCardBg)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                CloudAccountStatusRow(
-                                    providerName = "Google Drive",
-                                    accountEmail = googleDriveEmail,
-                                    onDisconnect = onSignOutGoogleDrive,
-                                    onConnect = onOpenCloudTab,
-                                    testTagPrefix = "settings_gdrive"
-                                )
-                                CloudAccountStatusRow(
-                                    providerName = "MEGA Encrypted Cloud",
-                                    accountEmail = megaEmail,
-                                    onDisconnect = onSignOutMega,
-                                    onConnect = onOpenCloudTab,
-                                    testTagPrefix = "settings_mega"
-                                )
-                            }
+                            CloudAccountStatusRow(
+                                providerName = "Google Drive",
+                                accountEmail = googleDriveEmail,
+                                onDisconnect = onSignOutGoogleDrive,
+                                onConnect = onOpenCloudTab,
+                                testTagPrefix = "settings_gdrive"
+                            )
+                            CloudAccountStatusRow(
+                                providerName = "MEGA Encrypted Cloud",
+                                accountEmail = megaEmail,
+                                onDisconnect = onSignOutMega,
+                                onConnect = onOpenCloudTab,
+                                testTagPrefix = "settings_mega"
+                            )
                         }
                     }
                 }
@@ -816,19 +800,15 @@ fun SettingsScreen(
                     ) {
                         val isPublic = storage?.isPublicStorage == true
                         val publicRel = remember(context) { ScanStorage.publicRelativePath(context) }
-                        Box(
+                        val storageTint = if (isPublic) LumenEmerald else LumenAmber
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .embeddedWell(
-                                    darkTheme = settings.darkTheme,
-                                    cornerRadius = 14.dp,
-                                    tint = if (isPublic) LumenEmerald else LumenAmber
-                                )
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(storageTint.copy(alpha = if (settings.darkTheme) 0.12f else 0.09f))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -978,7 +958,6 @@ fun SettingsScreen(
                                         )
                                     }
                                 }
-                            }
                         }
                         SettingsChipRow(
                             label = "Expiry Bin Validity",
@@ -1125,11 +1104,12 @@ fun SettingsScreen(
                             }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .embeddedWell(darkTheme = settings.darkTheme, cornerRadius = 10.dp, tint = sealColor)
-                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(sealColor.copy(alpha = if (settings.darkTheme) 0.14f else 0.10f))
+                                    .padding(horizontal = 12.dp, vertical = 9.dp)
                             ) {
                                 Icon(Icons.Default.Shield, contentDescription = null, tint = sealColor, modifier = Modifier.size(15.dp))
                                 Text(
@@ -1458,53 +1438,46 @@ fun SettingsScreen(
                         darkTheme = settings.darkTheme,
                         testTag = "settings_section_creator_note"
                     ) {
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .embeddedWell(
-                                    darkTheme = settings.darkTheme,
-                                    cornerRadius = 14.dp,
-                                    tint = channelColor
-                                )
-                                .padding(12.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(channelColor.copy(alpha = if (settings.darkTheme) 0.12f else 0.08f))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "What's New ($versionDisplay)",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = channelColor
-                                    )
-                                    Text(
-                                        text = channelBadge.uppercase(),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = channelColor
-                                    )
-                                }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    text = currentChangelog,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    text = "What's New ($versionDisplay)",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = channelColor
+                                )
+                                Text(
+                                    text = channelBadge.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = channelColor
                                 )
                             }
+                            Text(
+                                text = currentChangelog,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
                         }
 
                         val repoForNote = AppUpdateManager.resolveRepoSlug(context, settings)
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .embeddedWell(
-                                    darkTheme = settings.darkTheme,
-                                    cornerRadius = 14.dp,
-                                    tint = glossPalette.accent
-                                )
-                                .padding(12.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(glossPalette.accent.copy(alpha = if (settings.darkTheme) 0.12f else 0.08f))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1536,12 +1509,11 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Text(
+                            Text(
                                     text = "Loving an ad-free scanner? Tap 👍 Star on GitHub to encourage this non-profit project!",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = glossPalette.accent
                                 )
-                            }
                         }
 
                         if (repoForNote.contains('/')) {
@@ -1653,37 +1625,37 @@ fun SettingsScreen(
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     historyList.forEach { rel ->
                                         val relColor = if (rel.isBeta) LumenAmber else LumenEmerald
-                                        Box(
+                                        Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .embeddedWell(darkTheme = settings.darkTheme, cornerRadius = 12.dp, tint = relColor)
-                                                .padding(10.dp)
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(relColor.copy(alpha = if (settings.darkTheme) 0.12f else 0.08f))
+                                                .padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
-                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Text(
-                                                        text = "${rel.tagName} · ${if (rel.isBeta) "BETA" else "STABLE"}",
-                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                                        color = relColor
-                                                    )
-                                                    if (rel.publishedAt.isNotBlank()) {
-                                                        Text(
-                                                            text = rel.publishedAt,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
-                                                    }
-                                                }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
                                                 Text(
-                                                    text = rel.notes.take(450),
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    text = "${rel.tagName} · ${if (rel.isBeta) "BETA" else "STABLE"}",
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = relColor
                                                 )
+                                                if (rel.publishedAt.isNotBlank()) {
+                                                    Text(
+                                                        text = rel.publishedAt,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
                                             }
+                                            Text(
+                                                text = rel.notes.take(450),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
                                     }
                                 }
@@ -1770,8 +1742,9 @@ fun SettingsScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .embeddedWell(darkTheme = settings.darkTheme, cornerRadius = 12.dp, tint = glossPalette.accent)
-                                    .padding(10.dp),
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(glossPalette.accent.copy(alpha = if (settings.darkTheme) 0.12f else 0.08f))
+                                    .padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Row(
@@ -1870,107 +1843,79 @@ fun SettingsScreen(
             }
         }
 
-        // Bottom Thumb-Zone Settings Dock: Category Filter Track + Recessed 3D Search Bar
+        // Bottom Thumb-Zone Floating Settings Controls (Open Category Pills + Floating Search Capsule)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 720.dp)
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-                .raisedBevel(
-                    darkTheme = settings.darkTheme,
-                    cornerRadius = 18.dp,
-                    topColor = glossPalette.panelTop,
-                    bottomColor = glossPalette.panelBottom,
-                    accentRim = glossPalette.rimTop,
-                    borderWidth = 0.95.dp,
-                    lipDepth = 2.dp
-                )
-                .padding(horizontal = 9.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SettingsCategory.entries.forEach { cat ->
-                        val isSelected = selectedCategory == cat
-                        val label = if (cat == SettingsCategory.DIAGNOSTICS && crashLogs.isNotEmpty()) {
-                            "${cat.label} (${crashLogs.size})"
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SettingsCategory.entries.forEach { cat ->
+                    val isSelected = selectedCategory == cat
+                    val label = if (cat == SettingsCategory.DIAGNOSTICS && crashLogs.isNotEmpty()) {
+                        "${cat.label} (${crashLogs.size})"
+                    } else {
+                        cat.label
+                    }
+                    val pillBg by animateColorAsState(
+                        targetValue = when {
+                            isSelected -> glossPalette.accent.copy(alpha = if (settings.darkTheme) 0.24f else 0.15f)
+                            settings.darkTheme -> Color.White.copy(alpha = 0.06f)
+                            else -> Color.White.copy(alpha = 0.56f)
+                        },
+                        animationSpec = tween(durationMillis = 200),
+                        label = "settingsTabBg_${cat.name}"
+                    )
+                    val textColor by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            if (settings.darkTheme) Color.White else glossPalette.accentDeep
                         } else {
-                            cat.label
-                        }
-                        val textColor by animateColorAsState(
-                            targetValue = if (isSelected) {
-                                if (settings.darkTheme) Color.White else glossPalette.accentDeep
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
-                            },
-                            animationSpec = tween(durationMillis = 200),
-                            label = "settingsTabText_${cat.name}"
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        animationSpec = tween(durationMillis = 200),
+                        label = "settingsTabText_${cat.name}"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .background(pillBg)
+                            .clickable { selectedCategory = cat }
+                            .testTag("settings_category_${cat.name.lowercase()}")
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 12.5.sp
+                            ),
+                            color = textColor,
+                            maxLines = 1
                         )
-                        val indicatorAlpha by animateFloatAsState(
-                            targetValue = if (isSelected) 1f else 0f,
-                            animationSpec = tween(durationMillis = 220),
-                            label = "settingsTabIndicator_${cat.name}"
-                        )
-                        val indicatorWidthFraction by animateFloatAsState(
-                            targetValue = if (isSelected) 1f else 0.35f,
-                            animationSpec = tween(durationMillis = 240),
-                            label = "settingsTabWidth_${cat.name}"
-                        )
-                        Column(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { selectedCategory = cat }
-                                .testTag("settings_category_${cat.name.lowercase()}")
-                                .padding(horizontal = 11.dp, vertical = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    fontSize = 12.5.sp,
-                                    letterSpacing = if (isSelected) 0.1.sp else 0.sp
-                                ),
-                                color = textColor,
-                                maxLines = 1
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .width((26f * indicatorWidthFraction).dp)
-                                    .height(2.5.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(glossPalette.accent.copy(alpha = indicatorAlpha))
-                            )
-                        }
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(0.8.dp)
-                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = if (settings.darkTheme) 0.09f else 0.07f))
-                )
             }
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
-                    .embeddedWell(
+                    .height(48.dp)
+                    .floatingGlassDock(
                         darkTheme = settings.darkTheme,
-                        cornerRadius = 13.dp,
-                        accentBorder = if (searchQuery.isNotEmpty()) glossPalette.accent else null
+                        cornerRadius = 24.dp,
+                        elevation = 10.dp
                     )
-                    .padding(start = 12.dp, end = 0.dp),
+                    .padding(start = 16.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(

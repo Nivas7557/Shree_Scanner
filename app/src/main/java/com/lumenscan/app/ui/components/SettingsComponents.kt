@@ -45,6 +45,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,14 +67,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
-import com.lumenscan.app.ui.theme.GlossPanel
+import com.lumenscan.app.ui.theme.EmbeddedGrooveDivider
 import com.lumenscan.app.ui.theme.LocalGradientThemesEnabled
 import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenAmber
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
-import com.lumenscan.app.ui.theme.embeddedWell
-import com.lumenscan.app.ui.theme.raisedBevel
 import com.lumenscan.app.utils.CrashLogEntry
 import com.lumenscan.app.utils.CrashSeverity
 import com.lumenscan.app.utils.DeviceDiagnostics
@@ -114,176 +113,171 @@ fun SettingsHeroBanner(
         else -> "Healthy · 0 crashes"
     }
 
-    GlossPanel(
-        darkTheme = darkTheme,
-        cornerRadius = 22.dp,
+    val sheetBg = if (darkTheme) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.62f)
+    val rimColor = if (darkTheme) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.85f)
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("settings_hero_banner")
+            .padding(horizontal = 4.dp, vertical = 4.dp)
+            .testTag("settings_hero_banner"),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Open Editorial Header directly on the gradient backdrop
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "$appName Settings",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = versionDisplay,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (onOpenGitHubRepo != null) {
+                    IconButton(
+                        onClick = onOpenGitHubRepo,
+                        modifier = Modifier.testTag("settings_hero_github_button")
+                    ) {
+                        GitHubMarkIcon(
+                            tint = palette.accent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .background(healthColor.copy(alpha = if (darkTheme) 0.18f else 0.13f))
+                        .clickable(onClick = onJumpToDiagnostics)
+                        .testTag("settings_health_badge")
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(healthColor)
+                    )
+                    Text(
+                        text = healthLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = healthColor,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        // Single airy tonal Storage Summary Sheet (no outer box-in-box nesting)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(sheetBg)
+                .border(0.6.dp, rimColor, RoundedCornerShape(22.dp))
+                .clickable(onClick = onJumpToStorage)
+                .testTag("settings_storage_summary")
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val total = (storage?.totalBytes ?: 0L).coerceAtLeast(1L)
+            val scansFrac = ((storage?.scansBytes ?: 0L).toFloat() / total.toFloat()).coerceIn(0f, 1f)
+            val exportFrac = ((storage?.exportCacheBytes ?: 0L).toFloat() / total.toFloat()).coerceIn(0f, 1f)
+            val logFrac = ((storage?.crashLogBytes ?: 0L).toFloat() / total.toFloat()).coerceIn(0f, 1f)
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "$appName Settings",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = versionDisplay,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    if (onOpenGitHubRepo != null) {
-                        IconButton(
-                            onClick = onOpenGitHubRepo,
-                            modifier = Modifier.testTag("settings_hero_github_button")
-                        ) {
-                            GitHubMarkIcon(
-                                tint = palette.accent,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-                    Surface(
-                        onClick = onJumpToDiagnostics,
-                        shape = RoundedCornerShape(50),
-                        color = healthColor.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, healthColor.copy(alpha = 0.45f)),
-                        modifier = Modifier.testTag("settings_health_badge")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(healthColor)
-                            )
-                            Text(
-                                text = healthLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = healthColor,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
+                Text(
+                    text = "App Storage Usage",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = if (storage != null) PdfUtils.formatBytes(storage.totalBytes) else "Calculating…",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = palette.accent
+                )
             }
 
-            // Recessed 3D Segmented Storage Gauge
-            Box(
+            storage?.let { s ->
+                Text(
+                    text = if (s.isPublicStorage) {
+                        "📁 ${s.storagePathLabel}"
+                    } else {
+                        "⚠️ ${s.storagePathLabel} · Tap to move to DCIM/Camera"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    color = if (s.isPublicStorage) LumenEmerald else LumenAmber,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .embeddedWell(darkTheme = darkTheme, cornerRadius = 14.dp)
-                    .clickable(onClick = onJumpToStorage)
-                    .testTag("settings_storage_summary")
+                    .height(8.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
             ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val total = (storage?.totalBytes ?: 0L).coerceAtLeast(1L)
-                    val scansFrac = ((storage?.scansBytes ?: 0L).toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                    val exportFrac = ((storage?.exportCacheBytes ?: 0L).toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                    val logFrac = ((storage?.crashLogBytes ?: 0L).toFloat() / total.toFloat()).coerceIn(0f, 1f)
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "App Storage Usage",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = if (storage != null) PdfUtils.formatBytes(storage.totalBytes) else "Calculating…",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = palette.accent
-                        )
-                    }
-
-                    storage?.let { s ->
-                        Text(
-                            text = if (s.isPublicStorage) {
-                                "📁 ${s.storagePathLabel}"
-                            } else {
-                                "⚠️ ${s.storagePathLabel} · Tap to move to DCIM/Camera"
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = if (s.isPublicStorage) LumenEmerald else LumenAmber,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Row(
+                if (scansFrac > 0.01f) {
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(9.dp)
-                            .embeddedWell(darkTheme = darkTheme, cornerRadius = 5.dp)
-                    ) {
-                        if (scansFrac > 0.01f) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(scansFrac)
-                                    .fillMaxHeight()
-                                    .background(palette.accent)
-                            )
-                        }
-                        if (exportFrac > 0.01f) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(exportFrac)
-                                    .fillMaxHeight()
-                                    .background(LumenAmber)
-                            )
-                        }
-                        if (logFrac > 0.01f) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(logFrac)
-                                    .fillMaxHeight()
-                                    .background(LumenRose)
-                            )
-                        }
-                        val rest = (1f - scansFrac - exportFrac - logFrac).coerceAtLeast(0.001f)
-                        Box(modifier = Modifier.weight(rest).fillMaxHeight())
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        StorageLegendDot("Raw", storage?.rawBytes, palette.accent.copy(alpha = 0.75f))
-                        StorageLegendDot("Scans", storage?.processedBytes, palette.accent)
-                        StorageLegendDot("Cache", storage?.exportCacheBytes, LumenAmber)
-                        StorageLegendDot("Logs", storage?.crashLogBytes, LumenRose)
-                    }
+                            .weight(scansFrac)
+                            .fillMaxHeight()
+                            .background(palette.accent)
+                    )
                 }
+                if (exportFrac > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .weight(exportFrac)
+                            .fillMaxHeight()
+                            .background(LumenAmber)
+                    )
+                }
+                if (logFrac > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .weight(logFrac)
+                            .fillMaxHeight()
+                            .background(LumenRose)
+                    )
+                }
+                val rest = (1f - scansFrac - exportFrac - logFrac).coerceAtLeast(0.001f)
+                Box(modifier = Modifier.weight(rest).fillMaxHeight())
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                StorageLegendDot("Raw", storage?.rawBytes, palette.accent.copy(alpha = 0.75f))
+                StorageLegendDot("Scans", storage?.processedBytes, palette.accent)
+                StorageLegendDot("Cache", storage?.exportCacheBytes, LumenAmber)
+                StorageLegendDot("Logs", storage?.crashLogBytes, LumenRose)
             }
         }
     }
@@ -321,58 +315,66 @@ fun SettingsSectionCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val palette = LocalGlossPalette.current
-    GlossPanel(
-        darkTheme = darkTheme,
+    val sheetBg = if (darkTheme) Color.White.copy(alpha = 0.055f) else Color.White.copy(alpha = 0.62f)
+    val rimColor = if (darkTheme) Color.White.copy(alpha = 0.11f) else Color.White.copy(alpha = 0.85f)
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag(testTag)
+            .padding(top = 6.dp)
+            .testTag(testTag),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // Open Editorial Section Header directly on backdrop
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(palette.accent.copy(alpha = if (darkTheme) 0.18f else 0.13f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2
+                    )
+                }
+            }
+            trailing?.invoke()
+        }
+
+        // Single airy tonal grouped sheet
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .clip(RoundedCornerShape(24.dp))
+                .background(sheetBg)
+                .border(0.6.dp, rimColor, RoundedCornerShape(24.dp))
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .embeddedWell(
-                            darkTheme = darkTheme,
-                            cornerRadius = 11.dp,
-                            tint = palette.accent,
-                            accentBorder = palette.accent.copy(alpha = 0.42f)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (!subtitle.isNullOrBlank()) {
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2
-                        )
-                    }
-                }
-                trailing?.invoke()
-            }
             content()
         }
     }
@@ -449,28 +451,20 @@ fun CompactSplitToggleCard(
 ) {
     val palette = LocalGlossPalette.current
     val gradientEnabled = LocalGradientThemesEnabled.current
-    val shape = RoundedCornerShape(14.dp)
-
-    val cardModifier = if (gradientEnabled) {
-        modifier.raisedBevel(
-            darkTheme = darkTheme,
-            cornerRadius = 14.dp,
-            topColor = palette.panelTop,
-            bottomColor = palette.panelBottom,
-            accentRim = if (checked) palette.accent.copy(alpha = 0.72f) else palette.rimTop.copy(alpha = 0.55f),
-            borderWidth = if (checked) 1.2.dp else 0.9.dp,
-            lipDepth = 1.6.dp
-        )
-    } else {
-        modifier
-            .clip(shape)
-            .background(palette.surfaceVariant.copy(alpha = if (darkTheme) 0.65f else 0.55f))
-            .border(
-                width = if (checked) 1.25.dp else 1.dp,
-                color = if (checked) palette.accent.copy(alpha = 0.70f) else palette.rimTop,
-                shape = shape
-            )
+    val shape = RoundedCornerShape(20.dp)
+    val tileFill = when {
+        checked -> palette.accent.copy(alpha = if (darkTheme) 0.18f else 0.12f)
+        darkTheme -> Color.White.copy(alpha = 0.05f)
+        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f)
     }
+
+    val cardModifier = modifier
+        .clip(shape)
+        .background(tileFill)
+        .then(
+            if (checked) Modifier.border(1.dp, palette.accent.copy(alpha = 0.45f), shape)
+            else Modifier
+        )
 
     Column(
         modifier = cardModifier
@@ -610,6 +604,7 @@ fun <T> SettingsChipRow(
                 FilterChip(
                     selected = opt == selected,
                     onClick = { onSelect(opt) },
+                    shape = CircleShape,
                     label = { Text(itemLabel(opt), maxLines = 1) },
                     modifier = Modifier.testTag("${testTagPrefix}_$idx")
                 )
@@ -629,38 +624,40 @@ fun DiagnosticsInfoGrid(diagnostics: DeviceDiagnostics, darkTheme: Boolean) {
         "App Heap" to "${PdfUtils.formatBytes(diagnostics.ramUsedBytes)} / ${PdfUtils.formatBytes(diagnostics.ramMaxBytes)}",
         "Disk Free" to "${PdfUtils.formatBytes(diagnostics.freeStorageBytes)} / ${PdfUtils.formatBytes(diagnostics.totalStorageBytes)}"
     )
-    Box(
+    val softTint = if (darkTheme) Color.White.copy(alpha = 0.04f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.035f)
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .embeddedWell(darkTheme = darkTheme, cornerRadius = 14.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(softTint)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            rows.forEach { (key, value) ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = key,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(
-                        text = value,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Medium,
-                            fontFamily = FontFamily.Monospace
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+        rows.forEachIndexed { index, (key, value) ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = key,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontFamily = FontFamily.Monospace
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (index < rows.lastIndex) {
+                EmbeddedGrooveDivider(darkTheme = darkTheme)
             }
         }
     }
@@ -682,22 +679,14 @@ fun CrashLogEntryCard(
         CrashSeverity.INFO -> MaterialTheme.colorScheme.primary to Icons.Default.Info
     }
 
-    val logPalette = LocalGlossPalette.current
-    Box(
+    val entryBg = severityColor.copy(alpha = if (darkTheme) 0.11f else 0.075f)
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .raisedBevel(
-                darkTheme = darkTheme,
-                cornerRadius = 14.dp,
-                topColor = logPalette.panelTop,
-                bottomColor = logPalette.panelBottom,
-                accentRim = severityColor.copy(alpha = 0.50f),
-                borderWidth = 0.95.dp,
-                lipDepth = 1.6.dp
-            )
+            .clip(RoundedCornerShape(18.dp))
+            .background(entryBg)
             .testTag("crash_log_entry_${entry.id}")
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -785,7 +774,8 @@ fun CrashLogEntryCard(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .embeddedWell(darkTheme = darkTheme, cornerRadius = 10.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = if (darkTheme) 0.12f else 0.05f))
                     ) {
                         Text(
                             text = entry.stackTrace.take(3500),
@@ -848,27 +838,27 @@ fun CrashLogEntryCard(
                     }
                 }
             }
-        }
     }
 }
 
 @Composable
 fun EmptyCrashLogBanner(darkTheme: Boolean) {
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .embeddedWell(
-                darkTheme = darkTheme,
-                cornerRadius = 14.dp,
-                tint = LumenEmerald,
-                accentBorder = LumenEmerald.copy(alpha = 0.45f)
-            )
+            .clip(RoundedCornerShape(18.dp))
+            .background(LumenEmerald.copy(alpha = if (darkTheme) 0.14f else 0.10f))
             .testTag("crash_log_empty_banner")
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(LumenEmerald.copy(alpha = 0.18f)),
+            contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Default.BugReport,
@@ -876,18 +866,18 @@ fun EmptyCrashLogBanner(darkTheme: Boolean) {
                 tint = LumenEmerald,
                 modifier = Modifier.size(20.dp)
             )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "No crashes recorded",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = LumenEmerald
-                )
-                Text(
-                    text = "Global crash protection is active and stores stack traces locally offline.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "No crashes recorded",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = LumenEmerald
+            )
+            Text(
+                text = "Global crash protection is active and stores stack traces locally offline.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

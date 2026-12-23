@@ -95,6 +95,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -142,6 +143,8 @@ import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
+import com.lumenscan.app.ui.theme.floatingGlassDock
+import com.lumenscan.app.ui.theme.raisedAccentButton
 import com.lumenscan.app.utils.DocumentAutoProfile
 import com.lumenscan.app.utils.RealtimeFilterMatrices
 import com.lumenscan.app.utils.ScanStorage
@@ -849,7 +852,7 @@ fun FilterStudioScreen(
                 }
             }
 
-            // Floating Semi-Transparent Overlay Panel with smooth slide+fade (floats ABOVE preview without shifting it!)
+            // Floating Glass Overlay Panel with smooth slide+fade (floats ABOVE preview without shifting it!)
             androidx.compose.animation.AnimatedVisibility(
                 visible = activeOverlay != StudioOverlayPanel.NONE,
                 enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 },
@@ -859,11 +862,10 @@ fun FilterStudioScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 10.dp, vertical = 8.dp)
             ) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    color = overlayBg,
-                    border = BorderStroke(1.dp, overlayBorder)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .floatingGlassDock(darkTheme = darkTheme, cornerRadius = 26.dp, elevation = 14.dp)
                 ) {
                     AnimatedContent(
                         targetState = activeOverlay,
@@ -1204,8 +1206,7 @@ fun FilterStudioScreen(
                                     }
 
                                     IconButton(
-                                        onClick = { confirmDeletePageIndex = activeIndex },
-                                        modifier = Modifier.size(34.dp)
+                                        onClick = { confirmDeletePageIndex = activeIndex }
                                     ) {
                                         Icon(Icons.Default.Delete, contentDescription = "Delete page", tint = LumenRose, modifier = Modifier.size(19.dp))
                                     }
@@ -1220,95 +1221,90 @@ fun FilterStudioScreen(
             }
         }
 
-        // Ergonomic Thumb-Zone Title & Controls Bar (Moved down right ABOVE Permanent | Short-Term | Important ribbon!)
-        Surface(
+        // Ergonomic Thumb-Zone Title & Controls Floating Capsule
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 3.dp),
-            shape = RoundedCornerShape(13.dp),
-            color = overlayBg,
-            border = BorderStroke(1.dp, overlayBorder)
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+                .floatingGlassDock(darkTheme = darkTheme, cornerRadius = 24.dp, elevation = 6.dp)
+                .padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
+            BasicTextField(
+                value = documentTitle,
+                onValueChange = onTitleChange,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.titleSmall.copy(
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                cursorBrush = SolidColor(LumenSky),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BasicTextField(
-                    value = documentTitle,
-                    onValueChange = onTitleChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.titleSmall.copy(
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.SemiBold
-                    ),
-                    cursorBrush = SolidColor(LumenSky),
-                    modifier = Modifier
-                        .weight(1f)
-                        .lumenSharedBounds("doc-title-$documentId", enabled = documentId.isNotEmpty())
-                )
+                    .weight(1f)
+                    .lumenSharedBounds("doc-title-$documentId", enabled = documentId.isNotEmpty())
+            )
 
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(LumenSky.copy(alpha = 0.16f))
+                    .padding(horizontal = 9.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "P${activeIndex + 1}/${pages.size}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = LumenSky
+                )
+            }
+
+            IconButton(
+                enabled = canUndo && !processingFilter,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onUndo()
+                }
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Undo,
+                    contentDescription = "Undo transformation",
+                    tint = if (canUndo && !processingFilter) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            IconButton(
+                enabled = canRedo && !processingFilter,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onRedo()
+                }
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Redo,
+                    contentDescription = "Redo transformation",
+                    tint = if (canRedo && !processingFilter) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            IconButton(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    splitCompareMode = !splitCompareMode
+                    if (splitCompareMode) {
+                        zoomScale = 1f
+                        panOffset = Offset.Zero
+                        activeOverlay = StudioOverlayPanel.NONE
+                    }
+                }
+            ) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(LumenSky.copy(alpha = 0.16f))
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = "P${activeIndex + 1}/${pages.size}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = LumenSky
-                    )
-                }
-
-                IconButton(
-                    enabled = canUndo && !processingFilter,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onUndo()
-                    },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Undo,
-                        contentDescription = "Undo transformation",
-                        tint = if (canUndo && !processingFilter) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
-
-                IconButton(
-                    enabled = canRedo && !processingFilter,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onRedo()
-                    },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Redo,
-                        contentDescription = "Redo transformation",
-                        tint = if (canRedo && !processingFilter) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
-
-                IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        splitCompareMode = !splitCompareMode
-                        if (splitCompareMode) {
-                            zoomScale = 1f
-                            panOffset = Offset.Zero
-                            activeOverlay = StudioOverlayPanel.NONE
-                        }
-                    },
-                    modifier = Modifier
-                        .size(28.dp)
+                        .size(32.dp)
                         .clip(CircleShape)
-                        .background(if (splitCompareMode) LumenSky.copy(alpha = 0.22f) else Color.Transparent)
+                        .background(if (splitCompareMode) LumenSky.copy(alpha = 0.22f) else Color.Transparent),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.Compare,
@@ -1317,13 +1313,12 @@ fun FilterStudioScreen(
                         modifier = Modifier.size(18.dp)
                     )
                 }
+            }
 
-                IconButton(
-                    onClick = { onEditCrop(activeIndex) },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(Icons.Default.Crop, contentDescription = "Re-edit crop", tint = LumenSky, modifier = Modifier.size(18.dp))
-                }
+            IconButton(
+                onClick = { onEditCrop(activeIndex) }
+            ) {
+                Icon(Icons.Default.Crop, contentDescription = "Re-edit crop", tint = LumenSky, modifier = Modifier.size(18.dp))
             }
         }
 
@@ -1333,68 +1328,73 @@ fun FilterStudioScreen(
             expiresAt = expiresAt,
             darkTheme = darkTheme,
             onRetentionChange = onRetentionChange,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
         )
 
-        // Fixed Slim Bottom Dock Bar (normal crisp icons + text, never shifts preview)
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = dockBg,
-            border = BorderStroke(1.dp, overlayBorder)
+        // Floating Glass Capsule Bottom Dock Bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 10.dp, bottom = 8.dp, top = 2.dp)
+                .floatingGlassDock(darkTheme = darkTheme, cornerRadius = 28.dp, elevation = 12.dp)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            BottomDockItem(
+                icon = Icons.Default.Palette,
+                label = "Filters",
+                active = activeOverlay == StudioOverlayPanel.FILTERS,
+                onClick = {
+                    activeOverlay = if (activeOverlay == StudioOverlayPanel.FILTERS) StudioOverlayPanel.NONE else StudioOverlayPanel.FILTERS
+                },
+                modifier = Modifier.weight(1f)
+            )
+            BottomDockItem(
+                icon = Icons.Default.Tune,
+                label = "Adjust",
+                active = activeOverlay == StudioOverlayPanel.ADJUST,
+                onClick = {
+                    activeOverlay = if (activeOverlay == StudioOverlayPanel.ADJUST) StudioOverlayPanel.NONE else StudioOverlayPanel.ADJUST
+                },
+                modifier = Modifier.weight(1f)
+            )
+            BottomDockItem(
+                icon = Icons.Default.Build,
+                label = "Tools",
+                active = activeOverlay == StudioOverlayPanel.TOOLS,
+                onClick = {
+                    activeOverlay = if (activeOverlay == StudioOverlayPanel.TOOLS) StudioOverlayPanel.NONE else StudioOverlayPanel.TOOLS
+                },
+                modifier = Modifier.weight(1f)
+            )
+            BottomDockItem(
+                icon = Icons.Default.Layers,
+                label = "Pages (${pages.size})",
+                active = activeOverlay == StudioOverlayPanel.PAGES,
+                onClick = {
+                    activeOverlay = if (activeOverlay == StudioOverlayPanel.PAGES) StudioOverlayPanel.NONE else StudioOverlayPanel.PAGES
+                },
+                modifier = Modifier.weight(1f)
+            )
+
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(start = 4.dp)
+                    .minimumInteractiveComponentSize()
+                    .height(48.dp)
+                    .raisedAccentButton(
+                        accentDeep = LumenSkyDeep,
+                        accentBright = LumenSky,
+                        cornerRadius = 24.dp
+                    )
+                    .clickable(onClick = onFinishToExportHub)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                BottomDockItem(
-                    icon = Icons.Default.Palette,
-                    label = "Filters",
-                    active = activeOverlay == StudioOverlayPanel.FILTERS,
-                    onClick = {
-                        activeOverlay = if (activeOverlay == StudioOverlayPanel.FILTERS) StudioOverlayPanel.NONE else StudioOverlayPanel.FILTERS
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                BottomDockItem(
-                    icon = Icons.Default.Tune,
-                    label = "Adjust",
-                    active = activeOverlay == StudioOverlayPanel.ADJUST,
-                    onClick = {
-                        activeOverlay = if (activeOverlay == StudioOverlayPanel.ADJUST) StudioOverlayPanel.NONE else StudioOverlayPanel.ADJUST
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                BottomDockItem(
-                    icon = Icons.Default.Build,
-                    label = "Tools",
-                    active = activeOverlay == StudioOverlayPanel.TOOLS,
-                    onClick = {
-                        activeOverlay = if (activeOverlay == StudioOverlayPanel.TOOLS) StudioOverlayPanel.NONE else StudioOverlayPanel.TOOLS
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                BottomDockItem(
-                    icon = Icons.Default.Layers,
-                    label = "Pages (${pages.size})",
-                    active = activeOverlay == StudioOverlayPanel.PAGES,
-                    onClick = {
-                        activeOverlay = if (activeOverlay == StudioOverlayPanel.PAGES) StudioOverlayPanel.NONE else StudioOverlayPanel.PAGES
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-
-                Button(
-                    onClick = onFinishToExportHub,
-                    colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    modifier = Modifier.padding(start = 4.dp)
-                ) {
-                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text(" Done", color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                }
+                Icon(Icons.Default.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Text("Done", color = Color.White, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
             }
         }
     }
@@ -1445,9 +1445,11 @@ private fun BottomDockItem(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (active) LumenSky.copy(alpha = 0.14f) else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
+            .padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {

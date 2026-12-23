@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -173,14 +174,13 @@ import com.lumenscan.app.ui.components.isBinDocExpiringToday
 import com.lumenscan.app.ui.components.rememberBatchProgressController
 import com.lumenscan.app.ui.components.rememberLumenToastController
 import kotlinx.coroutines.yield
-import com.lumenscan.app.ui.theme.EmbeddedGrooveDivider
 import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenGlossBackdrop
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenScanTheme
 import com.lumenscan.app.ui.theme.LumenSkyDeep
-import com.lumenscan.app.ui.theme.raisedBevel
+import com.lumenscan.app.ui.theme.floatingGlassDock
 import com.lumenscan.app.utils.AppConstants
 import com.lumenscan.app.utils.AppIntegrityGuard
 import com.lumenscan.app.utils.AppPreferences
@@ -2539,98 +2539,83 @@ class MainActivity : ComponentActivity() {
                         containerColor = Color.Transparent,
                         contentColor = MaterialTheme.colorScheme.onBackground,
                         topBar = {
-                            Column(
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .then(
-                                        if (appSettings.gradientThemesEnabled) {
-                                            Modifier.background(
-                                                Brush.verticalGradient(
-                                                    listOf(glossPalette.chromeBgTop, glossPalette.chromeBgBottom)
-                                                )
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                glossPalette.bgBase.copy(alpha = 0.72f),
+                                                Color.Transparent
                                             )
-                                        } else {
-                                            Modifier.background(glossPalette.chromeBgTop)
-                                        }
+                                        )
                                     )
+                                    .statusBarsPadding()
+                                    .height(dynamicTopBarHeight)
+                                    .padding(horizontal = 8.dp)
                             ) {
-                                Box(
+                                GlowingHintBulbButton(
+                                    darkTheme = appSettings.darkTheme,
+                                    onClick = { showNextDidYouKnowTip(resolveCurrentHintContext()) },
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .statusBarsPadding()
-                                        .height(dynamicTopBarHeight)
-                                        .padding(horizontal = 6.dp)
-                                ) {
-                                    // Left Slot: Clean Glowing Hint Bulb across all tabs & work stages (Back button now lives in thumb zone!)
-                                    GlowingHintBulbButton(
-                                        darkTheme = appSettings.darkTheme,
-                                        onClick = { showNextDidYouKnowTip(resolveCurrentHintContext()) },
-                                        modifier = Modifier
-                                            .align(Alignment.CenterStart)
-                                            .padding(start = 4.dp)
-                                    )
+                                        .align(Alignment.CenterStart)
+                                        .padding(start = 2.dp)
+                                )
 
-                                    // Center Brand Logo — ALWAYS stays centered across all tabs & work screens!
-                                    Box(modifier = Modifier.align(Alignment.Center)) {
-                                        SrinivasAnimatedBrandLogo(
-                                            darkTheme = appSettings.darkTheme,
-                                            logoHeight = dynamicLogoHeight
+                                Box(modifier = Modifier.align(Alignment.Center)) {
+                                    SrinivasAnimatedBrandLogo(
+                                        darkTheme = appSettings.darkTheme,
+                                        logoHeight = dynamicLogoHeight
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.align(Alignment.CenterEnd),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TopBarTransferIndicator(
+                                        controller = transferController,
+                                        darkTheme = appSettings.darkTheme
+                                    )
+                                    if (activeTab == AppTab.LIBRARY) {
+                                        GlowingExpiryBinAction(
+                                            trashedCount = trashedLibraryDocs.size,
+                                            hasExpiringToday = hasBinExpiringToday,
+                                            onClick = { showExpiryBinSheet = true }
                                         )
                                     }
-
-                                    // Right Actions (Active Transfers + Expiry Bin on Library + Theme Toggle)
-                                    Row(
-                                        modifier = Modifier.align(Alignment.CenterEnd),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        TopBarTransferIndicator(
-                                            controller = transferController,
-                                            darkTheme = appSettings.darkTheme
+                                    IconButton(onClick = {
+                                        updateSettings(appSettings.copy(darkTheme = !appSettings.darkTheme))
+                                    }) {
+                                        Icon(
+                                            imageVector = if (appSettings.darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                            contentDescription = "Toggle theme",
+                                            tint = glossPalette.accent
                                         )
-                                        if (activeTab == AppTab.LIBRARY) {
-                                            GlowingExpiryBinAction(
-                                                trashedCount = trashedLibraryDocs.size,
-                                                hasExpiringToday = hasBinExpiringToday,
-                                                onClick = { showExpiryBinSheet = true }
-                                            )
-                                        }
-                                        IconButton(onClick = {
-                                            updateSettings(appSettings.copy(darkTheme = !appSettings.darkTheme))
-                                        }) {
-                                            Icon(
-                                                imageVector = if (appSettings.darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                                                contentDescription = "Toggle theme",
-                                                tint = glossPalette.accent
-                                            )
-                                        }
                                     }
                                 }
-                                EmbeddedGrooveDivider(darkTheme = appSettings.darkTheme)
                             }
                         },
                         bottomBar = {
-                            // Dynamic Screen-Height % Liquid-Glass Bottom Navigation Bar (4 tabs: Library | Scanner | Cloud | Settings)
-                            Column(
+                            // Floating Translucent Capsule Navigation Dock
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .then(
-                                        if (appSettings.gradientThemesEnabled) {
-                                            Modifier.background(
-                                                Brush.verticalGradient(
-                                                    listOf(glossPalette.chromeBgTop, glossPalette.chromeBgBottom)
-                                                )
-                                            )
-                                        } else {
-                                            Modifier.background(glossPalette.chromeBgTop)
-                                        }
-                                    )
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 14.dp, vertical = 6.dp)
                             ) {
-                                EmbeddedGrooveDivider(darkTheme = appSettings.darkTheme)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .navigationBarsPadding()
                                         .height(dynamicBottomBarHeight)
+                                        .floatingGlassDock(
+                                            darkTheme = appSettings.darkTheme,
+                                            cornerRadius = 32.dp,
+                                            fillTop = glossPalette.panelTop.copy(alpha = if (appSettings.darkTheme) 0.88f else 0.90f),
+                                            fillBottom = glossPalette.panelBottom.copy(alpha = if (appSettings.darkTheme) 0.92f else 0.84f),
+                                            accentRim = glossPalette.accent.copy(alpha = 0.28f),
+                                            elevation = 12.dp
+                                        )
                                         .padding(horizontal = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceAround
@@ -2659,12 +2644,12 @@ class MainActivity : ComponentActivity() {
                                             label = "navTint_$label"
                                         )
                                         val pillColor by animateColorAsState(
-                                            targetValue = if (selected) glossPalette.navPillFill else Color.Transparent,
+                                            targetValue = if (selected) glossPalette.accent.copy(alpha = if (appSettings.darkTheme) 0.22f else 0.14f) else Color.Transparent,
                                             animationSpec = tween(durationMillis = 200),
                                             label = "navPill_$label"
                                         )
                                         val iconScale by animateFloatAsState(
-                                            targetValue = if (selected) 1.09f else 0.96f,
+                                            targetValue = if (selected) 1.08f else 0.95f,
                                             animationSpec = LumenMotionSpecs.pillPopSpring,
                                             label = "navIconScale_$label"
                                         )
@@ -2679,7 +2664,7 @@ class MainActivity : ComponentActivity() {
                                         Column(
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .clip(RoundedCornerShape(14.dp))
+                                                .clip(CircleShape)
                                                 .clickable {
                                                     if (!selected) {
                                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -2690,23 +2675,10 @@ class MainActivity : ComponentActivity() {
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.Center
                                         ) {
-                                            val navPillMod = if (selected) {
-                                                Modifier.raisedBevel(
-                                                    darkTheme = appSettings.darkTheme,
-                                                    cornerRadius = 14.dp,
-                                                    topColor = glossPalette.accent.copy(alpha = if (appSettings.darkTheme) 0.28f else 0.20f),
-                                                    bottomColor = pillColor,
-                                                    accentRim = glossPalette.accent.copy(alpha = 0.72f),
-                                                    borderWidth = 0.85.dp,
-                                                    lipDepth = 1.5.dp
-                                                )
-                                            } else {
-                                                Modifier
-                                                    .clip(RoundedCornerShape(14.dp))
-                                                    .background(pillColor)
-                                            }
                                             Box(
-                                                modifier = navPillMod
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(pillColor)
                                                     .padding(horizontal = pillPadH, vertical = 3.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
@@ -2725,7 +2697,7 @@ class MainActivity : ComponentActivity() {
                                             Text(
                                                 text = label,
                                                 color = tint,
-                                                fontSize = 11.sp,
+                                                fontSize = 10.5.sp,
                                                 lineHeight = 13.sp,
                                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                                 maxLines = 1

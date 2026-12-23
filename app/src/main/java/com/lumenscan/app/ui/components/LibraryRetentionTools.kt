@@ -335,29 +335,25 @@ fun DocumentRetentionStrip(
     val isShortTerm = expiresAt != null
     val isPermanent = !isImportant && !isShortTerm
 
-    val cardBg = if (darkTheme) Color(0xFF101827) else Color(0xFFF8FAFC)
-    val borderCol = if (darkTheme) Color(0xFF223047) else Color(0xFFE2E8F0)
+    val cardBg = when {
+        isImportant -> LumenAmber.copy(alpha = if (darkTheme) 0.14f else 0.10f)
+        isShortTerm -> LumenSky.copy(alpha = if (darkTheme) 0.14f else 0.10f)
+        darkTheme -> Color.White.copy(alpha = 0.06f)
+        else -> Color.White.copy(alpha = 0.56f)
+    }
 
-    Surface(
-        shape = RoundedCornerShape(11.dp),
-        color = cardBg,
-        border = BorderStroke(
-            width = 1.dp,
-            color = when {
-                isImportant -> LumenAmber.copy(alpha = 0.55f)
-                isShortTerm -> LumenSky.copy(alpha = 0.55f)
-                else -> borderCol
-            }
-        ),
+    Box(
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(cardBg)
             .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 5.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -426,18 +422,13 @@ fun DocumentRetentionStrip(
                         val active = approxDays == days
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(7.dp))
+                                .clip(CircleShape)
                                 .background(
                                     if (active) LumenSky.copy(alpha = 0.24f)
-                                    else Color.White.copy(alpha = if (darkTheme) 0.06f else 0.7f)
-                                )
-                                .border(
-                                    width = 0.8.dp,
-                                    color = if (active) LumenSky else borderCol,
-                                    shape = RoundedCornerShape(7.dp)
+                                    else Color.White.copy(alpha = if (darkTheme) 0.08f else 0.72f)
                                 )
                                 .clickable { onRetentionChange(false, System.currentTimeMillis() + days.toLong() * DAY_MS) }
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
                         ) {
                             Text(
                                 text = label,
@@ -451,11 +442,10 @@ fun DocumentRetentionStrip(
                     }
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(LumenAmber.copy(alpha = 0.14f))
-                            .border(0.8.dp, LumenAmber.copy(alpha = 0.45f), RoundedCornerShape(7.dp))
+                            .clip(CircleShape)
+                            .background(LumenAmber.copy(alpha = 0.16f))
                             .clickable { showCustomDatePicker = true }
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text(
                             text = "Pick Date…",

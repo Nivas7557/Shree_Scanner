@@ -102,6 +102,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -144,6 +145,7 @@ import com.lumenscan.app.model.LibrarySortMode
 import com.lumenscan.app.model.PageSetupConfig
 import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.model.SavedDocument
+import com.lumenscan.app.ui.theme.EmbeddedGrooveDivider
 import com.lumenscan.app.ui.theme.GlossPanel
 import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenAmber
@@ -151,9 +153,8 @@ import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
-import com.lumenscan.app.ui.theme.embeddedWell
+import com.lumenscan.app.ui.theme.floatingGlassDock
 import com.lumenscan.app.ui.theme.raisedAccentButton
-import com.lumenscan.app.ui.theme.raisedBevel
 import com.lumenscan.app.utils.PdfUtils
 import com.lumenscan.app.utils.ScanStorage
 import kotlinx.coroutines.delay
@@ -788,8 +789,8 @@ fun LibraryScreen(
                 } else {
                     LazyColumn(
                         modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(bottom = if (isImportantTab) 84.dp else 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        contentPadding = PaddingValues(bottom = if (isImportantTab) 84.dp else 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isGridView) 12.dp else 4.dp)
                     ) {
                         if (showTimeline) {
                             groupedTimeline.forEach { (bucketTitle, bucketDocs) ->
@@ -797,15 +798,15 @@ fun LibraryScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(top = 4.dp, bottom = 1.dp, start = 2.dp, end = 2.dp),
+                                            .padding(top = 8.dp, bottom = 2.dp, start = 4.dp, end = 4.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
                                             text = bucketTitle,
-                                            style = MaterialTheme.typography.labelMedium.copy(
+                                            style = MaterialTheme.typography.labelLarge.copy(
                                                 fontWeight = FontWeight.Bold,
-                                                letterSpacing = 0.3.sp
+                                                letterSpacing = 0.2.sp
                                             ),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -823,7 +824,7 @@ fun LibraryScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .animateItem(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                                         ) {
                                             rowDocs.forEach { doc ->
                                                 LibraryDocGridCard(
@@ -871,54 +872,61 @@ fun LibraryScreen(
                                     }
                                 } else {
                                     items(bucketDocs, key = { it.id }) { doc ->
-                                        LibraryDocCard(
-                                            doc = doc,
-                                            searchQuery = searchQuery,
-                                            assignableGroups = assignableGroups,
-                                            selectionMode = selectionMode,
-                                            isPicked = selectedIds.contains(doc.id),
-                                            darkTheme = darkTheme,
-                                            cardBg = cardBg,
-                                            cardBorder = cardBorder,
-                                            subtleFill = subtleFill,
-                                            showCloudDot = hasConnectedCloud,
-                                            onCardClick = {
-                                                if (selectionMode) {
-                                                    if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
-                                                } else {
-                                                    onOpenExportHub(doc)
-                                                }
-                                            },
-                                            onCardLongClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                if (!selectionMode) {
-                                                    selectionMode = true
-                                                    selectedIds.clear()
-                                                    selectedIds.add(doc.id)
-                                                } else {
-                                                    if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
-                                                }
-                                            },
-                                            onStarClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                if (doc.isImportant) {
-                                                    unstarringDoc = doc
-                                                } else {
-                                                    onToggleImportant(doc, true)
-                                                }
-                                            },
-                                            onExpiryBadgeClick = { expiryEditingDoc = doc },
-                                            onMoveClick = { movingDoc = doc },
-                                            onPreviewClick = { previewingDoc = doc },
-                                            onExportHubClick = { onOpenExportHub(doc) },
-                                            onEditClick = { onOpenDocument(doc) },
-                                            onShareClick = { onShareDocument(doc) },
-                                            onCompressClick = { onCompressLargeDoc(doc) },
-                                            onDeleteClick = { deletingDoc = doc },
-                                            enableSharedElement = pageIdx == pagerState.currentPage,
-                                            nowMillis = liveNowMillis,
-                                            modifier = Modifier.animateItem()
-                                        )
+                                        Column(modifier = Modifier.animateItem()) {
+                                            LibraryDocCard(
+                                                doc = doc,
+                                                searchQuery = searchQuery,
+                                                assignableGroups = assignableGroups,
+                                                selectionMode = selectionMode,
+                                                isPicked = selectedIds.contains(doc.id),
+                                                darkTheme = darkTheme,
+                                                cardBg = cardBg,
+                                                cardBorder = cardBorder,
+                                                subtleFill = subtleFill,
+                                                showCloudDot = hasConnectedCloud,
+                                                onCardClick = {
+                                                    if (selectionMode) {
+                                                        if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
+                                                    } else {
+                                                        onOpenExportHub(doc)
+                                                    }
+                                                },
+                                                onCardLongClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    if (!selectionMode) {
+                                                        selectionMode = true
+                                                        selectedIds.clear()
+                                                        selectedIds.add(doc.id)
+                                                    } else {
+                                                        if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
+                                                    }
+                                                },
+                                                onStarClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    if (doc.isImportant) {
+                                                        unstarringDoc = doc
+                                                    } else {
+                                                        onToggleImportant(doc, true)
+                                                    }
+                                                },
+                                                onExpiryBadgeClick = { expiryEditingDoc = doc },
+                                                onMoveClick = { movingDoc = doc },
+                                                onPreviewClick = { previewingDoc = doc },
+                                                onExportHubClick = { onOpenExportHub(doc) },
+                                                onEditClick = { onOpenDocument(doc) },
+                                                onShareClick = { onShareDocument(doc) },
+                                                onCompressClick = { onCompressLargeDoc(doc) },
+                                                onDeleteClick = { deletingDoc = doc },
+                                                enableSharedElement = pageIdx == pagerState.currentPage,
+                                                nowMillis = liveNowMillis
+                                            )
+                                            if (doc.id != bucketDocs.lastOrNull()?.id) {
+                                                EmbeddedGrooveDivider(
+                                                    darkTheme = darkTheme,
+                                                    modifier = Modifier.padding(start = 74.dp, end = 6.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -929,7 +937,7 @@ fun LibraryScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .animateItem(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     rowDocs.forEach { doc ->
                                         LibraryDocGridCard(
@@ -977,54 +985,61 @@ fun LibraryScreen(
                             }
                         } else {
                             items(pageDocs, key = { it.id }) { doc ->
-                                LibraryDocCard(
-                                    doc = doc,
-                                    searchQuery = searchQuery,
-                                    assignableGroups = assignableGroups,
-                                    selectionMode = selectionMode,
-                                    isPicked = selectedIds.contains(doc.id),
-                                    darkTheme = darkTheme,
-                                    cardBg = cardBg,
-                                    cardBorder = cardBorder,
-                                    subtleFill = subtleFill,
-                                    showCloudDot = hasConnectedCloud,
-                                    onCardClick = {
-                                        if (selectionMode) {
-                                            if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
-                                        } else {
-                                            onOpenExportHub(doc)
-                                        }
-                                    },
-                                    onCardLongClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        if (!selectionMode) {
-                                            selectionMode = true
-                                            selectedIds.clear()
-                                            selectedIds.add(doc.id)
-                                        } else {
-                                            if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
-                                        }
-                                    },
-                                    onStarClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        if (doc.isImportant) {
-                                            unstarringDoc = doc
-                                        } else {
-                                            onToggleImportant(doc, true)
-                                        }
-                                    },
-                                    onExpiryBadgeClick = { expiryEditingDoc = doc },
-                                    onMoveClick = { movingDoc = doc },
-                                    onPreviewClick = { previewingDoc = doc },
-                                    onExportHubClick = { onOpenExportHub(doc) },
-                                    onEditClick = { onOpenDocument(doc) },
-                                    onShareClick = { onShareDocument(doc) },
-                                    onCompressClick = { onCompressLargeDoc(doc) },
-                                    onDeleteClick = { deletingDoc = doc },
-                                    enableSharedElement = pageIdx == pagerState.currentPage,
-                                    nowMillis = liveNowMillis,
-                                    modifier = Modifier.animateItem()
-                                )
+                                Column(modifier = Modifier.animateItem()) {
+                                    LibraryDocCard(
+                                        doc = doc,
+                                        searchQuery = searchQuery,
+                                        assignableGroups = assignableGroups,
+                                        selectionMode = selectionMode,
+                                        isPicked = selectedIds.contains(doc.id),
+                                        darkTheme = darkTheme,
+                                        cardBg = cardBg,
+                                        cardBorder = cardBorder,
+                                        subtleFill = subtleFill,
+                                        showCloudDot = hasConnectedCloud,
+                                        onCardClick = {
+                                            if (selectionMode) {
+                                                if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
+                                            } else {
+                                                onOpenExportHub(doc)
+                                            }
+                                        },
+                                        onCardLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            if (!selectionMode) {
+                                                selectionMode = true
+                                                selectedIds.clear()
+                                                selectedIds.add(doc.id)
+                                            } else {
+                                                if (selectedIds.contains(doc.id)) selectedIds.remove(doc.id) else selectedIds.add(doc.id)
+                                            }
+                                        },
+                                        onStarClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            if (doc.isImportant) {
+                                                unstarringDoc = doc
+                                            } else {
+                                                onToggleImportant(doc, true)
+                                            }
+                                        },
+                                        onExpiryBadgeClick = { expiryEditingDoc = doc },
+                                        onMoveClick = { movingDoc = doc },
+                                        onPreviewClick = { previewingDoc = doc },
+                                        onExportHubClick = { onOpenExportHub(doc) },
+                                        onEditClick = { onOpenDocument(doc) },
+                                        onShareClick = { onShareDocument(doc) },
+                                        onCompressClick = { onCompressLargeDoc(doc) },
+                                        onDeleteClick = { deletingDoc = doc },
+                                        enableSharedElement = pageIdx == pagerState.currentPage,
+                                        nowMillis = liveNowMillis
+                                    )
+                                    if (doc.id != pageDocs.lastOrNull()?.id) {
+                                        EmbeddedGrooveDivider(
+                                            darkTheme = darkTheme,
+                                            modifier = Modifier.padding(start = 74.dp, end = 6.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1223,14 +1238,13 @@ fun LibraryScreen(
             }
         }
 
-        // Thumb-Zone Group Filter Strip inside recessed 3D embedded track
+        // Open Editorial Capsule Group Filter Pills resting directly on canvas (zero track cage)
         LazyRow(
             state = groupStripState,
             modifier = Modifier
                 .fillMaxWidth()
-                .embeddedWell(darkTheme = darkTheme, cornerRadius = 13.dp)
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                .padding(vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             itemsIndexed(allGroups) { idx, group ->
@@ -1242,36 +1256,33 @@ fun LibraryScreen(
                 val tabAccent = when {
                     isImportantTab -> LumenAmber
                     isShortTermTab -> LumenSky
-                    else -> LumenSky
-                }
-                val pillModifier = if (isSelected) {
-                    Modifier.raisedBevel(
-                        darkTheme = darkTheme,
-                        cornerRadius = 9.dp,
-                        topColor = tabAccent.copy(alpha = if (darkTheme) 0.30f else 0.22f),
-                        bottomColor = tabAccent.copy(alpha = if (darkTheme) 0.14f else 0.10f),
-                        accentRim = tabAccent,
-                        borderWidth = 0.9.dp,
-                        lipDepth = 1.5.dp
-                    )
-                } else {
-                    Modifier.clip(RoundedCornerShape(9.dp))
+                    else -> glossPalette.accent
                 }
 
                 Row(
-                    modifier = pillModifier
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .background(
+                            if (isSelected) tabAccent.copy(alpha = if (darkTheme) 0.24f else 0.16f)
+                            else Color.White.copy(alpha = if (darkTheme) 0.05f else 0.42f)
+                        )
+                        .then(
+                            if (isSelected) Modifier.border(0.85.dp, tabAccent.copy(alpha = 0.50f), CircleShape)
+                            else Modifier
+                        )
                         .clickable {
                             scope.launch { pagerState.animateScrollToPage(idx) }
                         }
-                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                        .padding(horizontal = 13.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
                         text = group,
                         style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            fontSize = 12.sp
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 12.5.sp
                         ),
                         color = if (isSelected) tabAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1
@@ -1284,40 +1295,33 @@ fun LibraryScreen(
                                 .background(LumenRose)
                         )
                     }
-                    // Only right-side Custom Groups can be deleted (⭐ Important, All, and ⏳ Short-Term are protected!)
                     if (isCustom && isSelected) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Delete custom group",
                             tint = LumenRose,
                             modifier = Modifier
-                                .size(13.dp)
+                                .size(14.dp)
                                 .clickable { deletingGroup = group }
                         )
                     }
                 }
             }
 
-            // "+ Group" Custom Group creator pill right inside thumb reach
+            // "+ Group" Custom Group capsule pill
             item {
                 Row(
                     modifier = Modifier
-                        .raisedBevel(
-                            darkTheme = darkTheme,
-                            cornerRadius = 9.dp,
-                            topColor = LumenEmerald.copy(alpha = if (darkTheme) 0.24f else 0.18f),
-                            bottomColor = LumenEmerald.copy(alpha = if (darkTheme) 0.12f else 0.08f),
-                            accentRim = LumenEmerald.copy(alpha = 0.72f),
-                            borderWidth = 0.85.dp,
-                            lipDepth = 1.4.dp
-                        )
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .background(LumenEmerald.copy(alpha = if (darkTheme) 0.20f else 0.14f))
                         .clickable {
                             newGroupName = ""
                             showCreateGroupDialog = true
                         }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, tint = LumenEmerald, modifier = Modifier.size(14.dp))
                     Text(
@@ -1330,7 +1334,7 @@ fun LibraryScreen(
             }
         }
 
-        // Animated Bottom Dock: smooth crossfade between Multi-Select Bulk Action Bar and Search + Filter + Scan/Import Dock
+        // Animated Bottom Dock: Floating Stadium Search + Action Capsules OR Multi-Select Floating Dock
         AnimatedContent(
             targetState = selectionMode,
             transitionSpec = {
@@ -1347,24 +1351,20 @@ fun LibraryScreen(
                 val hasSelection = selectedIds.isNotEmpty()
                 val canMerge = selectedIds.size >= 2
 
-                val dockPalette = LocalGlossPalette.current
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .raisedBevel(
+                        .floatingGlassDock(
                             darkTheme = darkTheme,
-                            cornerRadius = 16.dp,
-                            topColor = dockPalette.panelTop,
-                            bottomColor = dockPalette.panelBottom,
-                            accentRim = LumenSky.copy(alpha = 0.72f),
-                            borderWidth = 1.1.dp,
-                            lipDepth = 2.dp
+                            cornerRadius = 24.dp,
+                            accentRim = LumenSky,
+                            elevation = 8.dp
                         )
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
@@ -1389,7 +1389,7 @@ fun LibraryScreen(
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = LumenEmerald,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(7.dp))
+                                        .clip(CircleShape)
                                         .clickable {
                                             if (allVisibleSelected) {
                                                 selectedIds.removeAll(currentVisibleDocs.map { it.id }.toSet())
@@ -1399,19 +1399,19 @@ fun LibraryScreen(
                                                 }
                                             }
                                         }
-                                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                                 Text(
                                     text = "Done",
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(7.dp))
+                                        .clip(CircleShape)
                                         .clickable {
                                             selectionMode = false
                                             selectedIds.clear()
                                         }
-                                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
                         }
@@ -1424,8 +1424,9 @@ fun LibraryScreen(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (hasSelection) LumenSky.copy(alpha = 0.16f) else subtleFill)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (hasSelection) LumenSky.copy(alpha = 0.14f) else Color.Transparent)
                                     .clickable(enabled = hasSelection) {
                                         val chosen = selectedIds.mapNotNull { id -> documents.firstOrNull { it.id == id } }
                                         if (chosen.size == 1) {
@@ -1436,9 +1437,9 @@ fun LibraryScreen(
                                             showBulkShareChoice = true
                                         }
                                     }
-                                    .padding(vertical = 7.dp),
+                                    .padding(vertical = 8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Icon(
                                     Icons.Default.Share,
@@ -1454,16 +1455,17 @@ fun LibraryScreen(
                                 )
                             }
 
-                            // 1b. Batch Rename with Date / Index Pattern
+                            // 1b. Batch Rename
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (hasSelection) LumenAmber.copy(alpha = 0.16f) else subtleFill.copy(alpha = 0.5f))
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (hasSelection) LumenAmber.copy(alpha = 0.14f) else Color.Transparent)
                                     .clickable(enabled = hasSelection) { showBulkRenameDialog = true }
-                                    .padding(vertical = 7.dp),
+                                    .padding(vertical = 8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Icon(
                                     Icons.Default.DriveFileRenameOutline,
@@ -1484,12 +1486,13 @@ fun LibraryScreen(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (hasSelection) subtleFill else subtleFill.copy(alpha = 0.5f))
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (hasSelection) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f) else Color.Transparent)
                                     .clickable(enabled = hasSelection) { showBulkMoveDialog = true }
-                                    .padding(vertical = 7.dp),
+                                    .padding(vertical = 8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Icon(
                                     Icons.Default.CreateNewFolder,
@@ -1509,17 +1512,18 @@ fun LibraryScreen(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (canMerge) LumenEmerald.copy(alpha = 0.16f) else subtleFill.copy(alpha = 0.5f))
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (canMerge) LumenEmerald.copy(alpha = 0.14f) else Color.Transparent)
                                     .clickable(enabled = canMerge) {
                                         val chosen = selectedIds.mapNotNull { id -> documents.firstOrNull { it.id == id } }
                                         selectionMode = false
                                         selectedIds.clear()
                                         if (chosen.size >= 2) onMergeDocuments(chosen)
                                     }
-                                    .padding(vertical = 7.dp),
+                                    .padding(vertical = 8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Icon(
                                     Icons.AutoMirrored.Filled.MergeType,
@@ -1535,16 +1539,17 @@ fun LibraryScreen(
                                 )
                             }
 
-                            // 4. Bulk Delete (auto-protects ⭐ Important files!)
+                            // 4. Bulk Delete
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (hasSelection) LumenRose.copy(alpha = 0.15f) else subtleFill.copy(alpha = 0.5f))
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(if (hasSelection) LumenRose.copy(alpha = 0.14f) else Color.Transparent)
                                     .clickable(enabled = hasSelection) { showBulkDeleteConfirm = true }
-                                    .padding(vertical = 7.dp),
+                                    .padding(vertical = 8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Icon(
                                     Icons.Default.Delete,
@@ -1563,239 +1568,227 @@ fun LibraryScreen(
                     }
                 }
             } else {
-                val dockPalette = LocalGlossPalette.current
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .raisedBevel(
-                            darkTheme = darkTheme,
-                            cornerRadius = 16.dp,
-                            topColor = dockPalette.panelTop,
-                            bottomColor = dockPalette.panelBottom,
-                            accentRim = dockPalette.rimTop,
-                            borderWidth = 0.95.dp,
-                            lipDepth = 2.dp
-                        )
+                // Open floating controls directly on canvas (no giant rectangular dock wrapper!)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(
+                    // Floating Stadium Search Capsule (searches Titles + Inside-Document OCR Text)
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 7.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp)
-                    ) {
-                        // Recessed 3D Search field (searches Titles + Inside-Document OCR Text) + Filter/Date Icon
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(39.dp)
-                                .embeddedWell(
-                                    darkTheme = darkTheme,
-                                    cornerRadius = 11.dp,
-                                    accentBorder = if (filterState.hasNonDefaultState) LumenSky else null
-                                )
-                                .padding(start = 10.dp, end = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
+                            .height(48.dp)
+                            .floatingGlassDock(
+                                darkTheme = darkTheme,
+                                cornerRadius = 24.dp,
+                                accentRim = if (filterState.hasNonDefaultState) LumenSky else glossPalette.accent,
+                                elevation = 6.dp
                             )
-                            Box(
-                                modifier = Modifier.weight(1f),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                if (searchQuery.isEmpty()) {
-                                    Text(
-                                        text = "Search titles or text inside scans…",
-                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                BasicTextField(
-                                    value = searchQuery,
-                                    onValueChange = { searchQuery = it },
-                                    singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodySmall.copy(
-                                        fontSize = 13.sp,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    ),
-                                    cursorBrush = SolidColor(LumenSky),
-                                    modifier = Modifier.fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "Search titles or text inside scans…",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            if (searchQuery.isNotEmpty()) {
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 13.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(LumenSky),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .clickable { searchQuery = "" }
+                                    .padding(6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "Clear search",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clickable { searchQuery = "" }
-                                )
-                            }
-                            // Compact Filter / Date Range / Older-Files trigger button right inside Search Bar!
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        if (filterState.hasNonDefaultState) LumenSky.copy(alpha = 0.20f)
-                                        else Color.Transparent
-                                    )
-                                    .clickable { showFilterSheet = true }
-                                    .padding(horizontal = 7.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Tune,
-                                    contentDescription = "Filter by date, age, size, sort",
-                                    tint = if (filterState.hasNonDefaultState) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                if (filterState.activeFilterCount > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(LumenSkyDeep)
-                                            .padding(horizontal = 4.dp, vertical = 0.5.dp)
-                                    ) {
-                                        Text(
-                                            text = "${filterState.activeFilterCount}",
-                                            color = Color.White,
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Grid / List View Layout Toggle Button
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        if (isGridView) LumenSky.copy(alpha = 0.20f)
-                                        else Color.Transparent
-                                    )
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onToggleGridView(!isGridView)
-                                    }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (isGridView) Icons.Default.ViewAgenda else Icons.Default.GridView,
-                                    contentDescription = if (isGridView) "Switch to List View" else "Switch to Grid View",
-                                    tint = if (isGridView) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
-
-                        // Slim 37dp Scan / Import / Multi-Select row
+                        // Filter / Date Range trigger pill
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .background(
+                                    if (filterState.hasNonDefaultState) LumenSky.copy(alpha = 0.20f)
+                                    else Color.Transparent
+                                )
+                                .clickable { showFilterSheet = true }
+                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .weight(1.1f)
-                                    .height(40.dp)
-                                    .raisedAccentButton(
-                                        accentDeep = LumenSkyDeep,
-                                        accentBright = LumenSky,
-                                        cornerRadius = 11.dp
-                                    )
-                                    .clickable { onStartNewScan(activeTargetFolder) },
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Default.CameraAlt,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Scan",
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 13.sp
-                                    ),
-                                    color = Color.White,
-                                    maxLines = 1
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(40.dp)
-                                    .raisedBevel(
-                                        darkTheme = darkTheme,
-                                        cornerRadius = 11.dp,
-                                        topColor = dockPalette.panelTop,
-                                        bottomColor = dockPalette.panelBottom,
-                                        accentRim = LumenSky.copy(alpha = 0.35f),
-                                        borderWidth = 0.85.dp,
-                                        lipDepth = 1.6.dp
-                                    )
-                                    .clickable { onImportFiles(activeTargetFolder) },
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Default.PhotoLibrary,
-                                    contentDescription = null,
-                                    tint = LumenSky,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Import",
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 13.sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1
-                                )
-                            }
-
-                            if (documents.isNotEmpty()) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = "Filter by date, age, size, sort",
+                                tint = if (filterState.hasNonDefaultState) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            if (filterState.activeFilterCount > 0) {
                                 Box(
                                     modifier = Modifier
-                                        .size(40.dp)
-                                        .raisedBevel(
-                                            darkTheme = darkTheme,
-                                            cornerRadius = 11.dp,
-                                            topColor = dockPalette.panelTop,
-                                            bottomColor = dockPalette.panelBottom,
-                                            accentRim = LumenSky.copy(alpha = 0.35f),
-                                            borderWidth = 0.85.dp,
-                                            lipDepth = 1.6.dp
-                                        )
-                                        .clickable {
-                                            selectionMode = true
-                                            selectedIds.clear()
-                                        },
-                                    contentAlignment = Alignment.Center
+                                        .clip(CircleShape)
+                                        .background(LumenSkyDeep)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
                                 ) {
-                                    Icon(
-                                        Icons.Default.CheckBox,
-                                        contentDescription = "Select multiple documents",
-                                        tint = LumenSky,
-                                        modifier = Modifier.size(18.dp)
+                                    Text(
+                                        text = "${filterState.activeFilterCount}",
+                                        color = Color.White,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
+                            }
+                        }
+
+                        // Grid / List View Toggle
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .background(
+                                    if (isGridView) LumenSky.copy(alpha = 0.20f)
+                                    else Color.Transparent
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleGridView(!isGridView)
+                                }
+                                .padding(8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isGridView) Icons.Default.ViewAgenda else Icons.Default.GridView,
+                                contentDescription = if (isGridView) "Switch to List View" else "Switch to Grid View",
+                                tint = if (isGridView) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+
+                    // Ergonomic Stadium Action Pills floating directly on canvas
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1.15f)
+                                .height(48.dp)
+                                .raisedAccentButton(
+                                    accentDeep = LumenSkyDeep,
+                                    accentBright = LumenSky,
+                                    cornerRadius = 24.dp
+                                )
+                                .clickable { onStartNewScan(activeTargetFolder) },
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.CameraAlt,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                text = "Scan",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp
+                                ),
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .floatingGlassDock(
+                                    darkTheme = darkTheme,
+                                    cornerRadius = 24.dp,
+                                    accentRim = LumenSky,
+                                    elevation = 6.dp
+                                )
+                                .clickable { onImportFiles(activeTargetFolder) },
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.PhotoLibrary,
+                                contentDescription = null,
+                                tint = LumenSky,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                text = "Import",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.5.sp
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                        }
+
+                        if (documents.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .floatingGlassDock(
+                                        darkTheme = darkTheme,
+                                        cornerRadius = 24.dp,
+                                        accentRim = LumenSky,
+                                        elevation = 6.dp
+                                    )
+                                    .clickable {
+                                        selectionMode = true
+                                        selectedIds.clear()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.CheckBox,
+                                    contentDescription = "Select multiple documents",
+                                    tint = LumenSky,
+                                    modifier = Modifier.size(19.dp)
+                                )
                             }
                         }
                     }
@@ -2651,21 +2644,20 @@ private fun LibraryDocCard(
     )
 
     val docPalette = LocalGlossPalette.current
+    val coverShape = RoundedCornerShape(12.dp)
+    val rowBg = when {
+        isPicked -> LumenSky.copy(alpha = if (darkTheme) 0.22f else 0.14f)
+        doc.isImportant -> LumenAmber.copy(alpha = if (darkTheme) 0.08f else 0.07f)
+        else -> Color.Transparent
+    }
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .raisedBevel(
-                darkTheme = darkTheme,
-                cornerRadius = 15.dp,
-                topColor = if (isPicked) LumenSky.copy(alpha = if (darkTheme) 0.24f else 0.14f) else docPalette.panelTop,
-                bottomColor = if (isPicked) LumenSky.copy(alpha = if (darkTheme) 0.12f else 0.08f) else docPalette.panelBottom,
-                accentRim = when {
-                    isPicked -> LumenSky
-                    doc.isImportant -> LumenAmber.copy(alpha = 0.70f)
-                    else -> docPalette.rimTop
-                },
-                borderWidth = if (isPicked || doc.isImportant) 1.2.dp else 0.9.dp,
-                lipDepth = 1.8.dp
+            .clip(RoundedCornerShape(18.dp))
+            .background(rowBg)
+            .then(
+                if (isPicked) Modifier.border(1.1.dp, LumenSky, RoundedCornerShape(18.dp))
+                else Modifier
             )
             .combinedClickable(
                 onClick = onCardClick,
@@ -2675,8 +2667,8 @@ private fun LibraryDocCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (selectionMode) {
@@ -2688,15 +2680,25 @@ private fun LibraryDocCard(
                 )
             }
 
+            // Floating paper cover resting directly on canvas (no sunken well)
             Box(
                 modifier = Modifier
                     .width(56.dp)
-                    .aspectRatio(0.75f)
+                    .aspectRatio(0.76f)
                     .lumenSharedElement("doc-cover-${doc.id}", enabled = enableSharedElement)
-                    .embeddedWell(
-                        darkTheme = darkTheme,
-                        cornerRadius = 9.dp,
-                        accentBorder = if (doc.isImportant) LumenAmber.copy(alpha = 0.5f) else null
+                    .shadow(
+                        elevation = if (darkTheme) 6.dp else 8.dp,
+                        shape = coverShape,
+                        ambientColor = docPalette.accent.copy(alpha = 0.20f),
+                        clip = false
+                    )
+                    .clip(coverShape)
+                    .background(if (darkTheme) Color(0xFF162032) else Color.White)
+                    .border(
+                        width = 0.65.dp,
+                        color = if (doc.isImportant) LumenAmber.copy(alpha = 0.60f)
+                        else Color.White.copy(alpha = if (darkTheme) 0.14f else 0.90f),
+                        shape = coverShape
                     )
             ) {
                 val coverBmp = cover
@@ -2713,13 +2715,13 @@ private fun LibraryDocCard(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(3.dp)
-                            .clip(RoundedCornerShape(5.dp))
+                            .clip(CircleShape)
                             .background(Color(0xCC070A10))
-                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
                     ) {
                         Text(
                             text = "${doc.pages.size}P",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                             color = Color.White
                         )
                     }
@@ -2728,7 +2730,7 @@ private fun LibraryDocCard(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2739,8 +2741,9 @@ private fun LibraryDocCard(
                         text = doc.title,
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp
+                            fontSize = 14.5.sp
                         ),
+                        color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
@@ -2757,25 +2760,33 @@ private fun LibraryDocCard(
                                 .background(if (isSynced) LumenEmerald else LumenAmber)
                         )
                     }
-                    Spacer(Modifier.width(4.dp))
-                    // Animated ⭐ Important Star toggle right on every card!
-                    Icon(
-                        imageVector = if (doc.isImportant) Icons.Default.Star else Icons.Default.StarOutline,
-                        contentDescription = if (doc.isImportant) "Important scan" else "Mark Important",
-                        tint = if (doc.isImportant) LumenAmber else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                    Spacer(Modifier.width(2.dp))
+                    // Animated ⭐ Important Star toggle (48dp touch target)
+                    Box(
                         modifier = Modifier
-                            .size(20.dp)
-                            .scale(starScale)
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
                             .clickable(onClick = onStarClick)
-                    )
-                    Spacer(Modifier.width(5.dp))
+                            .padding(6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (doc.isImportant) Icons.Default.Star else Icons.Default.StarOutline,
+                            contentDescription = if (doc.isImportant) "Important scan" else "Mark Important",
+                            tint = if (doc.isImportant) LumenAmber else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier
+                                .size(19.dp)
+                                .scale(starScale)
+                        )
+                    }
                     val hasCustomGroup = assignableGroups.any { it.equals(doc.folder, ignoreCase = true) }
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (hasCustomGroup) LumenSky.copy(alpha = 0.13f) else subtleFill)
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .background(if (hasCustomGroup) LumenSky.copy(alpha = 0.14f) else subtleFill.copy(alpha = 0.72f))
                             .clickable(onClick = onMoveClick)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
                     ) {
                         Text(
                             text = if (hasCustomGroup) "${doc.folder} ▾" else "+ Group",
@@ -2786,7 +2797,7 @@ private fun LibraryDocCard(
                     }
                 }
 
-                // Metadata + Live Short-Term Countdown / OCR Match / Large-File Storage Saver badges
+                // Metadata + Live Short-Term Countdown / OCR Match / Smart Multilingual Tags
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -2795,7 +2806,7 @@ private fun LibraryDocCard(
                     val pageLabel = if (doc.pages.size == 1) "1 pg" else "${doc.pages.size} pgs"
                     Text(
                         text = "$sizeText · $pageLabel · $dateStr",
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -2806,10 +2817,11 @@ private fun LibraryDocCard(
                         val (expText, urgent) = formatShortTermBadge(docExpiresAt, nowMillis)
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background((if (urgent) LumenRose else LumenSky).copy(alpha = 0.18f))
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .background((if (urgent) LumenRose else LumenSky).copy(alpha = 0.16f))
                                 .clickable(onClick = onExpiryBadgeClick)
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = "⏳ $expText",
@@ -2822,9 +2834,9 @@ private fun LibraryDocCard(
                     if (matchedInOcrOnly) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(LumenEmerald.copy(alpha = 0.18f))
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                .clip(CircleShape)
+                                .background(LumenEmerald.copy(alpha = 0.16f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = "OCR",
@@ -2833,13 +2845,12 @@ private fun LibraryDocCard(
                             )
                         }
                     }
-                    // Show up to 2 compact Smart Multilingual OCR Tags on the document card
                     doc.tags.take(2).forEach { tag ->
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(LumenSky.copy(alpha = 0.14f))
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                .clip(CircleShape)
+                                .background(LumenSky.copy(alpha = 0.13f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = tag,
@@ -2851,28 +2862,64 @@ private fun LibraryDocCard(
                     }
                 }
 
+                // Airy row of document quick actions with 48dp minimum touch targets
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 2.dp),
+                        .padding(top = 1.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onPreviewClick, modifier = Modifier.size(30.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable(onClick = onPreviewClick)
+                            .padding(6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(Icons.Default.PictureAsPdf, contentDescription = "Preview PDF", tint = LumenSky, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = onExportHubClick, modifier = Modifier.size(30.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable(onClick = onExportHubClick)
+                            .padding(6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(Icons.Default.Outbox, contentDescription = "Export JPG / PDF Hub", tint = LumenEmerald, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = onEditClick, modifier = Modifier.size(30.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable(onClick = onEditClick)
+                            .padding(6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(Icons.Default.Edit, contentDescription = "Edit Filters", modifier = Modifier.size(17.dp))
                     }
                     if (isLarge) {
-                        IconButton(onClick = onCompressClick, modifier = Modifier.size(30.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable(onClick = onCompressClick)
+                                .padding(6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Icon(Icons.Default.Compress, contentDescription = "Storage Saver Compress", tint = LumenAmber, modifier = Modifier.size(17.dp))
                         }
                     } else {
-                        IconButton(onClick = onExpiryBadgeClick, modifier = Modifier.size(30.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable(onClick = onExpiryBadgeClick)
+                                .padding(6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Icon(
                                 Icons.Default.AccessTime,
                                 contentDescription = "Set Short-Term / Permanent",
@@ -2881,10 +2928,24 @@ private fun LibraryDocCard(
                             )
                         }
                     }
-                    IconButton(onClick = onShareClick, modifier = Modifier.size(30.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable(onClick = onShareClick)
+                            .padding(6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(Icons.Default.Share, contentDescription = "Quick Share PDF", modifier = Modifier.size(17.dp))
                     }
-                    IconButton(onClick = onDeleteClick, modifier = Modifier.size(30.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(CircleShape)
+                            .clickable(onClick = onDeleteClick)
+                            .padding(6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(Icons.Default.Delete, contentDescription = "Delete", tint = LumenRose, modifier = Modifier.size(17.dp))
                     }
                 }

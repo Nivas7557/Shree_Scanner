@@ -87,6 +87,7 @@ import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.embeddedWell
+import com.lumenscan.app.ui.theme.floatingGlassDock
 import com.lumenscan.app.ui.theme.raisedBevel
 import com.lumenscan.app.utils.PdfUtils
 import java.text.SimpleDateFormat
@@ -123,11 +124,8 @@ internal fun CloudProviderSegmentedBar(
     modifier: Modifier = Modifier
 ) {
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .embeddedWell(darkTheme = darkTheme, cornerRadius = 14.dp)
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         ProviderSegmentItem(
             label = "Google Drive",
@@ -163,31 +161,20 @@ private fun ProviderSegmentItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val palette = LocalGlossPalette.current
-    val baseModifier = if (selected) {
-        modifier
-            .minimumInteractiveComponentSize()
-            .height(38.dp)
-            .raisedBevel(
-                darkTheme = darkTheme,
-                cornerRadius = 10.dp,
-                topColor = if (darkTheme) accent.copy(alpha = 0.28f) else palette.panelTop,
-                bottomColor = if (darkTheme) accent.copy(alpha = 0.14f) else palette.panelBottom,
-                accentRim = accent,
-                borderWidth = 0.9.dp,
-                lipDepth = 1.6.dp
-            )
-    } else {
-        modifier
-            .minimumInteractiveComponentSize()
-            .height(38.dp)
-            .clip(RoundedCornerShape(10.dp))
+    val bgColor = when {
+        selected -> accent.copy(alpha = if (darkTheme) 0.24f else 0.14f)
+        darkTheme -> Color.White.copy(alpha = 0.05f)
+        else -> Color.White.copy(alpha = 0.56f)
     }
     Row(
-        modifier = baseModifier
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .height(48.dp)
+            .clip(CircleShape)
+            .background(bgColor)
             .clickable(onClick = onClick)
             .testTag(tag)
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 14.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -208,7 +195,7 @@ private fun ProviderSegmentItem(
             text = label,
             style = MaterialTheme.typography.labelLarge.copy(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                fontSize = 12.5.sp
+                fontSize = 13.sp
             ),
             color = if (selected) {
                 if (darkTheme) Color.White else accent
@@ -238,13 +225,13 @@ internal fun CloudSearchHeaderBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(44.dp)
-            .embeddedWell(
+            .height(48.dp)
+            .floatingGlassDock(
                 darkTheme = darkTheme,
-                cornerRadius = 13.dp,
-                accentBorder = if (query.isNotEmpty()) accent else null
+                cornerRadius = 24.dp,
+                elevation = 8.dp
             )
-            .padding(start = 12.dp, end = 0.dp),
+            .padding(start = 14.dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
@@ -443,11 +430,13 @@ internal fun CloudSubfolderBreadcrumbStrip(
     onOpenAccessControls: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val pillBg = if (darkTheme) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.56f)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .embeddedWell(darkTheme = darkTheme, cornerRadius = 10.dp)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .clip(CircleShape)
+            .background(pillBg)
+            .padding(horizontal = 12.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -459,19 +448,24 @@ internal fun CloudSubfolderBreadcrumbStrip(
         ) {
             breadcrumbs.forEachIndexed { idx, crumb ->
                 val isLast = idx == breadcrumbs.lastIndex
-                Text(
-                    text = crumb.label,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium,
-                        fontSize = 11.5.sp
-                    ),
-                    color = if (isLast) MaterialTheme.colorScheme.onSurface else accent,
-                    maxLines = 1,
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
                         .clickable(enabled = !isLast) { onBreadcrumbClick(idx) }
-                        .padding(horizontal = 5.dp, vertical = 4.dp)
-                )
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = crumb.label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium,
+                            fontSize = 11.5.sp
+                        ),
+                        color = if (isLast) MaterialTheme.colorScheme.onSurface else accent,
+                        maxLines = 1
+                    )
+                }
                 if (!isLast) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -482,23 +476,28 @@ internal fun CloudSubfolderBreadcrumbStrip(
                 }
             }
         }
-        Text(
-            text = accessSummary,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-            color = accent.copy(alpha = 0.9f),
-            maxLines = 1,
+        Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
+                .minimumInteractiveComponentSize()
+                .clip(CircleShape)
                 .clickable(onClick = onOpenAccessControls)
-                .padding(horizontal = 4.dp, vertical = 3.dp)
-        )
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = accessSummary,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium),
+                color = accent.copy(alpha = 0.92f),
+                maxLines = 1
+            )
+        }
     }
 }
 
 /**
- * Ultra-compact 2-row floating bottom thumb-zone dock for Cloud browsing (~90dp total height).
- * Row 1: Recessed Search + Grid/List + Refresh.
- * Row 2: Roll-up Provider dropdown (GDrive / MEGA) | Folder scope track (Lumen | Docs) | Access settings button.
+ * Airy un-boxed 2-row floating thumb-zone controls for Cloud browsing:
+ * Row 1: Floating stadium search capsule + Grid/List + Refresh.
+ * Row 2: Open capsule pills directly on gradient canvas (Provider dropdown | Lumen | Docs | Access).
  */
 @Composable
 internal fun CloudCompactThumbDock(
@@ -538,38 +537,27 @@ internal fun CloudCompactThumbDock(
     }
 
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .raisedBevel(
-                darkTheme = darkTheme,
-                cornerRadius = 16.dp,
-                topColor = palette.panelTop,
-                bottomColor = palette.panelBottom,
-                accentRim = if (!isDriveSelected) megaAccent.copy(alpha = 0.38f) else palette.rimTop,
-                borderWidth = 0.9.dp,
-                lipDepth = 1.8.dp
-            )
-            .padding(horizontal = 7.dp, vertical = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Row 1: Roomy 38dp Search well + Grid/List + Refresh
+        // Row 1: Floating Stadium Search Capsule
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(38.dp)
-                .embeddedWell(
+                .height(48.dp)
+                .floatingGlassDock(
                     darkTheme = darkTheme,
-                    cornerRadius = 11.dp,
-                    accentBorder = if (query.isNotEmpty()) accent else null
+                    cornerRadius = 24.dp,
+                    elevation = 10.dp
                 )
-                .padding(start = 10.dp, end = 2.dp),
+                .padding(start = 14.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = Icons.Default.Search,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(18.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
             Box(
@@ -579,7 +567,7 @@ internal fun CloudCompactThumbDock(
                 if (query.isEmpty()) {
                     Text(
                         text = placeholder,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.5.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -590,7 +578,7 @@ internal fun CloudCompactThumbDock(
                     onValueChange = onQueryChange,
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodySmall.copy(
-                        fontSize = 13.sp,
+                        fontSize = 13.5.sp,
                         color = MaterialTheme.colorScheme.onSurface
                     ),
                     cursorBrush = SolidColor(accent),
@@ -602,81 +590,60 @@ internal fun CloudCompactThumbDock(
                 )
             }
             if (query.isNotEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .clickable { onQueryChange("") }
-                        .testTag("cloud_search_clear"),
-                    contentAlignment = Alignment.Center
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    modifier = Modifier.testTag("cloud_search_clear")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Clear search",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
             }
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onToggleView)
-                    .testTag("cloud_toggle_view"),
-                contentAlignment = Alignment.Center
+            IconButton(
+                onClick = onToggleView,
+                modifier = Modifier.testTag("cloud_toggle_view")
             ) {
                 Icon(
                     imageVector = if (isGridView) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
                     contentDescription = if (isGridView) "Switch to list view" else "Switch to grid view",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(enabled = !loading, onClick = onRefresh)
-                    .testTag("cloud_refresh_button"),
-                contentAlignment = Alignment.Center
+            IconButton(
+                enabled = !loading,
+                onClick = onRefresh,
+                modifier = Modifier.testTag("cloud_refresh_button")
             ) {
                 Icon(
                     imageVector = Icons.Default.Refresh,
                     contentDescription = "Refresh cloud files",
                     tint = if (loading) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
         }
 
-        // Row 2: Roll-up Provider Switcher | Folder Scope Tabs | Access Settings
+        // Row 2: Open floating capsule pills directly on gradient canvas
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Distinct raised roll-up dropdown for switching between Google Drive & MEGA
             Box {
+                val pillFill = if (darkTheme) accent.copy(alpha = 0.22f) else accent.copy(alpha = 0.14f)
                 Row(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .height(36.dp)
-                        .raisedBevel(
-                            darkTheme = darkTheme,
-                            cornerRadius = 11.dp,
-                            topColor = if (darkTheme) accent.copy(alpha = 0.28f) else palette.panelTop,
-                            bottomColor = if (darkTheme) accent.copy(alpha = 0.14f) else palette.panelBottom,
-                            accentRim = accent.copy(alpha = if (providerMenuExpanded) 0.95f else 0.65f),
-                            borderWidth = 0.95.dp,
-                            lipDepth = 1.5.dp
-                        )
+                        .height(48.dp)
+                        .clip(CircleShape)
+                        .background(pillFill)
                         .clickable { providerMenuExpanded = true }
                         .testTag("cloud_provider_dropdown")
-                        .padding(start = 10.dp, end = 6.dp),
+                        .padding(start = 12.dp, end = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -710,7 +677,7 @@ internal fun CloudCompactThumbDock(
                     onDismissRequest = { providerMenuExpanded = false },
                     offset = DpOffset(x = 0.dp, y = (-8).dp),
                     containerColor = palette.panelTop,
-                    shape = RoundedCornerShape(14.dp)
+                    shape = RoundedCornerShape(16.dp)
                 ) {
                     ProviderRollUpMenuItem(
                         title = "Google Drive",
@@ -746,22 +713,9 @@ internal fun CloudCompactThumbDock(
                 }
             }
 
-            // Subtle vertical groove separating provider menu from folder scope controls
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(20.dp)
-                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = if (darkTheme) 0.14f else 0.10f))
-            )
-
-            // Recessed Folder Scope Track: Lumen | Docs
             Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(36.dp)
-                    .embeddedWell(darkTheme = darkTheme, cornerRadius = 11.dp)
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 MiniDockPill(
@@ -786,20 +740,16 @@ internal fun CloudCompactThumbDock(
                 )
             }
 
-            // Fixed Access Settings button (never jumps or disappears between tabs)
+            val accessBg = when {
+                hasCustomAccessRules -> accent.copy(alpha = if (darkTheme) 0.24f else 0.14f)
+                darkTheme -> Color.White.copy(alpha = 0.06f)
+                else -> Color.White.copy(alpha = 0.56f)
+            }
             Box(
                 modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(36.dp)
-                    .raisedBevel(
-                        darkTheme = darkTheme,
-                        cornerRadius = 11.dp,
-                        topColor = if (hasCustomAccessRules) accent.copy(alpha = if (darkTheme) 0.28f else 0.14f) else palette.panelTop,
-                        bottomColor = if (hasCustomAccessRules) accent.copy(alpha = if (darkTheme) 0.14f else 0.08f) else palette.panelBottom,
-                        accentRim = if (hasCustomAccessRules) accent else palette.rimTop,
-                        borderWidth = if (hasCustomAccessRules) 0.95.dp else 0.85.dp,
-                        lipDepth = 1.4.dp
-                    )
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(accessBg)
                     .clickable(onClick = onOpenAccessControls)
                     .testTag("cloud_access_controls_button"),
                 contentAlignment = Alignment.Center
@@ -808,13 +758,13 @@ internal fun CloudCompactThumbDock(
                     imageVector = Icons.Default.Tune,
                     contentDescription = "Access settings",
                     tint = if (hasCustomAccessRules) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(19.dp)
                 )
                 if (hasCustomAccessRules) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(6.dp)
+                            .padding(10.dp)
                             .size(6.dp)
                             .clip(CircleShape)
                             .background(accent)
@@ -894,31 +844,20 @@ private fun MiniDockPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val palette = LocalGlossPalette.current
-    val mod = if (selected) {
-        modifier
-            .minimumInteractiveComponentSize()
-            .height(30.dp)
-            .raisedBevel(
-                darkTheme = darkTheme,
-                cornerRadius = 8.dp,
-                topColor = if (darkTheme) accent.copy(alpha = 0.30f) else palette.panelTop,
-                bottomColor = if (darkTheme) accent.copy(alpha = 0.14f) else palette.panelBottom,
-                accentRim = accent,
-                borderWidth = 0.85.dp,
-                lipDepth = 1.2.dp
-            )
-    } else {
-        modifier
-            .minimumInteractiveComponentSize()
-            .height(30.dp)
-            .clip(RoundedCornerShape(8.dp))
+    val bgColor = when {
+        selected -> accent.copy(alpha = if (darkTheme) 0.24f else 0.14f)
+        darkTheme -> Color.White.copy(alpha = 0.05f)
+        else -> Color.White.copy(alpha = 0.56f)
     }
     Row(
-        modifier = mod
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .height(48.dp)
+            .clip(CircleShape)
+            .background(bgColor)
             .clickable(onClick = onClick)
             .testTag(tag)
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -930,14 +869,14 @@ private fun MiniDockPill(
             } else {
                 MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
             },
-            modifier = Modifier.size(13.dp)
+            modifier = Modifier.size(14.dp)
         )
         Spacer(modifier = Modifier.width(5.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                fontSize = 11.5.sp
+                fontSize = 12.sp
             ),
             color = if (selected) {
                 if (darkTheme) Color.White else accent
@@ -985,7 +924,7 @@ internal fun CloudScopeAndBreadcrumbsBar(
                     modifier = Modifier
                         .weight(1f)
                         .clickable(onClick = onOpenAccessControls)
-                        .padding(vertical = 2.dp)
+                        .padding(vertical = 4.dp)
                 )
                 if (summaryText.isNotEmpty()) {
                     Spacer(modifier = Modifier.width(8.dp))
@@ -1007,24 +946,28 @@ internal fun CloudScopeAndBreadcrumbsBar(
                 ) {
                     breadcrumbs.forEachIndexed { idx, crumb ->
                         val isLast = idx == breadcrumbs.lastIndex
-                        Text(
-                            text = crumb.label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
-                                fontSize = 12.sp
-                            ),
-                            color = if (isLast) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                accent
-                            },
-                            maxLines = 1,
+                        Box(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(CircleShape)
                                 .clickable(enabled = !isLast) { onBreadcrumbClick(idx) }
-                                .padding(horizontal = 6.dp, vertical = 4.dp)
-                        )
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = crumb.label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
+                                    fontSize = 12.sp
+                                ),
+                                color = if (isLast) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    accent
+                                },
+                                maxLines = 1
+                            )
+                        }
                         if (!isLast) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -1044,11 +987,8 @@ internal fun CloudScopeAndBreadcrumbsBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .embeddedWell(darkTheme = darkTheme, cornerRadius = 12.dp)
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 CompactScopePill(
@@ -1069,22 +1009,20 @@ internal fun CloudScopeAndBreadcrumbsBar(
                 )
             }
             if (!folderOnly) {
+                val accessBg = when {
+                    hasCustomRules -> accent.copy(alpha = if (darkTheme) 0.24f else 0.14f)
+                    darkTheme -> Color.White.copy(alpha = 0.05f)
+                    else -> Color.White.copy(alpha = 0.56f)
+                }
                 Row(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
-                        .height(38.dp)
-                        .raisedBevel(
-                            darkTheme = darkTheme,
-                            cornerRadius = 11.dp,
-                            topColor = if (hasCustomRules) accent.copy(alpha = 0.28f) else null,
-                            bottomColor = if (hasCustomRules) accent.copy(alpha = 0.14f) else null,
-                            accentRim = if (hasCustomRules) accent else null,
-                            borderWidth = 0.9.dp,
-                            lipDepth = 1.6.dp
-                        )
+                        .height(48.dp)
+                        .clip(CircleShape)
+                        .background(accessBg)
                         .clickable(onClick = onOpenAccessControls)
                         .testTag("cloud_access_controls_button")
-                        .padding(horizontal = 11.dp),
+                        .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -1126,30 +1064,19 @@ private fun CompactScopePill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val palette = LocalGlossPalette.current
-    val pillModifier = if (selected) {
-        modifier
-            .minimumInteractiveComponentSize()
-            .height(34.dp)
-            .raisedBevel(
-                darkTheme = darkTheme,
-                cornerRadius = 9.dp,
-                topColor = if (darkTheme) accent.copy(alpha = 0.28f) else palette.panelTop,
-                bottomColor = if (darkTheme) accent.copy(alpha = 0.14f) else palette.panelBottom,
-                accentRim = accent,
-                borderWidth = 0.85.dp,
-                lipDepth = 1.4.dp
-            )
-    } else {
-        modifier
-            .minimumInteractiveComponentSize()
-            .height(34.dp)
-            .clip(RoundedCornerShape(9.dp))
+    val bgColor = when {
+        selected -> accent.copy(alpha = if (darkTheme) 0.24f else 0.14f)
+        darkTheme -> Color.White.copy(alpha = 0.05f)
+        else -> Color.White.copy(alpha = 0.56f)
     }
     Box(
-        modifier = pillModifier
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .height(48.dp)
+            .clip(CircleShape)
+            .background(bgColor)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -1175,14 +1102,15 @@ internal fun CompactCloudFolderRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(start = 6.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
+            .padding(start = 6.dp, end = 10.dp, top = 11.dp, bottom = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
-                .embeddedWell(darkTheme = darkTheme, cornerRadius = 11.dp, tint = LumenAmber),
+                .size(42.dp)
+                .clip(CircleShape)
+                .background(LumenAmber.copy(alpha = if (darkTheme) 0.18f else 0.14f)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -1219,7 +1147,7 @@ internal fun CompactCloudFolderRow(
     }
     EmbeddedGrooveDivider(
         darkTheme = darkTheme,
-        modifier = Modifier.padding(start = 58.dp)
+        modifier = Modifier.padding(start = 60.dp)
     )
 }
 
@@ -1266,14 +1194,15 @@ internal fun CompactCloudFileRow(
                     onView()
                 }
             }
-            .padding(start = 6.dp, end = 0.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = 6.dp, end = 0.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
-                .embeddedWell(darkTheme = darkTheme, cornerRadius = 11.dp, tint = iconColor),
+                .size(42.dp)
+                .clip(CircleShape)
+                .background(iconColor.copy(alpha = if (darkTheme) 0.18f else 0.14f)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -1372,19 +1301,22 @@ internal fun CompactCloudFolderGridTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tileBg = if (darkTheme) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.60f)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .raisedBevel(darkTheme = darkTheme, cornerRadius = 13.dp, lipDepth = 1.6.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(tileBg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 11.dp),
+            .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(34.dp)
-                .embeddedWell(darkTheme = darkTheme, cornerRadius = 9.dp, tint = LumenAmber),
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(LumenAmber.copy(alpha = if (darkTheme) 0.18f else 0.14f)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -1438,11 +1370,13 @@ internal fun CompactCloudFileGridTile(
         CloudFileCategory.IMAGE, null -> accent
     }
     val typeLabel = remember(file.name, file.mimeType) { SupportedCloudFiles.extensionBadge(file) }
+    val tileBg = if (darkTheme) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.60f)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .raisedBevel(darkTheme = darkTheme, cornerRadius = 13.dp, lipDepth = 1.6.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(tileBg)
             .clickable {
                 if (isZip) {
                     if (!restoreBusy) onRestoreBackup()
@@ -1450,13 +1384,14 @@ internal fun CompactCloudFileGridTile(
                     onView()
                 }
             }
-            .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 8.dp)
+            .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 10.dp)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(68.dp)
-                .embeddedWell(darkTheme = darkTheme, cornerRadius = 10.dp, tint = iconColor),
+                .clip(RoundedCornerShape(14.dp))
+                .background(iconColor.copy(alpha = if (darkTheme) 0.16f else 0.11f)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
