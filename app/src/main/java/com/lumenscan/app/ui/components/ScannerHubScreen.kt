@@ -118,8 +118,8 @@ fun ScannerHubScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // ── Section 1: Open Editorial Workspace / In Progress Draft ────────
         Column(
@@ -127,7 +127,7 @@ fun ScannerHubScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -198,13 +198,13 @@ fun ScannerHubScreen(
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onResumeInProgress()
                         }
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         // Floating paper cover with natural diffused elevation
                         val coverShape = RoundedCornerShape(14.dp)
@@ -312,13 +312,13 @@ fun ScannerHubScreen(
                     }
                 }
             } else {
-                // Open breathing canvas empty state (zero heavy panel box)
+                // Open breathing canvas empty state (compact spacing)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 36.dp, bottom = 12.dp, start = 16.dp, end = 16.dp),
+                        .padding(top = 18.dp, bottom = 6.dp, start = 12.dp, end = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -363,8 +363,8 @@ fun ScannerHubScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(bottom = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -395,11 +395,11 @@ fun ScannerHubScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(64.dp)
+                    .height(58.dp)
                     .raisedAccentButton(
                         accentDeep = accentDeep,
                         accentBright = accent,
-                        cornerRadius = 32.dp
+                        cornerRadius = 29.dp
                     )
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

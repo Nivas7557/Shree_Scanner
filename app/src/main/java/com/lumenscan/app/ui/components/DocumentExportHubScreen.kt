@@ -267,8 +267,8 @@ fun DocumentExportHubScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             // 1. Theme-Tinted Tonal Document Title + Folder Pill
             val openPillBrush = Brush.verticalGradient(
@@ -281,10 +281,10 @@ fun DocumentExportHubScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(openPillBrush)
-                    .border(0.7.dp, pillRim, RoundedCornerShape(22.dp))
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .border(0.7.dp, pillRim, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -347,7 +347,7 @@ fun DocumentExportHubScreen(
                     .clickable {
                         activeSheet = if (activeSheet == ExportSheetMode.OPTIONS) ExportSheetMode.NONE else ExportSheetMode.OPTIONS
                     }
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -493,9 +493,9 @@ fun DocumentExportHubScreen(
                             }
                         )
                     },
-                contentPadding = PaddingValues(top = 4.dp, bottom = 54.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                contentPadding = PaddingValues(top = 2.dp, bottom = 50.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 itemsIndexed(pages, key = { _, p -> p.id }) { index, page ->
                     val isDraggingThis = draggingPageId == page.id

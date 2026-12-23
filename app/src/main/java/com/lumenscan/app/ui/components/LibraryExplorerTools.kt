@@ -576,17 +576,17 @@ fun LibraryDocGridCard(
                 onClick = onCardClick,
                 onLongClick = onCardLongClick
             )
-            .padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         // Floating paper cover resting inside the theme-tinted glass tile
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(0.84f)
+                .aspectRatio(0.90f)
                 .lumenSharedElement("doc-cover-${doc.id}", enabled = enableSharedElement)
                 .shadow(
-                    elevation = if (darkTheme) 6.dp else 8.dp,
+                    elevation = if (darkTheme) 5.dp else 6.dp,
                     shape = coverShape,
                     ambientColor = gridPalette.accent.copy(alpha = 0.20f),
                     clip = false
@@ -622,7 +622,7 @@ fun LibraryDocGridCard(
                         Icons.Default.Description,
                         contentDescription = null,
                         tint = LumenSky,
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier.size(28.dp)
                     )
                 }
             }
@@ -632,8 +632,8 @@ fun LibraryDocGridCard(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(8.dp)
-                        .size(26.dp)
+                        .padding(6.dp)
+                        .size(24.dp)
                         .clip(CircleShape)
                         .background(Color(0xCC0B111E)),
                     contentAlignment = Alignment.Center
@@ -642,22 +642,22 @@ fun LibraryDocGridCard(
                         imageVector = if (isPicked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                         contentDescription = null,
                         tint = if (isPicked) LumenSky else Color.White,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
             } else {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(8.dp)
+                        .padding(6.dp)
                         .clip(CircleShape)
                         .background(Color(0xB8070B14))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = "${doc.pages.size}p",
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
+                            fontSize = 9.5.sp,
                             fontWeight = FontWeight.SemiBold
                         ),
                         color = Color.White
@@ -672,8 +672,8 @@ fun LibraryDocGridCard(
                         .align(Alignment.TopEnd)
                         .minimumInteractiveComponentSize()
                         .clickable(onClick = onStarClick)
-                        .padding(8.dp)
-                        .size(28.dp)
+                        .padding(6.dp)
+                        .size(26.dp)
                         .clip(CircleShape)
                         .background(Color(0xB8070B14)),
                     contentAlignment = Alignment.Center
@@ -683,7 +683,7 @@ fun LibraryDocGridCard(
                         contentDescription = if (doc.isImportant) "Remove Important" else "Mark Important",
                         tint = if (doc.isImportant) LumenAmber else Color.White.copy(alpha = 0.88f),
                         modifier = Modifier
-                            .size(16.dp)
+                            .size(15.dp)
                             .scale(starScale)
                     )
                 }
@@ -696,11 +696,11 @@ fun LibraryDocGridCard(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .minimumInteractiveComponentSize()
-                        .padding(8.dp)
+                        .padding(6.dp)
                         .clip(CircleShape)
                         .background(if (urgent) LumenRose.copy(alpha = 0.92f) else Color(0xCC0B111E))
                         .clickable(onClick = onExpiryBadgeClick)
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
@@ -722,18 +722,18 @@ fun LibraryDocGridCard(
             }
         }
 
-        // Open editorial footer directly on gradient canvas
+        // Compact editorial footer directly on card
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+                .padding(horizontal = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             Text(
                 text = doc.title,
                 style = MaterialTheme.typography.titleSmall.copy(
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp
+                    fontSize = 12.5.sp
                 ),
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
@@ -748,14 +748,14 @@ fun LibraryDocGridCard(
             ) {
                 Text(
                     text = shortDate,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
                 if (!selectionMode) {
                     val primaryTint = if (darkTheme) gridPalette.accent else gridPalette.accentDeep
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(0.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
@@ -763,7 +763,7 @@ fun LibraryDocGridCard(
                                 .minimumInteractiveComponentSize()
                                 .clip(CircleShape)
                                 .clickable(onClick = onExportHubClick)
-                                .padding(6.dp),
+                                .padding(4.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -778,7 +778,7 @@ fun LibraryDocGridCard(
                                 .minimumInteractiveComponentSize()
                                 .clip(CircleShape)
                                 .clickable(onClick = onShareClick)
-                                .padding(6.dp),
+                                .padding(4.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -793,7 +793,7 @@ fun LibraryDocGridCard(
                                 .minimumInteractiveComponentSize()
                                 .clip(CircleShape)
                                 .clickable(onClick = onDeleteClick)
-                                .padding(6.dp),
+                                .padding(4.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(

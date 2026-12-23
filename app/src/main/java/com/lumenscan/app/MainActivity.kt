@@ -2453,12 +2453,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Dynamic percentage-based chrome heights adapted to each phone's screen height
+            // Dynamic compact percentage-based chrome heights adapted to each phone's screen height
             val screenHeightDp = LocalConfiguration.current.screenHeightDp.coerceAtLeast(540)
-            val dynamicTopBarHeight = (screenHeightDp * 0.064f).dp.coerceIn(48.dp, 62.dp)
-            val dynamicLogoHeight = (screenHeightDp * 0.049f).dp.coerceIn(36.dp, 50.dp)
-            val dynamicBottomBarHeight = (screenHeightDp * 0.070f).dp.coerceIn(54.dp, 68.dp)
-            val dynamicNavIconSize = (dynamicBottomBarHeight * 0.36f).coerceIn(20.dp, 24.dp)
+            val dynamicTopBarHeight = (screenHeightDp * 0.054f).dp.coerceIn(44.dp, 52.dp)
+            val dynamicLogoHeight = (screenHeightDp * 0.042f).dp.coerceIn(32.dp, 42.dp)
+            val dynamicBottomBarHeight = (screenHeightDp * 0.062f).dp.coerceIn(50.dp, 58.dp)
+            val dynamicNavIconSize = (dynamicBottomBarHeight * 0.37f).coerceIn(19.dp, 22.dp)
 
             val toastBottomOffset by animateDpAsState(
                 targetValue = when {
@@ -2598,7 +2598,7 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .navigationBarsPadding()
-                                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -2606,13 +2606,13 @@ class MainActivity : ComponentActivity() {
                                         .height(dynamicBottomBarHeight)
                                         .floatingGlassDock(
                                             darkTheme = appSettings.darkTheme,
-                                            cornerRadius = 32.dp,
+                                            cornerRadius = 28.dp,
                                             fillTop = glossPalette.chromeBgTop.copy(alpha = if (appSettings.darkTheme) 0.92f else 0.95f),
                                             fillBottom = glossPalette.chromeBgBottom.copy(alpha = if (appSettings.darkTheme) 0.96f else 0.91f),
                                             accentRim = glossPalette.accent,
-                                            elevation = 14.dp
+                                            elevation = 12.dp
                                         )
-                                        .padding(horizontal = 8.dp),
+                                        .padding(horizontal = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceAround
                                 ) {
@@ -2652,7 +2652,7 @@ class MainActivity : ComponentActivity() {
                                             label = "navIconScale_$label"
                                         )
                                         val pillPadH by animateDpAsState(
-                                            targetValue = if (selected) 18.dp else 10.dp,
+                                            targetValue = if (selected) 16.dp else 10.dp,
                                             animationSpec = spring(
                                                 dampingRatio = 0.82f,
                                                 stiffness = 400f
@@ -2669,7 +2669,7 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                     onTabClick()
                                                 }
-                                                .padding(vertical = 4.dp),
+                                                .padding(vertical = 2.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.Center
                                         ) {
@@ -2686,7 +2686,7 @@ class MainActivity : ComponentActivity() {
                                                             )
                                                         } else Modifier
                                                     )
-                                                    .padding(horizontal = pillPadH, vertical = 3.dp),
+                                                    .padding(horizontal = pillPadH, vertical = 2.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Icon(
@@ -2704,8 +2704,8 @@ class MainActivity : ComponentActivity() {
                                             Text(
                                                 text = label,
                                                 color = tint,
-                                                fontSize = 10.5.sp,
-                                                lineHeight = 13.sp,
+                                                fontSize = 10.sp,
+                                                lineHeight = 12.sp,
                                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                                 maxLines = 1
                                             )

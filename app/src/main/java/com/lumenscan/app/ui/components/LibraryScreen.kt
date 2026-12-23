@@ -362,8 +362,8 @@ fun LibraryScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 10.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         // Active Filter / Older-Cleanup Summary Strip (animates in smoothly ONLY when a filter/sort is active)
         Column(
@@ -788,8 +788,8 @@ fun LibraryScreen(
                 } else {
                     LazyColumn(
                         modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(bottom = if (isImportantTab) 84.dp else 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (isGridView) 12.dp else 8.dp)
+                        contentPadding = PaddingValues(bottom = if (isImportantTab) 80.dp else 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isGridView) 8.dp else 5.dp)
                     ) {
                         if (showTimeline) {
                             groupedTimeline.forEach { (bucketTitle, bucketDocs) ->
@@ -797,13 +797,13 @@ fun LibraryScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(top = 8.dp, bottom = 2.dp, start = 4.dp, end = 4.dp),
+                                            .padding(top = 3.dp, bottom = 0.dp, start = 4.dp, end = 4.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
                                             text = bucketTitle,
-                                            style = MaterialTheme.typography.labelLarge.copy(
+                                            style = MaterialTheme.typography.labelMedium.copy(
                                                 fontWeight = FontWeight.Bold,
                                                 letterSpacing = 0.2.sp
                                             ),
@@ -823,7 +823,7 @@ fun LibraryScreen(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .animateItem(),
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             rowDocs.forEach { doc ->
                                                 LibraryDocGridCard(
@@ -1230,8 +1230,8 @@ fun LibraryScreen(
             state = groupStripState,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(vertical = 0.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             itemsIndexed(allGroups) { idx, group ->
@@ -1269,9 +1269,9 @@ fun LibraryScreen(
                         .clickable {
                             scope.launch { pagerState.animateScrollToPage(idx) }
                         }
-                        .padding(horizontal = 13.dp, vertical = 7.dp),
+                        .padding(horizontal = 11.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Text(
                         text = group,
@@ -1568,7 +1568,7 @@ fun LibraryScreen(
                 // Open floating controls directly on canvas (no giant rectangular dock wrapper!)
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     // Floating Stadium Search Capsule (searches Titles + Inside-Document OCR Text)
                     Row(
@@ -2679,8 +2679,8 @@ private fun LibraryDocCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 11.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (selectionMode) {
@@ -2688,18 +2688,18 @@ private fun LibraryDocCard(
                     imageVector = if (isPicked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                     contentDescription = if (isPicked) "Selected" else "Not selected",
                     tint = if (isPicked) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
 
             // Floating paper cover resting directly on the theme card
             Box(
                 modifier = Modifier
-                    .width(58.dp)
+                    .width(52.dp)
                     .aspectRatio(0.76f)
                     .lumenSharedElement("doc-cover-${doc.id}", enabled = enableSharedElement)
                     .shadow(
-                        elevation = if (darkTheme) 6.dp else 8.dp,
+                        elevation = if (darkTheme) 5.dp else 6.dp,
                         shape = coverShape,
                         ambientColor = docPalette.accent.copy(alpha = 0.22f),
                         clip = false
@@ -2726,14 +2726,14 @@ private fun LibraryDocCard(
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(3.dp)
+                            .padding(2.dp)
                             .clip(CircleShape)
                             .background(Color(0xCC070A10))
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
                     ) {
                         Text(
                             text = "${doc.pages.size}P",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                             color = Color.White
                         )
                     }
@@ -2742,7 +2742,7 @@ private fun LibraryDocCard(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2753,7 +2753,7 @@ private fun LibraryDocCard(
                         text = doc.title,
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.5.sp
+                            fontSize = 14.sp
                         ),
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
@@ -2767,19 +2767,18 @@ private fun LibraryDocCard(
                         Box(
                             modifier = Modifier
                                 .padding(horizontal = 4.dp)
-                                .size(7.dp)
+                                .size(6.dp)
                                 .clip(CircleShape)
                                 .background(if (isSynced) LumenEmerald else LumenAmber)
                         )
                     }
-                    Spacer(Modifier.width(2.dp))
                     // Animated ⭐ Important Star toggle (48dp touch target)
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .clip(CircleShape)
                             .clickable(onClick = onStarClick)
-                            .padding(6.dp),
+                            .padding(4.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -2787,7 +2786,7 @@ private fun LibraryDocCard(
                             contentDescription = if (doc.isImportant) "Important scan" else "Mark Important",
                             tint = if (doc.isImportant) LumenAmber else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                             modifier = Modifier
-                                .size(19.dp)
+                                .size(18.dp)
                                 .scale(starScale)
                         )
                     }
@@ -2798,7 +2797,8 @@ private fun LibraryDocCard(
                             .clip(CircleShape)
                             .background(if (hasCustomGroup) LumenSky.copy(alpha = 0.14f) else subtleFill.copy(alpha = 0.72f))
                             .clickable(onClick = onMoveClick)
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = if (hasCustomGroup) "${doc.folder} ▾" else "+ Group",
@@ -2818,7 +2818,7 @@ private fun LibraryDocCard(
                     val pageLabel = if (doc.pages.size == 1) "1 pg" else "${doc.pages.size} pgs"
                     Text(
                         text = "$sizeText · $pageLabel · $dateStr",
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -2833,7 +2833,7 @@ private fun LibraryDocCard(
                                 .clip(CircleShape)
                                 .background((if (urgent) LumenRose else LumenSky).copy(alpha = 0.16f))
                                 .clickable(onClick = onExpiryBadgeClick)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
                         ) {
                             Text(
                                 text = "⏳ $expText",
@@ -2848,11 +2848,11 @@ private fun LibraryDocCard(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(LumenEmerald.copy(alpha = 0.16f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
                         ) {
                             Text(
                                 text = "OCR",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
                                 color = LumenEmerald
                             )
                         }
@@ -2862,11 +2862,11 @@ private fun LibraryDocCard(
                             modifier = Modifier
                                 .clip(CircleShape)
                                 .background(LumenSky.copy(alpha = 0.13f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
                         ) {
                             Text(
                                 text = tag,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Medium),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Medium),
                                 color = LumenSky,
                                 maxLines = 1
                             )
@@ -2878,9 +2878,7 @@ private fun LibraryDocCard(
                 val primaryActionTint = if (darkTheme) docPalette.accent else docPalette.accentDeep
                 val subtleActionTint = MaterialTheme.colorScheme.onSurfaceVariant
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 2.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -2889,30 +2887,30 @@ private fun LibraryDocCard(
                             .minimumInteractiveComponentSize()
                             .clip(CircleShape)
                             .clickable(onClick = onPreviewClick)
-                            .padding(6.dp),
+                            .padding(4.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.PictureAsPdf, contentDescription = "Preview PDF", tint = primaryActionTint, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.PictureAsPdf, contentDescription = "Preview PDF", tint = primaryActionTint, modifier = Modifier.size(17.dp))
                     }
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .clip(CircleShape)
                             .clickable(onClick = onExportHubClick)
-                            .padding(6.dp),
+                            .padding(4.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Outbox, contentDescription = "Export JPG / PDF Hub", tint = primaryActionTint, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Outbox, contentDescription = "Export JPG / PDF Hub", tint = primaryActionTint, modifier = Modifier.size(17.dp))
                     }
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .clip(CircleShape)
                             .clickable(onClick = onEditClick)
-                            .padding(6.dp),
+                            .padding(4.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Edit, contentDescription = "Edit Filters", tint = subtleActionTint, modifier = Modifier.size(17.dp))
+                        Icon(Icons.Default.Edit, contentDescription = "Edit Filters", tint = subtleActionTint, modifier = Modifier.size(16.dp))
                     }
                     if (isLarge) {
                         Box(
@@ -2920,10 +2918,10 @@ private fun LibraryDocCard(
                                 .minimumInteractiveComponentSize()
                                 .clip(CircleShape)
                                 .clickable(onClick = onCompressClick)
-                                .padding(6.dp),
+                                .padding(4.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Compress, contentDescription = "Storage Saver Compress", tint = LumenAmber, modifier = Modifier.size(17.dp))
+                            Icon(Icons.Default.Compress, contentDescription = "Storage Saver Compress", tint = LumenAmber, modifier = Modifier.size(16.dp))
                         }
                     } else {
                         Box(
@@ -2931,14 +2929,14 @@ private fun LibraryDocCard(
                                 .minimumInteractiveComponentSize()
                                 .clip(CircleShape)
                                 .clickable(onClick = onExpiryBadgeClick)
-                                .padding(6.dp),
+                                .padding(4.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 Icons.Default.AccessTime,
                                 contentDescription = "Set Short-Term / Permanent",
                                 tint = if (doc.isShortTerm) primaryActionTint else subtleActionTint,
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
@@ -2947,20 +2945,20 @@ private fun LibraryDocCard(
                             .minimumInteractiveComponentSize()
                             .clip(CircleShape)
                             .clickable(onClick = onShareClick)
-                            .padding(6.dp),
+                            .padding(4.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Share, contentDescription = "Quick Share PDF", tint = subtleActionTint, modifier = Modifier.size(17.dp))
+                        Icon(Icons.Default.Share, contentDescription = "Quick Share PDF", tint = subtleActionTint, modifier = Modifier.size(16.dp))
                     }
                     Box(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .clip(CircleShape)
                             .clickable(onClick = onDeleteClick)
-                            .padding(6.dp),
+                            .padding(4.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = LumenRose, modifier = Modifier.size(17.dp))
+                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = LumenRose, modifier = Modifier.size(16.dp))
                     }
                 }
             }
