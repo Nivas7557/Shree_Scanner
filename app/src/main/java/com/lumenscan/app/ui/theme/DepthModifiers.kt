@@ -58,8 +58,8 @@ fun Modifier.embeddedWell(
                 }
 
             val fillBrush = Brush.verticalGradient(listOf(fillTop, fillBottom))
-            val borderColor = accentBorder?.copy(alpha = if (darkTheme) 0.55f else 0.45f)
-                ?: palette.rimTop.copy(alpha = if (darkTheme) 0.28f else 0.55f)
+            val borderColor = accentBorder?.copy(alpha = if (darkTheme) 0.42f else 0.34f)
+                ?: palette.rimTop.copy(alpha = if (darkTheme) 0.16f else 0.32f)
             val strokePx = strokeWidth.toPx()
 
             onDrawBehind {
@@ -117,10 +117,10 @@ fun Modifier.raisedBevel(
 
             val bodyBrush = Brush.verticalGradient(listOf(bodyTop, bodyBottom))
 
-            val rimTopColor = accentRim?.copy(alpha = if (darkTheme) 0.52f else 0.65f)
-                ?: palette.rimTop.copy(alpha = if (darkTheme) 0.34f else 0.82f)
-            val rimBottomColor = accentRim?.copy(alpha = if (darkTheme) 0.22f else 0.26f)
-                ?: palette.rimBottom.copy(alpha = if (darkTheme) 0.18f else 0.32f)
+            val rimTopColor = accentRim?.copy(alpha = if (darkTheme) 0.36f else 0.48f)
+                ?: palette.rimTop.copy(alpha = if (darkTheme) 0.20f else 0.50f)
+            val rimBottomColor = accentRim?.copy(alpha = if (darkTheme) 0.12f else 0.16f)
+                ?: palette.rimBottom.copy(alpha = if (darkTheme) 0.10f else 0.18f)
             val rimBrush = Brush.verticalGradient(listOf(rimTopColor, rimBottomColor))
 
             onDrawBehind {
@@ -224,11 +224,11 @@ fun Modifier.floatingGlassDock(
             val fillBrush = Brush.verticalGradient(listOf(top, bottom))
             val rimBrush = Brush.verticalGradient(
                 listOf(
-                    if (darkTheme) palette.rimTop.copy(alpha = 0.52f) else Color.White.copy(alpha = 0.92f),
-                    resolvedAccent.copy(alpha = if (darkTheme) 0.26f else 0.24f)
+                    if (darkTheme) palette.rimTop.copy(alpha = 0.36f) else Color.White.copy(alpha = 0.78f),
+                    resolvedAccent.copy(alpha = if (darkTheme) 0.20f else 0.16f)
                 )
             )
-            val strokePx = 0.8.dp.toPx()
+            val strokePx = 0.6.dp.toPx()
             onDrawBehind {
                 drawRoundRect(brush = fillBrush, cornerRadius = cr)
                 drawRoundRect(

@@ -788,8 +788,8 @@ fun LibraryScreen(
                 } else {
                     LazyColumn(
                         modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(bottom = if (isImportantTab) 76.dp else 2.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (isGridView) 6.dp else 4.dp)
+                        contentPadding = PaddingValues(bottom = if (isImportantTab) 76.dp else 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isGridView) 8.dp else 2.dp)
                     ) {
                         if (showTimeline) {
                             groupedTimeline.forEach { (bucketTitle, bucketDocs) ->
@@ -2646,124 +2646,114 @@ private fun LibraryDocCard(
     val cardShape = RoundedCornerShape(16.dp)
     val coverShape = RoundedCornerShape(10.dp)
     val hasCustomGroup = assignableGroups.any { it.equals(doc.folder, ignoreCase = true) }
-    val cardBrush = Brush.verticalGradient(
+    val cardBrush = Brush.horizontalGradient(
         colors = when {
             isPicked -> listOf(
-                docPalette.accent.copy(alpha = if (darkTheme) 0.28f else 0.20f),
-                docPalette.accentDeep.copy(alpha = if (darkTheme) 0.18f else 0.12f)
+                docPalette.accent.copy(alpha = if (darkTheme) 0.24f else 0.16f),
+                docPalette.accentDeep.copy(alpha = if (darkTheme) 0.14f else 0.08f)
             )
             doc.isImportant -> listOf(
-                LumenAmber.copy(alpha = if (darkTheme) 0.16f else 0.12f),
-                docPalette.panelBottom.copy(alpha = if (darkTheme) 0.72f else 0.80f)
+                LumenAmber.copy(alpha = if (darkTheme) 0.13f else 0.09f),
+                Color.Transparent
             )
             gradientEnabled -> listOf(
-                docPalette.panelTop.copy(alpha = if (darkTheme) 0.84f else 0.88f),
-                docPalette.panelBottom.copy(alpha = if (darkTheme) 0.74f else 0.76f)
+                docPalette.surfaceBase.copy(alpha = if (darkTheme) 0.34f else 0.42f),
+                Color.Transparent
             )
-            else -> listOf(cardBg.copy(alpha = 0.94f), cardBg.copy(alpha = 0.94f))
+            else -> listOf(Color.Transparent, Color.Transparent)
         }
     )
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .background(cardBrush)
-            .border(
-                width = if (isPicked) 1.25.dp else 0.7.dp,
-                color = animatedBorder.copy(alpha = if (isPicked) 0.92f else if (darkTheme) 0.42f else 0.78f),
-                shape = cardShape
-            )
-            .combinedClickable(
-                onClick = onCardClick,
-                onLongClick = onCardLongClick
-            )
-    ) {
-        Row(
+    Column(modifier = modifier.fillMaxWidth()) {
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 0.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (selectionMode) {
-                Icon(
-                    imageVector = if (isPicked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                    contentDescription = if (isPicked) "Selected" else "Not selected",
-                    tint = if (isPicked) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .padding(bottom = 4.dp)
-                        .size(18.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(cardBrush)
+                .combinedClickable(
+                    onClick = onCardClick,
+                    onLongClick = onCardLongClick
                 )
-            }
-
-            // Compact floating paper cover centered cleanly beside Title + Meta + Single Action Strip
-            Box(
+        ) {
+            Row(
                 modifier = Modifier
-                    .padding(bottom = 4.dp)
-                    .width(44.dp)
-                    .aspectRatio(0.74f)
-                    .lumenSharedElement("doc-cover-${doc.id}", enabled = enableSharedElement)
-                    .shadow(
-                        elevation = if (darkTheme) 4.dp else 5.dp,
-                        shape = coverShape,
-                        ambientColor = docPalette.accent.copy(alpha = 0.22f),
-                        clip = false
-                    )
-                    .clip(coverShape)
-                    .background(if (darkTheme) docPalette.surfaceVariant else Color.White)
-                    .border(
-                        width = 0.7.dp,
-                        color = if (doc.isImportant) LumenAmber.copy(alpha = 0.65f)
-                        else docPalette.rimTop.copy(alpha = if (darkTheme) 0.35f else 0.88f),
-                        shape = coverShape
-                    )
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                val coverBmp = cover
-                if (coverBmp != null) {
-                    Image(
-                        bitmap = coverBmp.asImageBitmap(),
-                        contentDescription = doc.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                if (selectionMode) {
+                    Icon(
+                        imageVector = if (isPicked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                        contentDescription = if (isPicked) "Selected" else "Not selected",
+                        tint = if (isPicked) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .padding(bottom = 4.dp)
+                            .size(19.dp)
                     )
                 }
-                if (doc.pages.size > 1) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(2.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xCC070A10))
-                            .padding(horizontal = 3.5.dp, vertical = 0.5.dp)
-                    ) {
-                        Text(
-                            text = "${doc.pages.size}P",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
-                            color = Color.White
+
+                // Balanced floating paper cover with subtle theme-tinted depth (zero boxy frame)
+                Box(
+                    modifier = Modifier
+                        .padding(bottom = 5.dp)
+                        .width(48.dp)
+                        .aspectRatio(0.75f)
+                        .lumenSharedElement("doc-cover-${doc.id}", enabled = enableSharedElement)
+                        .shadow(
+                            elevation = if (darkTheme) 5.dp else 6.dp,
+                            shape = coverShape,
+                            ambientColor = docPalette.accent.copy(alpha = 0.22f),
+                            clip = false
+                        )
+                        .clip(coverShape)
+                        .background(if (darkTheme) docPalette.surfaceVariant else Color.White)
+                ) {
+                    val coverBmp = cover
+                    if (coverBmp != null) {
+                        Image(
+                            bitmap = coverBmp.asImageBitmap(),
+                            contentDescription = doc.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
+                    if (doc.pages.size > 1) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(2.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xCC070A10))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "${doc.pages.size}P",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                                color = Color.White
+                            )
+                        }
+                    }
                 }
-            }
 
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(0.dp)
-            ) {
-                // Line 1: Crisp Title + Cloud Sync Dot + Compact Group / Expiry status badges
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(end = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text(
-                        text = doc.title,
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.5.sp,
-                            lineHeight = 16.sp
-                        ),
+                    // Line 1: Crisp Title + Cloud Sync Dot + Compact Group / Expiry status badges
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = doc.title,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                lineHeight = 17.sp
+                            ),
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -2825,7 +2815,7 @@ private fun LibraryDocCard(
                     val pageLabel = if (doc.pages.size == 1) "1 pg" else "${doc.pages.size} pgs"
                     Text(
                         text = "$sizeText · $pageLabel · $dateStr",
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.5.sp, lineHeight = 13.sp),
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 14.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -2982,5 +2972,10 @@ private fun LibraryDocCard(
                 }
             }
         }
+        }
+        com.lumenscan.app.ui.theme.EmbeddedGrooveDivider(
+            darkTheme = darkTheme,
+            modifier = Modifier.padding(start = 66.dp, end = 12.dp, top = 2.dp)
+        )
     }
 }

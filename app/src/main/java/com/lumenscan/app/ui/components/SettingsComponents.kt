@@ -208,7 +208,6 @@ fun SettingsHeroBanner(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(18.dp))
                 .background(sheetBrush)
-                .border(0.7.dp, rimColor, RoundedCornerShape(18.dp))
                 .clickable(onClick = onJumpToStorage)
                 .testTag("settings_storage_summary")
                 .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -395,8 +394,7 @@ fun SettingsSectionCard(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(20.dp))
                 .background(sheetBrush)
-                .border(0.7.dp, rimColor, RoundedCornerShape(20.dp))
-                .padding(12.dp),
+                .padding(horizontal = 12.dp, vertical = 11.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             content()
@@ -452,7 +450,6 @@ fun ExpandableSettingsCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(sheetBrush)
-            .border(0.75.dp, rimColor, RoundedCornerShape(18.dp))
             .testTag(testTag)
     ) {
         Row(
@@ -560,8 +557,7 @@ fun <T> SegmentedSwapBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(CircleShape)
-                .background(palette.surfaceVariant.copy(alpha = if (darkTheme) 0.62f else 0.54f))
-                .border(0.6.dp, palette.rimTop.copy(alpha = if (darkTheme) 0.28f else 0.65f), CircleShape)
+                .background(palette.surfaceVariant.copy(alpha = if (darkTheme) 0.56f else 0.48f))
                 .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -668,7 +664,6 @@ fun <T> CompactGridSwapSelector(
                             .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(12.dp))
                             .background(bg)
-                            .border(if (isSelected) 1.dp else 0.6.dp, borderCol, RoundedCornerShape(12.dp))
                             .clickable { onSelect(opt) }
                             .testTag("${testTagPrefix}_$globalIdx")
                             .padding(horizontal = 6.dp, vertical = 7.dp),
@@ -882,13 +877,8 @@ fun CompactSplitToggleCard(
             .minimumInteractiveComponentSize()
             .clip(shape)
             .background(tileBrush)
-            .border(
-                width = if (checked) 1.dp else 0.6.dp,
-                color = if (checked) palette.navPillBorder else palette.rimTop.copy(alpha = if (darkTheme) 0.30f else 0.65f),
-                shape = shape
-            )
             .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
             .testTag(testTag),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically

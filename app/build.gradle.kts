@@ -21,6 +21,58 @@ val escapedBuildChangelog = rawBuildChangelog
     .replace("'", "\\'")
     .replace("\r\n", "\n")
     .replace("\n", "\\n")
+
+// Parse root app_defaults.txt so user-edited key=value defaults compile directly into BuildConfig
+val appDefaultsMap: Map<String, String> = run {
+    val file = rootProject.file("app_defaults.txt")
+    val parsed = linkedMapOf<String, String>()
+    if (file.exists()) {
+        file.readLines(Charsets.UTF_8).forEach { rawLine ->
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEach
+            val eqIdx = trimmed.indexOf('=')
+            if (eqIdx > 0) {
+                val k = trimmed.substring(0, eqIdx).trim()
+                val v = trimmed.substring(eqIdx + 1).trim()
+                if (k.isNotEmpty()) parsed[k] = v
+            }
+        }
+    }
+    parsed
+}
+
+fun defaultString(key: String, fallback: String): String {
+    val raw = appDefaultsMap[key]
+    return if (raw != null && (raw.isNotEmpty() || fallback.isEmpty())) raw else fallback
+}
+
+fun defaultBool(key: String, fallback: Boolean): Boolean {
+    return when (appDefaultsMap[key]?.lowercase()) {
+        "true", "1", "yes", "on" -> true
+        "false", "0", "no", "off" -> false
+        else -> fallback
+    }
+}
+
+fun defaultInt(key: String, fallback: Int): Int {
+    return appDefaultsMap[key]?.toIntOrNull() ?: fallback
+}
+
+fun escapeKotlinString(value: String): String {
+    return value
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\r", "")
+        .replace("\n", "\\n")
+}
+
+val defaultCustomThemesPacked = listOf(
+    appDefaultsMap["customTheme0"].orEmpty(),
+    appDefaultsMap["customTheme1"].orEmpty(),
+    appDefaultsMap["customTheme2"].orEmpty(),
+    appDefaultsMap["customTheme3"].orEmpty()
+).joinToString(";;")
+
 val releaseKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")
 val releaseKeystorePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
 val releaseKeyAlias = System.getenv("RELEASE_KEY_ALIAS")
@@ -49,6 +101,30 @@ android {
         resValue("string", "official_cert_sha256", officialCertSha256)
         resValue("string", "report_webhook_url", reportWebhookUrl)
         resValue("string", "build_changelog", escapedBuildChangelog)
+
+        buildConfigField("boolean", "DEFAULT_DARK_THEME", defaultBool("darkTheme", false).toString())
+        buildConfigField("boolean", "DEFAULT_GRADIENT_THEMES", defaultBool("gradientThemesEnabled", true).toString())
+        buildConfigField("String", "DEFAULT_GLOSS_THEME_STYLE", "\"${escapeKotlinString(defaultString("glossThemeStyle", "ROYAL_AMETHYST"))}\"")
+        buildConfigField("int", "DEFAULT_ACTIVE_CUSTOM_THEME_SLOT", defaultInt("activeCustomThemeSlot", -1).toString())
+        buildConfigField("String", "DEFAULT_CUSTOM_THEMES_PACKED", "\"${escapeKotlinString(defaultCustomThemesPacked)}\"")
+        buildConfigField("String", "DEFAULT_FILTER_MODE", "\"${escapeKotlinString(defaultString("defaultFilter", "PRINTER"))}\"")
+        buildConfigField("String", "DEFAULT_PDF_QUALITY", "\"${escapeKotlinString(defaultString("defaultQuality", "HIGH"))}\"")
+        buildConfigField("boolean", "DEFAULT_FLATBED_DEWARP", defaultBool("flatbedDewarp", true).toString())
+        buildConfigField("boolean", "DEFAULT_AUTO_DETECT_EDGES", defaultBool("autoDetectEdges", false).toString())
+        buildConfigField("boolean", "DEFAULT_MAGNET_SNAP", defaultBool("magnetSnapEnabled", true).toString())
+        buildConfigField("String", "DEFAULT_DOC_PREFIX", "\"${escapeKotlinString(defaultString("defaultDocPrefix", "Scanned Document"))}\"")
+        buildConfigField("String", "DEFAULT_WATERMARK", "\"${escapeKotlinString(appDefaultsMap["defaultWatermark"].orEmpty())}\"")
+        buildConfigField("String", "DEFAULT_PAGE_SIZE", "\"${escapeKotlinString(defaultString("pageSize", "A4"))}\"")
+        buildConfigField("String", "DEFAULT_PAGE_ORIENTATION", "\"${escapeKotlinString(defaultString("pageOrientation", "AUTO"))}\"")
+        buildConfigField("String", "DEFAULT_PAGE_MARGIN", "\"${escapeKotlinString(defaultString("pageMargin", "NARROW"))}\"")
+        buildConfigField("String", "DEFAULT_CUSTOM_FOLDERS", "\"${escapeKotlinString(appDefaultsMap["customFolders"] ?: "Imports")}\"")
+        buildConfigField("int", "DEFAULT_BIN_VALIDITY_DAYS", defaultInt("binValidityDays", 30).coerceIn(0, 365).toString())
+        buildConfigField("boolean", "DEFAULT_LIBRARY_GRID_VIEW", defaultBool("libraryGridView", false).toString())
+        buildConfigField("boolean", "DEFAULT_IMPORTANT_LOCK", defaultBool("importantLockEnabled", false).toString())
+        buildConfigField("String", "DEFAULT_CAPTURE_RESOLUTION_ID", "\"${escapeKotlinString(appDefaultsMap["captureResolutionId"].orEmpty())}\"")
+        buildConfigField("boolean", "DEFAULT_EXPIRY_REMINDERS", defaultBool("expiryRemindersEnabled", false).toString())
+        buildConfigField("String", "DEFAULT_UPDATE_CHANNEL", "\"${escapeKotlinString(defaultString("updateChannel", "STABLE"))}\"")
+        buildConfigField("String", "DEFAULT_UPDATE_REPO_SLUG", "\"${escapeKotlinString(appDefaultsMap["updateRepoSlug"].orEmpty())}\"")
 
         externalNativeBuild {
             cmake {
@@ -126,6 +202,7 @@ android {
     buildFeatures {
         compose = true
         resValues = true
+        buildConfig = true
     }
 
     externalNativeBuild {

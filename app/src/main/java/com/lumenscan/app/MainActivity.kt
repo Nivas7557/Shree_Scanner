@@ -2476,7 +2476,9 @@ class MainActivity : ComponentActivity() {
             LumenScanTheme(
                 darkTheme = appSettings.darkTheme,
                 glossStyle = appSettings.glossThemeStyle,
-                gradientThemes = appSettings.gradientThemesEnabled
+                gradientThemes = appSettings.gradientThemesEnabled,
+                activeCustomThemeSlot = appSettings.activeCustomThemeSlot,
+                customThemes = appSettings.customThemes
             ) {
                 val glossPalette = LocalGlossPalette.current
                 val navUnselectedColor = MaterialTheme.colorScheme.onSurfaceVariant

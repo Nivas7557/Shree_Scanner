@@ -18,33 +18,36 @@ object AppPreferences {
     private const val PREFS_NAME = "lumenscan_prefs"
 
     fun load(context: Context): AppSettings {
+        val defaults = AppDefaults.createDefaultSettings()
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val glossThemeStyle = runCatching {
-            GlossThemeStyle.valueOf(prefs.getString("glossThemeStyle", GlossThemeStyle.ROYAL_AMETHYST.name) ?: GlossThemeStyle.ROYAL_AMETHYST.name)
-        }.getOrDefault(GlossThemeStyle.ROYAL_AMETHYST)
+            GlossThemeStyle.valueOf(prefs.getString("glossThemeStyle", defaults.glossThemeStyle.name) ?: defaults.glossThemeStyle.name)
+        }.getOrDefault(defaults.glossThemeStyle)
         val filter = runCatching {
-            FilterMode.valueOf(prefs.getString("defaultFilter", FilterMode.PRINTER.name) ?: FilterMode.PRINTER.name)
-        }.getOrDefault(FilterMode.PRINTER)
+            FilterMode.valueOf(prefs.getString("defaultFilter", defaults.defaultFilter.name) ?: defaults.defaultFilter.name)
+        }.getOrDefault(defaults.defaultFilter)
         val quality = runCatching {
-            PdfQuality.valueOf(prefs.getString("defaultQuality", PdfQuality.HIGH.name) ?: PdfQuality.HIGH.name)
-        }.getOrDefault(PdfQuality.HIGH)
+            PdfQuality.valueOf(prefs.getString("defaultQuality", defaults.defaultQuality.name) ?: defaults.defaultQuality.name)
+        }.getOrDefault(defaults.defaultQuality)
         val pageSize = runCatching {
-            PageSizeOption.valueOf(prefs.getString("pageSize", PageSizeOption.A4.name) ?: PageSizeOption.A4.name)
-        }.getOrDefault(PageSizeOption.A4)
+            PageSizeOption.valueOf(prefs.getString("pageSize", defaults.pageSetup.pageSize.name) ?: defaults.pageSetup.pageSize.name)
+        }.getOrDefault(defaults.pageSetup.pageSize)
         val orientation = runCatching {
-            PageOrientationOption.valueOf(prefs.getString("pageOrientation", PageOrientationOption.AUTO.name) ?: PageOrientationOption.AUTO.name)
-        }.getOrDefault(PageOrientationOption.AUTO)
+            PageOrientationOption.valueOf(prefs.getString("pageOrientation", defaults.pageSetup.orientation.name) ?: defaults.pageSetup.orientation.name)
+        }.getOrDefault(defaults.pageSetup.orientation)
         val margin = runCatching {
-            PageMarginOption.valueOf(prefs.getString("pageMargin", PageMarginOption.NARROW.name) ?: PageMarginOption.NARROW.name)
-        }.getOrDefault(PageMarginOption.NARROW)
+            PageMarginOption.valueOf(prefs.getString("pageMargin", defaults.pageSetup.margin.name) ?: defaults.pageSetup.margin.name)
+        }.getOrDefault(defaults.pageSetup.margin)
 
         val groupsInitialized = prefs.getBoolean("groupsInitialized", false)
         val customFolders = if (!groupsInitialized) {
+            val initialFolders = defaults.customFolders
+            val initialJson = org.json.JSONArray().apply { initialFolders.forEach { put(it) } }.toString()
             prefs.edit()
                 .putBoolean("groupsInitialized", true)
-                .putString("customFolders", "[\"Imports\"]")
+                .putString("customFolders", initialJson)
                 .apply()
-            listOf("Imports")
+            initialFolders
         } else {
             runCatching {
                 val raw = prefs.getString("customFolders", "[]") ?: "[]"
@@ -83,17 +86,31 @@ object AppPreferences {
             (0 until arr.length()).mapNotNull { i -> arr.optString(i).trim().takeIf { it.isNotEmpty() } }.toSet()
         }.getOrDefault(emptySet())
 
+        val customThemes = if (prefs.contains("customThemes")) {
+            runCatching {
+                AppDefaults.deserializeCustomThemes(org.json.JSONArray(prefs.getString("customThemes", "[]") ?: "[]"))
+            }.getOrDefault(defaults.customThemes)
+        } else {
+            defaults.customThemes
+        }
+
+        val savedSlot = prefs.getInt("activeCustomThemeSlot", defaults.activeCustomThemeSlot ?: -1)
+        val activeCustomThemeSlot = savedSlot.takeIf { slot ->
+            slot in 0 until com.lumenscan.app.model.CustomThemePreset.MAX_SLOTS &&
+                customThemes.any { it.slotIndex == slot }
+        }
+
         return AppSettings(
-            darkTheme = prefs.getBoolean("darkTheme", false),
-            gradientThemesEnabled = prefs.getBoolean("gradientThemesEnabled", true),
+            darkTheme = prefs.getBoolean("darkTheme", defaults.darkTheme),
+            gradientThemesEnabled = prefs.getBoolean("gradientThemesEnabled", defaults.gradientThemesEnabled),
             glossThemeStyle = glossThemeStyle,
             defaultFilter = filter,
             defaultQuality = quality,
-            flatbedDewarp = prefs.getBoolean("flatbedDewarp", true),
-            autoDetectEdges = prefs.getBoolean("autoDetectEdges", false),
-            magnetSnapEnabled = prefs.getBoolean("magnetSnapEnabled", true),
-            defaultDocPrefix = prefs.getString("defaultDocPrefix", "Scanned Document") ?: "Scanned Document",
-            defaultWatermark = prefs.getString("defaultWatermark", "") ?: "",
+            flatbedDewarp = prefs.getBoolean("flatbedDewarp", defaults.flatbedDewarp),
+            autoDetectEdges = prefs.getBoolean("autoDetectEdges", defaults.autoDetectEdges),
+            magnetSnapEnabled = prefs.getBoolean("magnetSnapEnabled", defaults.magnetSnapEnabled),
+            defaultDocPrefix = prefs.getString("defaultDocPrefix", defaults.defaultDocPrefix) ?: defaults.defaultDocPrefix,
+            defaultWatermark = prefs.getString("defaultWatermark", defaults.defaultWatermark) ?: defaults.defaultWatermark,
             pageSetup = PageSetupConfig(
                 pageSize = pageSize,
                 orientation = orientation,
@@ -103,19 +120,21 @@ object AppPreferences {
             linkedFolders = linkedFolders,
             hiddenAutoFolders = hiddenAutoFolders,
             importedSourceKeys = importedSourceKeys,
-            binValidityDays = prefs.getInt("binValidityDays", 30),
-            libraryGridView = prefs.getBoolean("libraryGridView", false),
-            importantLockEnabled = prefs.getBoolean("importantLockEnabled", false),
-            captureResolutionId = prefs.getString("captureResolutionId", "") ?: "",
+            binValidityDays = prefs.getInt("binValidityDays", defaults.binValidityDays),
+            libraryGridView = prefs.getBoolean("libraryGridView", defaults.libraryGridView),
+            importantLockEnabled = prefs.getBoolean("importantLockEnabled", defaults.importantLockEnabled),
+            captureResolutionId = prefs.getString("captureResolutionId", defaults.captureResolutionId) ?: defaults.captureResolutionId,
             savedGoogleDriveEmail = prefs.getString("savedGoogleDriveEmail", "") ?: "",
             customSaveTreeUri = prefs.getString("customSaveTreeUri", "") ?: "",
             customSaveFolderLabel = prefs.getString("customSaveFolderLabel", "") ?: "",
-            expiryRemindersEnabled = prefs.getBoolean("expiryRemindersEnabled", false),
+            expiryRemindersEnabled = prefs.getBoolean("expiryRemindersEnabled", defaults.expiryRemindersEnabled),
+            activeCustomThemeSlot = activeCustomThemeSlot,
+            customThemes = customThemes,
             updateChannel = runCatching {
-                UpdateChannel.valueOf(prefs.getString("updateChannel", UpdateChannel.STABLE.name) ?: UpdateChannel.STABLE.name)
-            }.getOrDefault(UpdateChannel.STABLE),
+                UpdateChannel.valueOf(prefs.getString("updateChannel", defaults.updateChannel.name) ?: defaults.updateChannel.name)
+            }.getOrDefault(defaults.updateChannel),
             skippedUpdateTag = prefs.getString("skippedUpdateTag", "") ?: "",
-            updateRepoSlug = prefs.getString("updateRepoSlug", "") ?: ""
+            updateRepoSlug = prefs.getString("updateRepoSlug", defaults.updateRepoSlug) ?: defaults.updateRepoSlug
         )
     }
 
@@ -168,6 +187,8 @@ object AppPreferences {
             .putString("customSaveTreeUri", settings.customSaveTreeUri)
             .putString("customSaveFolderLabel", settings.customSaveFolderLabel)
             .putBoolean("expiryRemindersEnabled", settings.expiryRemindersEnabled)
+            .putInt("activeCustomThemeSlot", settings.activeCustomThemeSlot ?: -1)
+            .putString("customThemes", AppDefaults.serializeCustomThemes(settings.customThemes).toString())
             .putString("updateChannel", settings.updateChannel.name)
             .putString("skippedUpdateTag", settings.skippedUpdateTag)
             .putString("updateRepoSlug", settings.updateRepoSlug)
@@ -268,14 +289,15 @@ object AppPreferences {
         editor.apply()
     }
 
-    /** Resets visual/scan/export preferences to factory defaults while preserving saved documents & groups. */
+    /** Resets visual/scan/export preferences to APK defaults (from app_defaults.txt) while preserving saved documents & groups. */
     fun resetPreferencesPreservingLibrary(current: AppSettings): AppSettings =
-        AppSettings(
+        AppDefaults.createDefaultSettings().copy(
             customFolders = current.customFolders,
             linkedFolders = current.linkedFolders,
             hiddenAutoFolders = current.hiddenAutoFolders,
             importedSourceKeys = current.importedSourceKeys,
             savedGoogleDriveEmail = current.savedGoogleDriveEmail,
-            importantLockEnabled = current.importantLockEnabled
+            importantLockEnabled = current.importantLockEnabled,
+            customThemes = current.customThemes
         )
 }

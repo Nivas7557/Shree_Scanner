@@ -283,10 +283,27 @@ enum class GlossThemeStyle(
     val shortLabel: String,
     val subtitle: String
 ) {
-    LIQUID_GLASS("Glacier Sky", "Glacier", "Arctic sky sheen & silky frosted depth"),
-    NEON_CYBER("Ocean Pulse", "Pulse", "Electric cyan & cobalt prism glow"),
-    AURORA_EMERALD("Aurora Mint", "Aurora", "Fresh jade emerald, seafoam & boreal gold"),
-    ROYAL_AMETHYST("Rose Velvet", "Velvet", "Warm rose petal, blush orchid & champagne shimmer")
+    ROYAL_AMETHYST("Rose Velvet", "Velvet", "Warm rose petal, blush orchid & champagne mist"),
+    LIQUID_GLASS("Glacier Sky", "Glacier", "Arctic mist, cerulean sky & crisp slate"),
+    NEON_CYBER("Ocean Pulse", "Pulse", "Clear cyan, cobalt sapphire & soft iris"),
+    AURORA_EMERALD("Aurora Mint", "Aurora", "Jade emerald, seafoam mist & boreal amber"),
+    SAND_LINEN("Warm Linen", "Linen", "Soft ivory cream, terracotta & muted sage"),
+    LAVENDER_MIST("Lavender Mist", "Iris", "Calm periwinkle, wisteria & twilight plum"),
+    SUNSET_APRICOT("Sunset Apricot", "Apricot", "Warm peach silk, coral & honey amber"),
+    MATCHA_STONE("Matcha Stone", "Matcha", "Celadon tea leaf, river stone & warm bark")
+}
+
+data class CustomThemePreset(
+    val slotIndex: Int,
+    val name: String,
+    val primaryArgb: Long,
+    val secondaryArgb: Long,
+    val tertiaryArgb: Long,
+    val softness: Float = 0.55f
+) {
+    companion object {
+        const val MAX_SLOTS = 4
+    }
 }
 
 enum class BackupScope(val label: String) {
@@ -364,6 +381,9 @@ data class AppSettings(
     val customSaveFolderLabel: String = "",
     // Opt-in local reminder notification fired 24h before Short-Term scans expire
     val expiryRemindersEnabled: Boolean = false,
+    // Optional user-created DIY theme slots (0..3) and active slot selector (null = built-in glossThemeStyle)
+    val activeCustomThemeSlot: Int? = null,
+    val customThemes: List<CustomThemePreset> = emptyList(),
     // GitHub Releases self-update channel preference & duplicate-suppression state
     val updateChannel: UpdateChannel = UpdateChannel.STABLE,
     val skippedUpdateTag: String = "",

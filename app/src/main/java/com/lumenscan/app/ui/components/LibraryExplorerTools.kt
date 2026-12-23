@@ -548,18 +548,18 @@ fun LibraryDocGridCard(
     val itemBrush = androidx.compose.ui.graphics.Brush.verticalGradient(
         colors = when {
             isPicked -> listOf(
-                gridPalette.accent.copy(alpha = if (darkTheme) 0.28f else 0.20f),
-                gridPalette.accentDeep.copy(alpha = if (darkTheme) 0.18f else 0.12f)
+                gridPalette.accent.copy(alpha = if (darkTheme) 0.24f else 0.16f),
+                gridPalette.accentDeep.copy(alpha = if (darkTheme) 0.14f else 0.08f)
             )
             doc.isImportant -> listOf(
-                LumenAmber.copy(alpha = if (darkTheme) 0.16f else 0.12f),
-                gridPalette.panelBottom.copy(alpha = if (darkTheme) 0.72f else 0.80f)
+                LumenAmber.copy(alpha = if (darkTheme) 0.14f else 0.10f),
+                Color.Transparent
             )
             gradientEnabled -> listOf(
-                gridPalette.panelTop.copy(alpha = if (darkTheme) 0.84f else 0.88f),
-                gridPalette.panelBottom.copy(alpha = if (darkTheme) 0.74f else 0.76f)
+                gridPalette.surfaceBase.copy(alpha = if (darkTheme) 0.34f else 0.44f),
+                gridPalette.panelBottom.copy(alpha = if (darkTheme) 0.16f else 0.18f)
             )
-            else -> listOf(cardBg.copy(alpha = 0.94f), cardBg.copy(alpha = 0.94f))
+            else -> listOf(Color.Transparent, Color.Transparent)
         }
     )
     Column(
@@ -567,39 +567,30 @@ fun LibraryDocGridCard(
             .fillMaxWidth()
             .clip(cardShape)
             .background(itemBrush)
-            .border(
-                width = if (isPicked) 1.25.dp else 0.7.dp,
-                color = animatedBorder.copy(alpha = if (isPicked) 0.92f else if (darkTheme) 0.40f else 0.76f),
-                shape = cardShape
-            )
             .combinedClickable(
                 onClick = onCardClick,
                 onLongClick = onCardLongClick
             )
-            .padding(5.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+            .padding(7.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        // Floating paper cover resting inside the theme-tinted glass tile
+        // Floating paper cover resting directly on soft ambient backdrop (zero boxy frame)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(1.06f)
+                .aspectRatio(1.04f)
                 .lumenSharedElement("doc-cover-${doc.id}", enabled = enableSharedElement)
                 .shadow(
-                    elevation = if (darkTheme) 5.dp else 6.dp,
+                    elevation = if (darkTheme) 6.dp else 7.dp,
                     shape = coverShape,
-                    ambientColor = gridPalette.accent.copy(alpha = 0.20f),
+                    ambientColor = gridPalette.accent.copy(alpha = 0.22f),
                     clip = false
                 )
                 .clip(coverShape)
                 .background(if (darkTheme) gridPalette.surfaceVariant else Color.White)
                 .border(
-                    width = 0.7.dp,
-                    color = when {
-                        isPicked -> gridPalette.accent
-                        doc.isImportant -> LumenAmber.copy(alpha = 0.60f)
-                        else -> gridPalette.rimTop.copy(alpha = if (darkTheme) 0.35f else 0.85f)
-                    },
+                    width = if (isPicked) 1.5.dp else 0.dp,
+                    color = if (isPicked) gridPalette.accent else Color.Transparent,
                     shape = coverShape
                 )
         ) {

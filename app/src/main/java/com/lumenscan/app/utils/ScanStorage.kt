@@ -1020,6 +1020,8 @@ object ScanStorage {
                     put("customFolders", JSONArray().apply {
                         settings.customFolders.forEach { put(it) }
                     })
+                    put("activeCustomThemeSlot", settings.activeCustomThemeSlot ?: -1)
+                    put("customThemes", AppDefaults.serializeCustomThemes(settings.customThemes))
                 }
                 zos.putNextEntry(ZipEntry("settings_backup.json"))
                 zos.write(settingsJson.toString().toByteArray(Charsets.UTF_8))
@@ -1198,7 +1200,15 @@ object ScanStorage {
                                 PageMarginOption.valueOf(o.optString("margin", currentSettings.pageSetup.margin.name))
                             }.getOrDefault(currentSettings.pageSetup.margin)
                         ),
-                        customFolders = combinedFolders
+                        customFolders = combinedFolders,
+                        customThemes = if (o.has("customThemes")) {
+                            AppDefaults.deserializeCustomThemes(o.optJSONArray("customThemes"))
+                                .ifEmpty { currentSettings.customThemes }
+                        } else {
+                            currentSettings.customThemes
+                        },
+                        activeCustomThemeSlot = o.optInt("activeCustomThemeSlot", currentSettings.activeCustomThemeSlot ?: -1)
+                            .takeIf { it in 0 until com.lumenscan.app.model.CustomThemePreset.MAX_SLOTS }
                     )
                 }.getOrDefault(currentSettings)
             } else {

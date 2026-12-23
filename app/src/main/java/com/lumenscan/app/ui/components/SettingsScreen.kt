@@ -15,9 +15,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
@@ -56,6 +59,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.LightMode
@@ -116,6 +120,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.lumenscan.app.model.AppSettings
+import com.lumenscan.app.model.CustomThemePreset
 import com.lumenscan.app.model.FilterMode
 import com.lumenscan.app.model.GlossThemeStyle
 import com.lumenscan.app.model.PageMarginOption
@@ -129,6 +134,7 @@ import com.lumenscan.app.ui.theme.LocalGradientThemesEnabled
 import com.lumenscan.app.ui.theme.LumenAmber
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
+import com.lumenscan.app.ui.theme.ThemePaletteEngine
 import com.lumenscan.app.ui.theme.floatingGlassDock
 import com.lumenscan.app.ui.theme.resolveGlossPalette
 import com.lumenscan.app.utils.AppConstants
@@ -214,6 +220,7 @@ fun SettingsScreen(
 
     var storageSwapTab by rememberSaveable { mutableStateOf(StorageSwapTab.FOLDER) }
     var diagnosticsSwapTab by rememberSaveable { mutableStateOf(DiagnosticsSwapTab.HEALTH) }
+    var editingCustomThemeSlot by remember { mutableStateOf<Int?>(null) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -331,88 +338,257 @@ fun SettingsScreen(
         } else null
     }
 
-    @Composable
-    fun ThemeSwatchStrip(compactTiles: Boolean) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(if (compactTiles) 6.dp else 8.dp)
-        ) {
-            GlossThemeStyle.entries.forEach { style ->
-                val preview = resolveGlossPalette(
-                    style = style,
-                    darkTheme = settings.darkTheme,
-                    gradientThemes = settings.gradientThemesEnabled
-                )
-                val isSelected = settings.glossThemeStyle == style
-                val swatchShape = RoundedCornerShape(if (compactTiles) 14.dp else 18.dp)
-                val tileBrush = if (settings.gradientThemesEnabled) {
-                    Brush.linearGradient(
-                        listOf(preview.bgBase, preview.bgMid1, preview.bgEnd)
-                    )
-                } else {
-                    Brush.linearGradient(listOf(preview.bgBase, preview.bgBase))
-                }
+    val activeCustomTheme = remember(settings.activeCustomThemeSlot, settings.customThemes) {
+        settings.activeCustomThemeSlot?.let { slot -> settings.customThemes.firstOrNull { it.slotIndex == slot } }
+    }
+    val activeThemeShortLabel = activeCustomTheme?.name ?: settings.glossThemeStyle.shortLabel
+    val activeThemeSubtitle = activeCustomTheme?.let { "Custom DIY multi-gradient theme" }
+        ?: "${settings.glossThemeStyle.label} · ${settings.glossThemeStyle.subtitle}"
 
-                Column(
+    @OptIn(ExperimentalFoundationApi::class)
+    @Composable
+    fun BuiltInThemeOrbCell(style: GlossThemeStyle, compactTiles: Boolean, modifier: Modifier = Modifier) {
+        val preview = resolveGlossPalette(
+            style = style,
+            darkTheme = settings.darkTheme,
+            gradientThemes = settings.gradientThemesEnabled
+        )
+        val isSelected = settings.activeCustomThemeSlot == null && settings.glossThemeStyle == style
+        val orbSize = if (compactTiles) 30.dp else 34.dp
+        val orbBrush = if (settings.gradientThemesEnabled) {
+            Brush.linearGradient(listOf(preview.accent, preview.secondaryGlow, preview.tertiaryGlow))
+        } else {
+            Brush.linearGradient(listOf(preview.accent, preview.accent))
+        }
+
+        Column(
+            modifier = modifier
+                .minimumInteractiveComponentSize()
+                .clip(RoundedCornerShape(14.dp))
+                .clickable {
+                    onSettingsChange(settings.copy(glossThemeStyle = style, activeCustomThemeSlot = null))
+                }
+                .testTag("settings_theme_${style.name.lowercase()}")
+                .padding(vertical = 4.dp, horizontal = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(orbSize + 4.dp)
+                    .clip(CircleShape)
+                    .background(if (isSelected) preview.accent.copy(alpha = 0.20f) else Color.Transparent)
+                    .border(
+                        width = if (isSelected) 1.5.dp else 0.dp,
+                        color = if (isSelected) preview.accent else Color.Transparent,
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .minimumInteractiveComponentSize()
-                        .clip(swatchShape)
-                        .background(tileBrush)
-                        .border(
-                            width = if (isSelected) 1.6.dp else 0.7.dp,
-                            color = if (isSelected) preview.accent else preview.rimTop.copy(alpha = 0.72f),
-                            shape = swatchShape
-                        )
-                        .clickable {
-                            onSettingsChange(settings.copy(glossThemeStyle = style))
-                        }
-                        .testTag("settings_theme_${style.name.lowercase()}")
-                        .padding(horizontal = 4.dp, vertical = if (compactTiles) 7.dp else 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(if (compactTiles) 4.dp else 6.dp)
+                        .size(orbSize - 2.dp)
+                        .clip(CircleShape)
+                        .background(orbBrush),
+                    contentAlignment = Alignment.Center
                 ) {
-                    val orbSize = if (compactTiles) 22.dp else 26.dp
-                    val orbModifier = if (settings.gradientThemesEnabled) {
-                        Modifier
-                            .size(orbSize)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(preview.accent, preview.secondaryGlow, preview.tertiaryGlow)
-                                )
-                            )
-                    } else {
-                        Modifier
-                            .size(orbSize)
-                            .clip(CircleShape)
-                            .background(preview.accent)
+                    if (isSelected) {
+                        Icon(
+                            Icons.Default.Check,
+                            contentDescription = "Active theme",
+                            tint = ThemePaletteEngine.bestOnColor(preview.accent),
+                            modifier = Modifier.size(13.dp)
+                        )
                     }
-                    Box(modifier = orbModifier, contentAlignment = Alignment.Center) {
-                        if (isSelected) {
-                            Icon(
-                                Icons.Default.Check,
-                                contentDescription = "Active theme",
-                                tint = Color.White,
-                                modifier = Modifier.size(12.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = style.shortLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 10.5.sp
-                        ),
-                        color = if (isSelected) {
-                            if (settings.darkTheme) preview.accent else preview.accentDeep
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                        maxLines = 1
-                    )
                 }
             }
+            Text(
+                text = style.shortLabel,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 9.5.sp
+                ),
+                color = if (isSelected) {
+                    if (settings.darkTheme) preview.accent else preview.accentDeep
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+
+    @OptIn(ExperimentalFoundationApi::class)
+    @Composable
+    fun CustomThemeOrbCell(slotIndex: Int, compactTiles: Boolean, modifier: Modifier = Modifier) {
+        val preset = settings.customThemes.firstOrNull { it.slotIndex == slotIndex }
+        val isSelected = preset != null && settings.activeCustomThemeSlot == slotIndex
+        val preview = preset?.let {
+            ThemePaletteEngine.resolveCustomGlossPalette(it, settings.darkTheme, settings.gradientThemesEnabled)
+        }
+        val orbSize = if (compactTiles) 30.dp else 34.dp
+
+        Column(
+            modifier = modifier
+                .minimumInteractiveComponentSize()
+                .clip(RoundedCornerShape(14.dp))
+                .combinedClickable(
+                    onClick = {
+                        if (preset == null || isSelected) {
+                            editingCustomThemeSlot = slotIndex
+                        } else {
+                            onSettingsChange(settings.copy(activeCustomThemeSlot = slotIndex))
+                        }
+                    },
+                    onLongClick = { editingCustomThemeSlot = slotIndex }
+                )
+                .testTag("settings_theme_custom_$slotIndex")
+                .padding(vertical = 4.dp, horizontal = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier.size(orbSize + 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (preset != null && preview != null) {
+                    val orbBrush = if (settings.gradientThemesEnabled) {
+                        Brush.linearGradient(
+                            listOf(
+                                Color(preset.primaryArgb.toInt()),
+                                Color(preset.secondaryArgb.toInt()),
+                                Color(preset.tertiaryArgb.toInt())
+                            )
+                        )
+                    } else {
+                        Brush.linearGradient(
+                            listOf(
+                                Color(preset.primaryArgb.toInt()),
+                                Color(preset.primaryArgb.toInt())
+                            )
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(orbSize + 4.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) preview.accent.copy(alpha = 0.22f) else Color.Transparent)
+                            .border(
+                                width = if (isSelected) 1.5.dp else 0.dp,
+                                color = if (isSelected) preview.accent else Color.Transparent,
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(orbSize - 2.dp)
+                                .clip(CircleShape)
+                                .background(orbBrush),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isSelected) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = "Active custom theme",
+                                    tint = ThemePaletteEngine.bestOnColor(Color(preset.primaryArgb.toInt())),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(13.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(0.6.dp, preview.accent.copy(alpha = 0.65f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Edit,
+                            contentDescription = "Edit custom theme",
+                            tint = preview.accentDeep,
+                            modifier = Modifier.size(8.dp)
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(orbSize - 2.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (settings.darkTheme) 0.50f else 0.62f))
+                            .border(
+                                width = 0.9.dp,
+                                color = glossPalette.accent.copy(alpha = 0.42f),
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = "Create DIY theme #${slotIndex + 1}",
+                            tint = glossPalette.accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
+            Text(
+                text = preset?.name?.take(8) ?: "DIY ${slotIndex + 1}",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 9.5.sp
+                ),
+                color = when {
+                    isSelected && preview != null -> if (settings.darkTheme) preview.accent else preview.accentDeep
+                    preset != null -> MaterialTheme.colorScheme.onSurface
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+
+    @Composable
+    fun ThemeSwatchStrip(compactTiles: Boolean) {
+        val allBuiltIns = GlossThemeStyle.entries
+        val row1 = allBuiltIns.take(6)
+        val row2BuiltIns = allBuiltIns.drop(6).take(2)
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                row1.forEach { style ->
+                    BuiltInThemeOrbCell(style = style, compactTiles = compactTiles, modifier = Modifier.weight(1f))
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                row2BuiltIns.forEach { style ->
+                    BuiltInThemeOrbCell(style = style, compactTiles = compactTiles, modifier = Modifier.weight(1f))
+                }
+                for (slotIdx in 0 until CustomThemePreset.MAX_SLOTS) {
+                    CustomThemeOrbCell(slotIndex = slotIdx, compactTiles = compactTiles, modifier = Modifier.weight(1f))
+                }
+            }
+            Text(
+                text = "Tap any DIY orb to open color wheel · Tap active or long-press to remix",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
         }
     }
 
@@ -1612,7 +1788,7 @@ fun SettingsScreen(
                     item(key = "s_appearance") {
                         ExpandableSettingsCard(
                             title = "Theme & Document Naming",
-                            summary = "${settings.glossThemeStyle.shortLabel} · ${if (settings.darkTheme) "Dark" else "Light"}",
+                            summary = "$activeThemeShortLabel · ${if (settings.darkTheme) "Dark" else "Light"}",
                             icon = Icons.Default.Palette,
                             darkTheme = settings.darkTheme,
                             forceExpanded = true,
@@ -1999,7 +2175,7 @@ fun SettingsScreen(
                             item(key = "cat_appearance") {
                                 SettingsSectionCard(
                                     title = "Theme & Naming",
-                                    subtitle = "${settings.glossThemeStyle.label} · ${settings.glossThemeStyle.subtitle}",
+                                    subtitle = activeThemeSubtitle,
                                     icon = Icons.Default.Palette,
                                     darkTheme = settings.darkTheme,
                                     testTag = "settings_section_appearance"
@@ -2298,6 +2474,42 @@ fun SettingsScreen(
                     Text("Cancel")
                 }
             }
+        )
+    }
+
+    editingCustomThemeSlot?.let { slotIdx ->
+        val existingPreset = settings.customThemes.firstOrNull { it.slotIndex == slotIdx }
+        CustomThemeDiyDialog(
+            slotIndex = slotIdx,
+            existingPreset = existingPreset,
+            darkTheme = settings.darkTheme,
+            onDismiss = { editingCustomThemeSlot = null },
+            onSave = { preset ->
+                val updated = (settings.customThemes.filterNot { it.slotIndex == slotIdx } + preset)
+                    .sortedBy { it.slotIndex }
+                onSettingsChange(
+                    settings.copy(
+                        customThemes = updated,
+                        activeCustomThemeSlot = slotIdx
+                    )
+                )
+                editingCustomThemeSlot = null
+                onClearCacheFeedback("Applied DIY theme \"${preset.name}\"")
+            },
+            onDelete = if (existingPreset != null) {
+                {
+                    val updated = settings.customThemes.filterNot { it.slotIndex == slotIdx }
+                    val nextActive = if (settings.activeCustomThemeSlot == slotIdx) null else settings.activeCustomThemeSlot
+                    onSettingsChange(
+                        settings.copy(
+                            customThemes = updated,
+                            activeCustomThemeSlot = nextActive
+                        )
+                    )
+                    editingCustomThemeSlot = null
+                    onClearCacheFeedback("Cleared DIY theme slot #${slotIdx + 1}")
+                }
+            } else null
         )
     }
 }

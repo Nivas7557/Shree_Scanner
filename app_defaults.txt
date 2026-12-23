@@ -1,0 +1,73 @@
+# ==============================================================================
+# LumenScan Build-Time Default Settings (app_defaults.txt)
+# ------------------------------------------------------------------------------
+# Edit any value below and rebuild the APK to change fresh-install defaults
+# and "Reset Preferences" factory defaults. Lines starting with '#' are ignored.
+# Blank values fall back safely to built-in defaults.
+# ==============================================================================
+
+# --- Theme & Appearance ---
+# false = Soft Light (zero eye strain), true = Studio Dark
+darkTheme=false
+# true = Multi-gradient ambient glass, false = Solid matte
+gradientThemesEnabled=true
+# Built-in theme ID (first 6 = Row 1, last 2 = Row 2):
+#   ROYAL_AMETHYST (Rose Velvet)
+#   LIQUID_GLASS   (Glacier Sky)
+#   NEON_CYBER     (Ocean Pulse)
+#   AURORA_EMERALD (Aurora Mint)
+#   SAND_LINEN     (Warm Linen)
+#   LAVENDER_MIST  (Lavender Mist)
+#   SUNSET_APRICOT (Sunset Apricot)
+#   MATCHA_STONE   (Matcha Stone)
+glossThemeStyle=ROYAL_AMETHYST
+# -1 = Use glossThemeStyle above, or 0..3 to launch directly with a customTheme slot
+activeCustomThemeSlot=-1
+
+# Optional pre-baked Custom DIY Theme slots (0..3)
+# Format: Name|#PRIMARY|#SECONDARY|#TERTIARY|softness(0.0..1.0)
+# Example: Ocean Peach|#0D9488|#F59E0B|#EC4899|0.55
+customTheme0=
+customTheme1=
+customTheme2=
+customTheme3=
+
+# --- Capture & Scan Engine ---
+# Filter options: PRINTER, MAGIC, BW, GRAYSCALE, ECO, ORIGINAL
+defaultFilter=PRINTER
+flatbedDewarp=true
+autoDetectEdges=false
+magnetSnapEnabled=true
+# Leave empty to automatically pick the device's crisp 2nd-highest rear camera MP
+captureResolutionId=
+
+# --- Page Setup & Export ---
+# PDF quality options: HIGH, MEDIUM, COMPACT
+defaultQuality=HIGH
+# Page size options: AUTO, A4, LETTER, LEGAL
+pageSize=A4
+# Orientation options: AUTO, PORTRAIT, LANDSCAPE
+pageOrientation=AUTO
+# Margin options: BORDERLESS, NARROW, STANDARD
+pageMargin=NARROW
+
+# --- Naming & Watermark ---
+defaultDocPrefix=Scanned Document
+defaultWatermark=
+
+# --- Library, Groups & Storage ---
+# Comma-separated initial custom groups (system tabs Important/All/Short-Term are automatic)
+customFolders=Imports
+# Days before Expiry Bin permanently deletes trashed scans (0 = Manual / Never auto-delete)
+binValidityDays=30
+libraryGridView=false
+expiryRemindersEnabled=false
+
+# --- Vault & Security ---
+importantLockEnabled=false
+
+# --- App Updates ---
+# Options: STABLE, BETA, OFF
+updateChannel=STABLE
+# Optional GitHub repository slug (e.g. owner/repo)
+updateRepoSlug=
