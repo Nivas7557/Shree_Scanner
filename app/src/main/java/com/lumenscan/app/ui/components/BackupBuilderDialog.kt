@@ -135,12 +135,12 @@ fun BackupBuilderDialog(
     val estimatedBytes = modeEstimates[options.compressionMode] ?: 0L
 
     val dateFormatter = remember { SimpleDateFormat("dd MMM yyyy", Locale.getDefault()) }
-    val cardFill = if (darkTheme) Color(0xFF101B2E) else Color(0xFFF3F8FD)
-    val cardBorder = palette.rimTop.copy(alpha = 0.55f)
+    val cardFill = palette.surfaceVariant.copy(alpha = if (darkTheme) 0.65f else 0.54f)
+    val cardBorder = palette.rimTop.copy(alpha = if (darkTheme) 0.45f else 0.75f)
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = if (darkTheme) Color(0xF60E1728) else Color(0xFAFFFFFF),
+        containerColor = palette.surfaceBase,
         shape = RoundedCornerShape(22.dp),
         title = {
             Row(
@@ -618,13 +618,13 @@ fun BackupReadyDestinationDialog(
     onDismiss: () -> Unit
 ) {
     val palette = LocalGlossPalette.current
-    val cardFill = if (darkTheme) Color(0xFF101B2E) else Color(0xFFF3F8FD)
-    val cardBorder = palette.rimTop.copy(alpha = 0.55f)
+    val cardFill = palette.surfaceVariant.copy(alpha = if (darkTheme) 0.65f else 0.54f)
+    val cardBorder = palette.rimTop.copy(alpha = if (darkTheme) 0.45f else 0.75f)
     val busy = uploadingTarget != null
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        containerColor = if (darkTheme) Color(0xF60E1728) else Color(0xFAFFFFFF),
+        containerColor = palette.surfaceBase,
         shape = RoundedCornerShape(22.dp),
         title = {
             Row(
@@ -896,8 +896,8 @@ fun RestoreSourceDialog(
 ) {
     val palette = LocalGlossPalette.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val cardFill = if (darkTheme) Color(0xFF101B2E) else Color(0xFFF3F8FD)
-    val cardBorder = palette.rimTop.copy(alpha = 0.55f)
+    val cardFill = palette.surfaceVariant.copy(alpha = if (darkTheme) 0.65f else 0.54f)
+    val cardBorder = palette.rimTop.copy(alpha = if (darkTheme) 0.45f else 0.75f)
 
     var activeSource by remember { mutableStateOf<RestoreCloudSource?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -921,7 +921,7 @@ fun RestoreSourceDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = if (darkTheme) Color(0xF60E1728) else Color(0xFAFFFFFF),
+        containerColor = palette.surfaceBase,
         shape = RoundedCornerShape(22.dp),
         title = {
             Row(

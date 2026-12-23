@@ -21,100 +21,125 @@ import androidx.compose.ui.unit.dp
 /**
  * Fluid Editorial Surface System.
  *
- * Replaces heavy boxed 3D bevels and sunken wells with airy, translucent tonal washes,
- * whisper-thin hairlines, and soft diffused elevation — zero per-frame allocations.
+ * Uses LocalGlossPalette and LocalGradientThemesEnabled so every floating dock,
+ * translucent surface, tonal well, and hairline divider mirrors the active theme automatically.
  */
 
 /**
- * Soft tonal container wash (replaces heavy carved wells).
- * Works cleanly for search pills, segmented tracks, and subtle background washes without dark inner boxes.
+ * Soft theme-tinted tonal container wash for search tracks, chips, and subtle inset strips.
  */
+@Composable
 fun Modifier.embeddedWell(
     darkTheme: Boolean,
     cornerRadius: Dp = 16.dp,
     tint: Color? = null,
     accentBorder: Color? = null,
     strokeWidth: Dp = 0.65.dp
-): Modifier = this
-    .clip(RoundedCornerShape(cornerRadius))
-    .drawWithCache {
-        val r = cornerRadius.toPx()
-        val cr = CornerRadius(r, r)
+): Modifier {
+    val palette = LocalGlossPalette.current
+    val gradientEnabled = LocalGradientThemesEnabled.current
+    return this
+        .clip(RoundedCornerShape(cornerRadius))
+        .drawWithCache {
+            val r = cornerRadius.toPx()
+            val cr = CornerRadius(r, r)
 
-        val fillTop = tint?.copy(alpha = if (darkTheme) 0.16f else 0.11f)
-            ?: if (darkTheme) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.62f)
-        val fillBottom = tint?.copy(alpha = if (darkTheme) 0.10f else 0.07f)
-            ?: if (darkTheme) Color.White.copy(alpha = 0.04f) else Color.White.copy(alpha = 0.44f)
+            val fillTop = tint?.copy(alpha = if (darkTheme) 0.18f else 0.12f)
+                ?: if (gradientEnabled) {
+                    palette.surfaceVariant.copy(alpha = if (darkTheme) 0.56f else 0.58f)
+                } else {
+                    palette.surfaceVariant.copy(alpha = if (darkTheme) 0.72f else 0.76f)
+                }
+            val fillBottom = tint?.copy(alpha = if (darkTheme) 0.10f else 0.06f)
+                ?: if (gradientEnabled) {
+                    palette.surfaceBase.copy(alpha = if (darkTheme) 0.42f else 0.44f)
+                } else {
+                    palette.surfaceVariant.copy(alpha = if (darkTheme) 0.72f else 0.76f)
+                }
 
-        val fillBrush = Brush.verticalGradient(listOf(fillTop, fillBottom))
-        val borderColor = accentBorder?.copy(alpha = if (darkTheme) 0.50f else 0.42f)
-            ?: if (darkTheme) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f)
-        val strokePx = strokeWidth.toPx()
+            val fillBrush = Brush.verticalGradient(listOf(fillTop, fillBottom))
+            val borderColor = accentBorder?.copy(alpha = if (darkTheme) 0.55f else 0.45f)
+                ?: palette.rimTop.copy(alpha = if (darkTheme) 0.28f else 0.55f)
+            val strokePx = strokeWidth.toPx()
 
-        onDrawBehind {
-            drawRoundRect(brush = fillBrush, cornerRadius = cr)
-            if (strokePx > 0f) {
-                drawRoundRect(
-                    color = borderColor,
-                    topLeft = Offset(strokePx * 0.5f, strokePx * 0.5f),
-                    size = Size(
-                        (size.width - strokePx).coerceAtLeast(0f),
-                        (size.height - strokePx).coerceAtLeast(0f)
-                    ),
-                    cornerRadius = CornerRadius((r - strokePx * 0.5f).coerceAtLeast(0f)),
-                    style = Stroke(width = strokePx)
-                )
+            onDrawBehind {
+                drawRoundRect(brush = fillBrush, cornerRadius = cr)
+                if (strokePx > 0f) {
+                    drawRoundRect(
+                        color = borderColor,
+                        topLeft = Offset(strokePx * 0.5f, strokePx * 0.5f),
+                        size = Size(
+                            (size.width - strokePx).coerceAtLeast(0f),
+                            (size.height - strokePx).coerceAtLeast(0f)
+                        ),
+                        cornerRadius = CornerRadius((r - strokePx * 0.5f).coerceAtLeast(0f)),
+                        style = Stroke(width = strokePx)
+                    )
+                }
             }
         }
-    }
+}
 
 /**
- * Airy frosted translucent surface (replaces heavy 3D keycap bevels).
+ * Airy frosted translucent surface powered by LocalGlossPalette.
  */
+@Composable
 fun Modifier.raisedBevel(
     darkTheme: Boolean,
     cornerRadius: Dp = 18.dp,
     topColor: Color? = null,
     bottomColor: Color? = null,
     accentRim: Color? = null,
-    borderWidth: Dp = 0.65.dp,
+    borderWidth: Dp = 0.7.dp,
     @Suppress("UNUSED_PARAMETER") lipDepth: Dp = 0.dp
-): Modifier = this
-    .clip(RoundedCornerShape(cornerRadius))
-    .drawWithCache {
-        val r = cornerRadius.toPx()
-        val cr = CornerRadius(r, r)
-        val strokePx = borderWidth.toPx()
+): Modifier {
+    val palette = LocalGlossPalette.current
+    val gradientEnabled = LocalGradientThemesEnabled.current
+    return this
+        .clip(RoundedCornerShape(cornerRadius))
+        .drawWithCache {
+            val r = cornerRadius.toPx()
+            val cr = CornerRadius(r, r)
+            val strokePx = borderWidth.toPx()
 
-        val bodyTop = topColor?.copy(alpha = topColor.alpha.coerceAtMost(if (darkTheme) 0.80f else 0.82f))
-            ?: if (darkTheme) Color.White.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.72f)
-        val bodyBottom = bottomColor?.copy(alpha = bottomColor.alpha.coerceAtMost(if (darkTheme) 0.72f else 0.68f))
-            ?: if (darkTheme) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.52f)
+            val bodyTop = topColor?.copy(alpha = topColor.alpha.coerceAtMost(if (darkTheme) 0.88f else 0.90f))
+                ?: if (gradientEnabled) {
+                    palette.panelTop.copy(alpha = if (darkTheme) 0.76f else 0.82f)
+                } else {
+                    palette.surfaceBase.copy(alpha = 0.94f)
+                }
+            val bodyBottom = bottomColor?.copy(alpha = bottomColor.alpha.coerceAtMost(if (darkTheme) 0.82f else 0.80f))
+                ?: if (gradientEnabled) {
+                    palette.panelBottom.copy(alpha = if (darkTheme) 0.68f else 0.70f)
+                } else {
+                    palette.surfaceBase.copy(alpha = 0.94f)
+                }
 
-        val bodyBrush = Brush.verticalGradient(listOf(bodyTop, bodyBottom))
+            val bodyBrush = Brush.verticalGradient(listOf(bodyTop, bodyBottom))
 
-        val rimTopColor = accentRim?.copy(alpha = if (darkTheme) 0.55f else 0.45f)
-            ?: Color.White.copy(alpha = if (darkTheme) 0.14f else 0.70f)
-        val rimBottomColor = accentRim?.copy(alpha = if (darkTheme) 0.25f else 0.22f)
-            ?: Color.Black.copy(alpha = if (darkTheme) 0.12f else 0.05f)
-        val rimBrush = Brush.verticalGradient(listOf(rimTopColor, rimBottomColor))
+            val rimTopColor = accentRim?.copy(alpha = if (darkTheme) 0.52f else 0.65f)
+                ?: palette.rimTop.copy(alpha = if (darkTheme) 0.34f else 0.82f)
+            val rimBottomColor = accentRim?.copy(alpha = if (darkTheme) 0.22f else 0.26f)
+                ?: palette.rimBottom.copy(alpha = if (darkTheme) 0.18f else 0.32f)
+            val rimBrush = Brush.verticalGradient(listOf(rimTopColor, rimBottomColor))
 
-        onDrawBehind {
-            drawRoundRect(brush = bodyBrush, cornerRadius = cr)
-            if (strokePx > 0f) {
-                drawRoundRect(
-                    brush = rimBrush,
-                    topLeft = Offset(strokePx * 0.5f, strokePx * 0.5f),
-                    size = Size(
-                        (size.width - strokePx).coerceAtLeast(0f),
-                        (size.height - strokePx).coerceAtLeast(0f)
-                    ),
-                    cornerRadius = CornerRadius((r - strokePx * 0.5f).coerceAtLeast(0f)),
-                    style = Stroke(width = strokePx)
-                )
+            onDrawBehind {
+                drawRoundRect(brush = bodyBrush, cornerRadius = cr)
+                if (strokePx > 0f) {
+                    drawRoundRect(
+                        brush = rimBrush,
+                        topLeft = Offset(strokePx * 0.5f, strokePx * 0.5f),
+                        size = Size(
+                            (size.width - strokePx).coerceAtLeast(0f),
+                            (size.height - strokePx).coerceAtLeast(0f)
+                        ),
+                        cornerRadius = CornerRadius((r - strokePx * 0.5f).coerceAtLeast(0f)),
+                        style = Stroke(width = strokePx)
+                    )
+                }
             }
         }
-    }
+}
 
 /**
  * Luminous fluid gradient pill/button without boxy bevel edges.
@@ -160,8 +185,9 @@ fun Modifier.raisedAccentButton(
     }
 
 /**
- * Floating translucent glass pill / dock surface with gentle ambient shadow and soft rim.
+ * Theme-driven floating translucent glass pill / dock surface with gentle ambient shadow and soft rim.
  */
+@Composable
 fun Modifier.floatingGlassDock(
     darkTheme: Boolean,
     cornerRadius: Dp = 28.dp,
@@ -169,61 +195,71 @@ fun Modifier.floatingGlassDock(
     fillBottom: Color? = null,
     accentRim: Color? = null,
     elevation: Dp = 10.dp
-): Modifier = this
-    .shadow(
-        elevation = elevation,
-        shape = RoundedCornerShape(cornerRadius),
-        ambientColor = (accentRim ?: Color.Black).copy(alpha = if (darkTheme) 0.38f else 0.14f),
-        spotColor = (accentRim ?: Color.Black).copy(alpha = if (darkTheme) 0.45f else 0.16f),
-        clip = false
-    )
-    .clip(RoundedCornerShape(cornerRadius))
-    .drawWithCache {
-        val r = cornerRadius.toPx()
-        val cr = CornerRadius(r, r)
-        val top = fillTop ?: if (darkTheme) Color(0xE8131B2B) else Color(0xECFFFFFF)
-        val bottom = fillBottom ?: if (darkTheme) Color(0xEE0D1422) else Color(0xE2FFF8FA)
-        val fillBrush = Brush.verticalGradient(listOf(top, bottom))
-        val rimBrush = Brush.verticalGradient(
-            listOf(
-                Color.White.copy(alpha = if (darkTheme) 0.18f else 0.88f),
-                (accentRim ?: Color.Black).copy(alpha = if (darkTheme) 0.16f else 0.08f)
-            )
+): Modifier {
+    val palette = LocalGlossPalette.current
+    val gradientEnabled = LocalGradientThemesEnabled.current
+    val resolvedAccent = accentRim ?: palette.accent
+    return this
+        .shadow(
+            elevation = elevation,
+            shape = RoundedCornerShape(cornerRadius),
+            ambientColor = resolvedAccent.copy(alpha = if (darkTheme) 0.30f else 0.16f),
+            spotColor = resolvedAccent.copy(alpha = if (darkTheme) 0.38f else 0.20f),
+            clip = false
         )
-        val strokePx = 0.75.dp.toPx()
-        onDrawBehind {
-            drawRoundRect(brush = fillBrush, cornerRadius = cr)
-            drawRoundRect(
-                brush = rimBrush,
-                topLeft = Offset(strokePx * 0.5f, strokePx * 0.5f),
-                size = Size(
-                    (size.width - strokePx).coerceAtLeast(0f),
-                    (size.height - strokePx).coerceAtLeast(0f)
-                ),
-                cornerRadius = CornerRadius((r - strokePx * 0.5f).coerceAtLeast(0f)),
-                style = Stroke(width = strokePx)
+        .clip(RoundedCornerShape(cornerRadius))
+        .drawWithCache {
+            val r = cornerRadius.toPx()
+            val cr = CornerRadius(r, r)
+            val top = fillTop ?: if (gradientEnabled) {
+                palette.panelTop.copy(alpha = if (darkTheme) 0.90f else 0.93f)
+            } else {
+                palette.surfaceBase.copy(alpha = 0.96f)
+            }
+            val bottom = fillBottom ?: if (gradientEnabled) {
+                palette.panelBottom.copy(alpha = if (darkTheme) 0.94f else 0.88f)
+            } else {
+                palette.surfaceBase.copy(alpha = 0.96f)
+            }
+            val fillBrush = Brush.verticalGradient(listOf(top, bottom))
+            val rimBrush = Brush.verticalGradient(
+                listOf(
+                    if (darkTheme) palette.rimTop.copy(alpha = 0.52f) else Color.White.copy(alpha = 0.92f),
+                    resolvedAccent.copy(alpha = if (darkTheme) 0.26f else 0.24f)
+                )
             )
+            val strokePx = 0.8.dp.toPx()
+            onDrawBehind {
+                drawRoundRect(brush = fillBrush, cornerRadius = cr)
+                drawRoundRect(
+                    brush = rimBrush,
+                    topLeft = Offset(strokePx * 0.5f, strokePx * 0.5f),
+                    size = Size(
+                        (size.width - strokePx).coerceAtLeast(0f),
+                        (size.height - strokePx).coerceAtLeast(0f)
+                    ),
+                    cornerRadius = CornerRadius((r - strokePx * 0.5f).coerceAtLeast(0f)),
+                    style = Stroke(width = strokePx)
+                )
+            }
         }
-    }
+}
 
 /**
- * Whisper-thin hairline divider that separates editorial list items cleanly without boxy frames.
+ * Whisper-thin theme-tinted hairline divider separating editorial items cleanly.
  */
 @Composable
 fun EmbeddedGrooveDivider(
     darkTheme: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val palette = LocalGlossPalette.current
     Spacer(
         modifier = modifier
             .fillMaxWidth()
-            .height(0.6.dp)
+            .height(0.65.dp)
             .drawWithCache {
-                val color = if (darkTheme) {
-                    Color.White.copy(alpha = 0.08f)
-                } else {
-                    Color.Black.copy(alpha = 0.065f)
-                }
+                val color = palette.accent.copy(alpha = if (darkTheme) 0.16f else 0.14f)
                 val fadeBrush = Brush.horizontalGradient(
                     colors = listOf(Color.Transparent, color, color, Color.Transparent)
                 )

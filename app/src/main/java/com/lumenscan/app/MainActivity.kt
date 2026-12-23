@@ -27,6 +27,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -2539,7 +2540,8 @@ class MainActivity : ComponentActivity() {
                                     .background(
                                         Brush.verticalGradient(
                                             listOf(
-                                                glossPalette.bgBase.copy(alpha = 0.72f),
+                                                glossPalette.chromeBgTop.copy(alpha = 0.90f),
+                                                glossPalette.chromeBgBottom.copy(alpha = 0.45f),
                                                 Color.Transparent
                                             )
                                         )
@@ -2591,7 +2593,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         bottomBar = {
-                            // Floating Translucent Capsule Navigation Dock
+                            // Theme-driven Floating Translucent Capsule Navigation Dock
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -2605,10 +2607,10 @@ class MainActivity : ComponentActivity() {
                                         .floatingGlassDock(
                                             darkTheme = appSettings.darkTheme,
                                             cornerRadius = 32.dp,
-                                            fillTop = glossPalette.panelTop.copy(alpha = if (appSettings.darkTheme) 0.88f else 0.90f),
-                                            fillBottom = glossPalette.panelBottom.copy(alpha = if (appSettings.darkTheme) 0.92f else 0.84f),
-                                            accentRim = glossPalette.accent.copy(alpha = 0.28f),
-                                            elevation = 12.dp
+                                            fillTop = glossPalette.chromeBgTop.copy(alpha = if (appSettings.darkTheme) 0.92f else 0.95f),
+                                            fillBottom = glossPalette.chromeBgBottom.copy(alpha = if (appSettings.darkTheme) 0.96f else 0.91f),
+                                            accentRim = glossPalette.accent,
+                                            elevation = 14.dp
                                         )
                                         .padding(horizontal = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -2633,12 +2635,14 @@ class MainActivity : ComponentActivity() {
                                     navTabs.forEach { (tabInfo, onTabClick) ->
                                         val (label, icon, selected) = tabInfo
                                         val tint by animateColorAsState(
-                                            targetValue = if (selected) glossPalette.accent else navUnselectedColor,
+                                            targetValue = if (selected) {
+                                                if (appSettings.darkTheme) glossPalette.accent else glossPalette.accentDeep
+                                            } else navUnselectedColor,
                                             animationSpec = tween(durationMillis = 190),
                                             label = "navTint_$label"
                                         )
                                         val pillColor by animateColorAsState(
-                                            targetValue = if (selected) glossPalette.accent.copy(alpha = if (appSettings.darkTheme) 0.22f else 0.14f) else Color.Transparent,
+                                            targetValue = if (selected) glossPalette.navPillFill else Color.Transparent,
                                             animationSpec = tween(durationMillis = 200),
                                             label = "navPill_$label"
                                         )
@@ -2673,6 +2677,15 @@ class MainActivity : ComponentActivity() {
                                                 modifier = Modifier
                                                     .clip(CircleShape)
                                                     .background(pillColor)
+                                                    .then(
+                                                        if (selected) {
+                                                            Modifier.border(
+                                                                width = 0.75.dp,
+                                                                color = glossPalette.navPillBorder.copy(alpha = 0.45f),
+                                                                shape = CircleShape
+                                                            )
+                                                        } else Modifier
+                                                    )
                                                     .padding(horizontal = pillPadH, vertical = 3.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {

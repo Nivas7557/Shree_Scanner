@@ -217,17 +217,16 @@ fun LumenFloatingSnackbarOverlay(
             }
 
             val glassBg = Brush.verticalGradient(
-                if (darkTheme) {
-                    listOf(Color(0xE8101C2F), Color(0xF0080F1D))
-                } else {
-                    listOf(Color(0xEA121F33), Color(0xF20A1322))
-                }
+                listOf(
+                    glossPalette.chromeBgTop.copy(alpha = if (darkTheme) 0.94f else 0.96f),
+                    glossPalette.chromeBgBottom.copy(alpha = if (darkTheme) 0.96f else 0.93f)
+                )
             )
             val rimBrush = Brush.linearGradient(
                 listOf(
-                    Color.White.copy(alpha = 0.50f),
-                    accentColor.copy(alpha = 0.78f),
-                    accentColor.copy(alpha = 0.28f)
+                    if (darkTheme) glossPalette.rimTop.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.92f),
+                    accentColor.copy(alpha = 0.72f),
+                    glossPalette.rimBottom.copy(alpha = 0.35f)
                 )
             )
             val shape = RoundedCornerShape(18.dp)
@@ -263,7 +262,7 @@ fun LumenFloatingSnackbarOverlay(
                                 modifier = Modifier
                                     .size(26.dp)
                                     .clip(CircleShape)
-                                    .background(accentColor.copy(alpha = 0.22f)),
+                                    .background(accentColor.copy(alpha = if (darkTheme) 0.22f else 0.14f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -276,7 +275,7 @@ fun LumenFloatingSnackbarOverlay(
 
                             Text(
                                 text = msg.text,
-                                color = Color(0xFFF8FAFC),
+                                color = MaterialTheme.colorScheme.onSurface,
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     fontWeight = FontWeight.Medium,
                                     fontSize = 12.5.sp,
@@ -293,7 +292,7 @@ fun LumenFloatingSnackbarOverlay(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(50))
-                                        .background(glossPalette.accent.copy(alpha = 0.24f))
+                                        .background(glossPalette.navPillFill)
                                         .clickable {
                                             controller.dismiss()
                                             actionCallback()
@@ -302,7 +301,7 @@ fun LumenFloatingSnackbarOverlay(
                                 ) {
                                     Text(
                                         text = actionText,
-                                        color = glossPalette.accent,
+                                        color = if (darkTheme) glossPalette.accent else glossPalette.accentDeep,
                                         style = MaterialTheme.typography.labelMedium.copy(
                                             fontWeight = FontWeight.Bold
                                         )
@@ -328,7 +327,7 @@ fun LumenFloatingSnackbarOverlay(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(2.2.dp)
-                            .background(Color.White.copy(alpha = 0.08f))
+                            .background(glossPalette.rimBottom.copy(alpha = 0.25f))
                     ) {
                         Box(
                             modifier = Modifier

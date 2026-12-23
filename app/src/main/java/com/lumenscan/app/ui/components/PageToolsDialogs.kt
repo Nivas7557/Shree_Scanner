@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
 import com.lumenscan.app.utils.OcrHelper
@@ -300,12 +301,13 @@ fun SignatureStampDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
+                        val glossPalette = LocalGlossPalette.current
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(if (darkTheme) Color(0xFF05070C) else Color(0xFFE2E8F0))
+                                .background(if (darkTheme) glossPalette.bgBase else glossPalette.bgMid1)
                                 .onSizeChanged { previewSize = it }
                                 .pointerInput(previewSize) {
                                     detectDragGestures { change, drag ->
@@ -502,12 +504,13 @@ fun WhiteoutRedactDialog(
                         }
                     }
 
+                    val glossPalette = LocalGlossPalette.current
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(if (darkTheme) Color(0xFF05070C) else Color(0xFFE2E8F0))
+                            .background(if (darkTheme) glossPalette.bgBase else glossPalette.bgMid1)
                     ) {
                         Canvas(
                             modifier = Modifier

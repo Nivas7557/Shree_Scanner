@@ -311,9 +311,9 @@ fun FilterStudioScreen(
         }
     }
 
-    val overlayBg = if (darkTheme) Color(0xC8090D16) else Color(0xDCF8FAFC)
-    val dockBg = if (darkTheme) Color(0xF00D1320) else Color(0xF5FFFFFF)
-    val overlayBorder = if (darkTheme) Color(0x2EFFFFFF) else Color(0x330F172A)
+    val glossPalette = LocalGlossPalette.current
+    val overlayBg = glossPalette.panelTop.copy(alpha = if (darkTheme) 0.90f else 0.92f)
+    val overlayBorder = glossPalette.rimTop.copy(alpha = if (darkTheme) 0.42f else 0.85f)
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Native 60/120fps HorizontalPager for silky, zero-shutter card sliding between pages!
@@ -341,7 +341,7 @@ fun FilterStudioScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(if (darkTheme) Color(0xFF05070C) else Color(0xFFE2E8F0))
+                .background(if (darkTheme) glossPalette.bgBase else glossPalette.bgMid1)
                 .pointerInput(Unit) {
                     // 2-finger pinch zoom & zoomed pan (1-finger horizontal swipe handled natively by HorizontalPager!)
                     awaitEachGesture {
@@ -388,7 +388,6 @@ fun FilterStudioScreen(
                 },
             contentAlignment = Alignment.Center
         ) {
-            val glossPalette = LocalGlossPalette.current
             val previewScale by animateFloatAsState(
                 targetValue = if (processingFilter) 0.985f else 1f,
                 animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f),
@@ -482,14 +481,14 @@ fun FilterStudioScreen(
                                     .offset { IntOffset(handleX, 0) }
                                     .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xE80A111F))
+                                    .background(glossPalette.chromeBgTop)
                                     .border(1.5.dp, accentLine, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Compare,
                                     contentDescription = "Slide to compare",
-                                    tint = Color.White,
+                                    tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -505,12 +504,13 @@ fun FilterStudioScreen(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(Color(0xB8090D16))
+                                    .background(glossPalette.chromeBgTop.copy(alpha = 0.90f))
+                                    .border(0.6.dp, glossPalette.rimTop.copy(alpha = 0.6f), RoundedCornerShape(50))
                                     .padding(horizontal = 9.dp, vertical = 3.dp)
                             ) {
                                 Text(
                                     text = "Original",
-                                    color = Color.White,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp)
                                 )
                             }
@@ -625,7 +625,7 @@ fun FilterStudioScreen(
             ) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = Color(0xD80A111F),
+                    color = glossPalette.surfaceBase.copy(alpha = 0.94f),
                     border = BorderStroke(1.dp, glossPalette.accent.copy(alpha = 0.48f)),
                     shadowElevation = 8.dp
                 ) {
@@ -641,7 +641,7 @@ fun FilterStudioScreen(
                         )
                         Text(
                             text = "Enhancing scan…",
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onSurface,
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
                         )
                     }
@@ -665,7 +665,7 @@ fun FilterStudioScreen(
                     ) {
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = Color(0xE80A1222),
+                            color = glossPalette.chromeBgTop.copy(alpha = 0.95f),
                             border = BorderStroke(1.dp, glossPalette.accent.copy(alpha = 0.65f)),
                             shadowElevation = 6.dp,
                             modifier = Modifier.testTag("smart_profile_chip")
@@ -683,7 +683,7 @@ fun FilterStudioScreen(
                                 )
                                 Text(
                                     text = "Apply ${activeSuggestion.profileLabel} · ${activeSuggestion.suggestedFilter.label}",
-                                    color = Color.White,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -699,7 +699,7 @@ fun FilterStudioScreen(
                                     Icon(
                                         imageVector = Icons.Default.Close,
                                         contentDescription = "Dismiss suggestion",
-                                        tint = Color.White.copy(alpha = 0.72f),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(14.dp)
                                     )
                                 }
@@ -715,13 +715,13 @@ fun FilterStudioScreen(
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
-                                            .background(Color(0xD90A1222))
+                                            .background(glossPalette.surfaceBase.copy(alpha = 0.92f))
                                             .border(0.8.dp, LumenSky.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
                                             .padding(horizontal = 7.dp, vertical = 2.dp)
                                     ) {
                                         Text(
                                             text = tag,
-                                            color = Color.White,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Medium,
                                             maxLines = 1
@@ -803,13 +803,13 @@ fun FilterStudioScreen(
                                 .clip(RoundedCornerShape(50))
                                 .background(
                                     Brush.verticalGradient(
-                                        listOf(Color(0xD90A1424), Color(0xC6060C17))
+                                        listOf(glossPalette.chromeBgTop, glossPalette.chromeBgBottom)
                                     )
                                 )
                                 .border(
                                     width = 1.15.dp,
                                     brush = Brush.linearGradient(
-                                        listOf(Color.White.copy(alpha = 0.75f), glossPalette.accent.copy(alpha = 0.72f))
+                                        listOf(glossPalette.rimTop, glossPalette.accent.copy(alpha = 0.72f))
                                     ),
                                     shape = RoundedCornerShape(50)
                                 )
@@ -824,13 +824,13 @@ fun FilterStudioScreen(
                             Icon(
                                 imageVector = Icons.Default.CameraAlt,
                                 contentDescription = "Retake photo",
-                                tint = Color.White,
+                                tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(15.dp)
                             )
                             Text(
                                 text = "Retake",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1
                             )
                         }
@@ -1154,7 +1154,7 @@ fun FilterStudioScreen(
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(10.dp))
-                                                .background(if (selected) LumenSkyDeep else Color(0x28FFFFFF))
+                                                .background(if (selected) LumenSkyDeep else glossPalette.surfaceVariant)
                                                 .clickable { onSelectPage(idx) }
                                                 .padding(horizontal = 12.dp, vertical = 7.dp)
                                         ) {

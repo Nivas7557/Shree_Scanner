@@ -79,6 +79,7 @@ import com.lumenscan.app.model.DetectedScanFolder
 import com.lumenscan.app.model.DocumentFolders
 import com.lumenscan.app.model.ExternalImportFile
 import com.lumenscan.app.model.LinkedImportFolder
+import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
@@ -114,11 +115,12 @@ fun ImportEntryDialog(
     onQuickFilePicker: () -> Unit,
     onOpenFolderHub: () -> Unit
 ) {
-    val cardBg = if (darkTheme) Color(0xFF101926) else Color(0xFFFFFFFF)
-    val tileBg = if (darkTheme) Color(0xFF182436) else Color(0xFFF3F6FB)
-    val borderColor = if (darkTheme) Color(0xFF283A52) else Color(0xFFD9E3F0)
-    val textPrimary = if (darkTheme) Color(0xFFF3F7FF) else Color(0xFF0F172A)
-    val textSecondary = if (darkTheme) Color(0xFF9FB0C7) else Color(0xFF566882)
+    val palette = LocalGlossPalette.current
+    val cardBg = palette.surfaceBase
+    val tileBg = palette.surfaceVariant.copy(alpha = if (darkTheme) 0.72f else 0.56f)
+    val borderColor = palette.rimTop.copy(alpha = if (darkTheme) 0.45f else 0.80f)
+    val textPrimary = MaterialTheme.colorScheme.onSurface
+    val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -295,11 +297,12 @@ fun FolderImportHubDialog(
     ) -> Unit
 ) {
     val context = LocalContext.current
-    val surfaceBg = if (darkTheme) Color(0xFF0C1420) else Color(0xFFF6F8FC)
-    val cardBg = if (darkTheme) Color(0xFF131F30) else Color(0xFFFFFFFF)
-    val borderColor = if (darkTheme) Color(0xFF24354C) else Color(0xFFDCE5F2)
-    val textPrimary = if (darkTheme) Color(0xFFF3F7FF) else Color(0xFF0F172A)
-    val textSecondary = if (darkTheme) Color(0xFF94A7C2) else Color(0xFF5B6D86)
+    val palette = LocalGlossPalette.current
+    val surfaceBg = palette.bgBase
+    val cardBg = palette.surfaceBase
+    val borderColor = palette.rimTop.copy(alpha = if (darkTheme) 0.45f else 0.80f)
+    val textPrimary = MaterialTheme.colorScheme.onSurface
+    val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
 
     var activeFolder by remember { mutableStateOf<ActiveFolderSource?>(null) }
     var localRefresh by remember { mutableStateOf(0) }
@@ -1194,11 +1197,12 @@ fun ShareInImportDialog(
     onDirectImport: (targetGroup: String) -> Unit,
     onOpenInStudio: (targetGroup: String) -> Unit
 ) {
-    val cardBg = if (darkTheme) Color(0xFF101926) else Color(0xFFFFFFFF)
-    val tileBg = if (darkTheme) Color(0xFF182436) else Color(0xFFF3F6FB)
-    val borderColor = if (darkTheme) Color(0xFF283A52) else Color(0xFFD9E3F0)
-    val textPrimary = if (darkTheme) Color(0xFFF3F7FF) else Color(0xFF0F172A)
-    val textSecondary = if (darkTheme) Color(0xFF9FB0C7) else Color(0xFF566882)
+    val palette = LocalGlossPalette.current
+    val cardBg = palette.surfaceBase
+    val tileBg = palette.surfaceVariant.copy(alpha = if (darkTheme) 0.72f else 0.56f)
+    val borderColor = palette.rimTop.copy(alpha = if (darkTheme) 0.45f else 0.80f)
+    val textPrimary = MaterialTheme.colorScheme.onSurface
+    val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
 
     val assignableGroups = remember(customFolders) { DocumentFolders.allAssignableGroups(customFolders) }
     var targetGroup by remember(initialGroup, assignableGroups) {

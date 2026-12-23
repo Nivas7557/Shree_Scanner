@@ -181,7 +181,7 @@ fun IdCardMergeDialog(
                         .fillMaxWidth()
                         .heightIn(min = 210.dp, max = 250.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(if (darkTheme) Color(0xFF070C15) else Color(0xFFCBD5E1))
+                        .background(if (darkTheme) gloss.bgBase else gloss.bgMid1)
                         .padding(10.dp),
                     contentAlignment = Alignment.Center
                 ) {

@@ -157,8 +157,9 @@ fun BatchRenameDialog(
     var startNumber by remember { mutableIntStateOf(1) }
     var separator by remember { mutableStateOf(BatchSeparator.UNDERSCORE) }
 
-    val subtleFill = if (darkTheme) Color(0xFF162032) else Color(0xFFF1F5F9)
-    val borderCol = if (darkTheme) Color(0xFF223047) else Color(0xFFE2E8F0)
+    val palette = LocalGlossPalette.current
+    val subtleFill = palette.surfaceVariant
+    val borderCol = palette.rimTop.copy(alpha = if (darkTheme) 0.40f else 0.72f)
 
     val previewPairs = remember(
         selectedDocs,
@@ -541,48 +542,63 @@ fun LibraryDocGridCard(
     val shortTermBadge = doc.expiresAt?.let { formatShortTermBadge(it, nowMillis) }
 
     val gridPalette = LocalGlossPalette.current
-    val coverShape = RoundedCornerShape(18.dp)
-    val itemBg = when {
-        isPicked -> LumenSky.copy(alpha = if (darkTheme) 0.22f else 0.14f)
-        doc.isImportant -> LumenAmber.copy(alpha = if (darkTheme) 0.08f else 0.07f)
-        else -> Color.Transparent
-    }
+    val gradientEnabled = com.lumenscan.app.ui.theme.LocalGradientThemesEnabled.current
+    val cardShape = RoundedCornerShape(20.dp)
+    val coverShape = RoundedCornerShape(16.dp)
+    val itemBrush = androidx.compose.ui.graphics.Brush.verticalGradient(
+        colors = when {
+            isPicked -> listOf(
+                gridPalette.accent.copy(alpha = if (darkTheme) 0.28f else 0.20f),
+                gridPalette.accentDeep.copy(alpha = if (darkTheme) 0.18f else 0.12f)
+            )
+            doc.isImportant -> listOf(
+                LumenAmber.copy(alpha = if (darkTheme) 0.16f else 0.12f),
+                gridPalette.panelBottom.copy(alpha = if (darkTheme) 0.72f else 0.80f)
+            )
+            gradientEnabled -> listOf(
+                gridPalette.panelTop.copy(alpha = if (darkTheme) 0.84f else 0.88f),
+                gridPalette.panelBottom.copy(alpha = if (darkTheme) 0.74f else 0.76f)
+            )
+            else -> listOf(cardBg.copy(alpha = 0.94f), cardBg.copy(alpha = 0.94f))
+        }
+    )
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(itemBg)
-            .then(
-                if (isPicked) Modifier.border(1.2.dp, LumenSky, RoundedCornerShape(20.dp))
-                else Modifier
+            .clip(cardShape)
+            .background(itemBrush)
+            .border(
+                width = if (isPicked) 1.25.dp else 0.7.dp,
+                color = animatedBorder.copy(alpha = if (isPicked) 0.92f else if (darkTheme) 0.40f else 0.76f),
+                shape = cardShape
             )
             .combinedClickable(
                 onClick = onCardClick,
                 onLongClick = onCardLongClick
             )
-            .padding(4.dp),
+            .padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Floating paper cover resting directly on the gradient canvas (zero double-box)
+        // Floating paper cover resting inside the theme-tinted glass tile
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(0.82f)
+                .aspectRatio(0.84f)
                 .lumenSharedElement("doc-cover-${doc.id}", enabled = enableSharedElement)
                 .shadow(
-                    elevation = if (darkTheme) 8.dp else 10.dp,
+                    elevation = if (darkTheme) 6.dp else 8.dp,
                     shape = coverShape,
-                    ambientColor = gridPalette.accent.copy(alpha = 0.18f),
+                    ambientColor = gridPalette.accent.copy(alpha = 0.20f),
                     clip = false
                 )
                 .clip(coverShape)
-                .background(if (darkTheme) Color(0xFF162032) else Color.White)
+                .background(if (darkTheme) gridPalette.surfaceVariant else Color.White)
                 .border(
-                    width = 0.65.dp,
+                    width = 0.7.dp,
                     color = when {
-                        isPicked -> LumenSky
+                        isPicked -> gridPalette.accent
                         doc.isImportant -> LumenAmber.copy(alpha = 0.60f)
-                        else -> Color.White.copy(alpha = if (darkTheme) 0.14f else 0.90f)
+                        else -> gridPalette.rimTop.copy(alpha = if (darkTheme) 0.35f else 0.85f)
                     },
                     shape = coverShape
                 )
@@ -737,6 +753,7 @@ fun LibraryDocGridCard(
                     maxLines = 1
                 )
                 if (!selectionMode) {
+                    val primaryTint = if (darkTheme) gridPalette.accent else gridPalette.accentDeep
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -752,7 +769,7 @@ fun LibraryDocGridCard(
                             Icon(
                                 Icons.Default.Outbox,
                                 contentDescription = "Export Hub",
-                                tint = LumenSky,
+                                tint = primaryTint,
                                 modifier = Modifier.size(15.dp)
                             )
                         }
@@ -767,7 +784,7 @@ fun LibraryDocGridCard(
                             Icon(
                                 Icons.Default.Share,
                                 contentDescription = "Share PDF",
-                                tint = LumenEmerald,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(15.dp)
                             )
                         }

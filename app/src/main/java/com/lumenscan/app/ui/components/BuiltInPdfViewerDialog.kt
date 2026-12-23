@@ -76,6 +76,7 @@ import com.lumenscan.app.model.PageSetupConfig
 import com.lumenscan.app.model.PdfQuality
 import com.lumenscan.app.model.SavedDocument
 import com.lumenscan.app.ui.theme.GlossPanel
+import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
@@ -350,12 +351,13 @@ fun BuiltInPdfViewerDialog(
                         }
                     }
 
+                    val glossPalette = LocalGlossPalette.current
                     // Lazy On-Demand Rendered PDF Pages Viewport (Zero OOM even on 100+ pages!)
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .background(if (darkTheme) Color(0xFF05070C) else Color(0xFFE2E8F0))
+                            .background(if (darkTheme) glossPalette.bgBase else glossPalette.bgMid1)
                             .pointerInput(Unit) {
                                 detectTapGestures(
                                     onDoubleTap = {

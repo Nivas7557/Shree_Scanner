@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenCyan
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenSky
@@ -113,10 +114,11 @@ fun WordViewDialog(
     var originalLayoutMode by remember { mutableStateOf(true) }
     var exportingDocx by remember { mutableStateOf(false) }
 
-    val chromeBg = if (darkTheme) Color(0xFF0E1624) else Color(0xFFF1F5F9)
-    val barBorder = if (darkTheme) Color(0xFF23334A) else Color(0xFFD6E0EE)
-    val textPrimary = if (darkTheme) Color(0xFFF3F7FF) else Color(0xFF0F172A)
-    val textSecondary = if (darkTheme) Color(0xFF9FB0C7) else Color(0xFF566882)
+    val palette = LocalGlossPalette.current
+    val chromeBg = palette.surfaceBase
+    val barBorder = palette.rimTop.copy(alpha = if (darkTheme) 0.45f else 0.85f)
+    val textPrimary = MaterialTheme.colorScheme.onSurface
+    val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
 
     fun toComposeAlign(a: WordTextAlign): TextAlign = when (a) {
         WordTextAlign.CENTER -> TextAlign.Center
@@ -290,7 +292,7 @@ fun WordViewDialog(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .background(if (darkTheme) Color(0xFF090F18) else Color(0xFFE2E8F0)),
+                            .background(if (darkTheme) palette.bgBase else palette.bgMid1),
                         contentAlignment = Alignment.Center
                     ) {
                         when {

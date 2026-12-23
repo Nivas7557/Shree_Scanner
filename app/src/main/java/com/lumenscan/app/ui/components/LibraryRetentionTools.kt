@@ -91,6 +91,7 @@ import com.lumenscan.app.model.DateFilterPreset
 import com.lumenscan.app.model.LibraryFilterState
 import com.lumenscan.app.model.LibrarySortMode
 import com.lumenscan.app.model.SavedDocument
+import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenAmber
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
@@ -563,10 +564,11 @@ fun LibraryFilterSheet(
         allActiveDocs.count { d -> d.expiresAt != null && (d.expiresAt - now) <= 30L * DAY_MS }
     }
 
+    val palette = LocalGlossPalette.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = if (darkTheme) Color(0xFF0E1523) else Color.White
+        containerColor = palette.surfaceBase
     ) {
         Column(
             modifier = Modifier
@@ -834,10 +836,11 @@ fun ExpiryBinSheet(
         sortedTrash.sumOf { PdfUtils.scannedSizeBytes(it.pages) }
     }
 
+    val palette = LocalGlossPalette.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = if (darkTheme) Color(0xFF0E1523) else Color.White
+        containerColor = palette.surfaceBase
     ) {
         Column(
             modifier = Modifier
@@ -946,9 +949,9 @@ fun ExpiryBinSheet(
                             }
                             else -> "${ceil(rem / DAY_MS.toDouble()).toInt()}d left in Bin"
                         }
-                        val cardBg = if (darkTheme) Color(0xFF151E30) else Color(0xFFF8FAFC)
+                        val cardBg = palette.panelTop
                         val border = if (expToday) LumenRose.copy(alpha = 0.75f)
-                        else if (darkTheme) Color(0xFF233047) else Color(0xFFE2E8F0)
+                        else palette.rimTop.copy(alpha = if (darkTheme) 0.42f else 0.75f)
 
                         Surface(
                             shape = RoundedCornerShape(12.dp),

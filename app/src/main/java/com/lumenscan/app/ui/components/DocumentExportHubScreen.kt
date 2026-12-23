@@ -270,13 +270,20 @@ fun DocumentExportHubScreen(
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // 1. Open Tonal Document Title + Folder Pill
-            val openPillFill = if (darkTheme) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.56f)
+            // 1. Theme-Tinted Tonal Document Title + Folder Pill
+            val openPillBrush = Brush.verticalGradient(
+                listOf(
+                    glossPalette.panelTop.copy(alpha = if (darkTheme) 0.76f else 0.84f),
+                    glossPalette.panelBottom.copy(alpha = if (darkTheme) 0.66f else 0.72f)
+                )
+            )
+            val pillRim = glossPalette.rimTop.copy(alpha = if (darkTheme) 0.34f else 0.74f)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(22.dp))
-                    .background(openPillFill)
+                    .background(openPillBrush)
+                    .border(0.7.dp, pillRim, RoundedCornerShape(22.dp))
                     .padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -335,7 +342,8 @@ fun DocumentExportHubScreen(
                     .fillMaxWidth()
                     .minimumInteractiveComponentSize()
                     .clip(CircleShape)
-                    .background(openPillFill)
+                    .background(openPillBrush)
+                    .border(0.7.dp, pillRim, CircleShape)
                     .clickable {
                         activeSheet = if (activeSheet == ExportSheetMode.OPTIONS) ExportSheetMode.NONE else ExportSheetMode.OPTIONS
                     }
@@ -762,10 +770,12 @@ fun DocumentExportHubScreen(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val tileAccentPrimary = if (darkTheme) glossPalette.accent else glossPalette.accentDeep
+                val tileAccentSecondary = glossPalette.secondaryGlow
                 CompactExportTile(
                     icon = Icons.Default.PhotoLibrary,
                     label = "Save JPG",
-                    accent = LumenEmerald,
+                    accent = tileAccentSecondary,
                     active = activeSheet == ExportSheetMode.SAVE_JPG,
                     onClick = {
                         if (isExportBusy) return@CompactExportTile
@@ -781,7 +791,7 @@ fun DocumentExportHubScreen(
                 CompactExportTile(
                     icon = Icons.Default.PictureAsPdf,
                     label = "View PDF",
-                    accent = LumenEmerald,
+                    accent = tileAccentPrimary,
                     active = showPdfViewer,
                     onClick = {
                         if (isExportBusy || pages.isEmpty()) return@CompactExportTile
@@ -793,7 +803,7 @@ fun DocumentExportHubScreen(
                 CompactExportTile(
                     icon = Icons.Default.Download,
                     label = "Save PDF",
-                    accent = LumenSky,
+                    accent = tileAccentPrimary,
                     active = false,
                     onClick = {
                         if (isExportBusy) return@CompactExportTile
@@ -805,7 +815,7 @@ fun DocumentExportHubScreen(
                 CompactExportTile(
                     icon = Icons.Default.Share,
                     label = "Share",
-                    accent = LumenSky,
+                    accent = tileAccentPrimary,
                     active = activeSheet == ExportSheetMode.SHARE,
                     onClick = {
                         if (isExportBusy) return@CompactExportTile
@@ -816,7 +826,7 @@ fun DocumentExportHubScreen(
                 CompactExportTile(
                     icon = Icons.Default.CloudUpload,
                     label = "Drive",
-                    accent = LumenSky,
+                    accent = tileAccentSecondary,
                     active = activeSheet == ExportSheetMode.DRIVE,
                     onClick = {
                         if (isExportBusy) return@CompactExportTile
@@ -827,7 +837,7 @@ fun DocumentExportHubScreen(
                 CompactExportTile(
                     icon = Icons.Default.Tune,
                     label = "Size",
-                    accent = LumenEmerald,
+                    accent = tileAccentPrimary,
                     active = activeSheet == ExportSheetMode.OPTIONS,
                     onClick = {
                         activeSheet = if (activeSheet == ExportSheetMode.OPTIONS) ExportSheetMode.NONE else ExportSheetMode.OPTIONS

@@ -354,15 +354,16 @@ fun LibraryScreen(
         filterAndSortForGroup(currentGroup)
     }
 
-    val cardBg = if (darkTheme) Color(0xFF101724) else Color(0xFFFFFFFF)
-    val cardBorder = if (darkTheme) Color(0xFF1E293B) else Color(0xFFE2E8F0)
-    val subtleFill = if (darkTheme) Color(0xFF161F30) else Color(0xFFF1F5F9)
+    val gradientEnabled = com.lumenscan.app.ui.theme.LocalGradientThemesEnabled.current
+    val cardBg = if (gradientEnabled) glossPalette.panelTop else glossPalette.surfaceBase
+    val cardBorder = glossPalette.rimTop.copy(alpha = if (darkTheme) 0.34f else 0.70f)
+    val subtleFill = glossPalette.surfaceVariant
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         // Active Filter / Older-Cleanup Summary Strip (animates in smoothly ONLY when a filter/sort is active)
         Column(
@@ -787,8 +788,8 @@ fun LibraryScreen(
                 } else {
                     LazyColumn(
                         modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(bottom = if (isImportantTab) 84.dp else 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (isGridView) 12.dp else 4.dp)
+                        contentPadding = PaddingValues(bottom = if (isImportantTab) 84.dp else 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isGridView) 12.dp else 8.dp)
                     ) {
                         if (showTimeline) {
                             groupedTimeline.forEach { (bucketTitle, bucketDocs) ->
@@ -870,7 +871,7 @@ fun LibraryScreen(
                                     }
                                 } else {
                                     items(bucketDocs, key = { it.id }) { doc ->
-                                        Column(modifier = Modifier.animateItem()) {
+                                        Box(modifier = Modifier.animateItem()) {
                                             LibraryDocCard(
                                                 doc = doc,
                                                 searchQuery = searchQuery,
@@ -918,12 +919,6 @@ fun LibraryScreen(
                                                 enableSharedElement = pageIdx == pagerState.currentPage,
                                                 nowMillis = liveNowMillis
                                             )
-                                            if (doc.id != bucketDocs.lastOrNull()?.id) {
-                                                EmbeddedGrooveDivider(
-                                                    darkTheme = darkTheme,
-                                                    modifier = Modifier.padding(start = 74.dp, end = 6.dp)
-                                                )
-                                            }
                                         }
                                     }
                                 }
@@ -983,7 +978,7 @@ fun LibraryScreen(
                             }
                         } else {
                             items(pageDocs, key = { it.id }) { doc ->
-                                Column(modifier = Modifier.animateItem()) {
+                                Box(modifier = Modifier.animateItem()) {
                                     LibraryDocCard(
                                         doc = doc,
                                         searchQuery = searchQuery,
@@ -1031,12 +1026,6 @@ fun LibraryScreen(
                                         enableSharedElement = pageIdx == pagerState.currentPage,
                                         nowMillis = liveNowMillis
                                     )
-                                    if (doc.id != pageDocs.lastOrNull()?.id) {
-                                        EmbeddedGrooveDivider(
-                                            darkTheme = darkTheme,
-                                            modifier = Modifier.padding(start = 74.dp, end = 6.dp)
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -1253,8 +1242,7 @@ fun LibraryScreen(
 
                 val tabAccent = when {
                     isImportantTab -> LumenAmber
-                    isShortTermTab -> LumenSky
-                    else -> glossPalette.accent
+                    else -> if (darkTheme) glossPalette.accent else glossPalette.accentDeep
                 }
 
                 Row(
@@ -1262,12 +1250,21 @@ fun LibraryScreen(
                         .minimumInteractiveComponentSize()
                         .clip(CircleShape)
                         .background(
-                            if (isSelected) tabAccent.copy(alpha = if (darkTheme) 0.24f else 0.16f)
-                            else Color.White.copy(alpha = if (darkTheme) 0.05f else 0.42f)
+                            if (isSelected) {
+                                if (isImportantTab) LumenAmber.copy(alpha = if (darkTheme) 0.24f else 0.16f)
+                                else glossPalette.navPillFill
+                            } else {
+                                glossPalette.surfaceBase.copy(alpha = if (darkTheme) 0.70f else 0.74f)
+                            }
                         )
-                        .then(
-                            if (isSelected) Modifier.border(0.85.dp, tabAccent.copy(alpha = 0.50f), CircleShape)
-                            else Modifier
+                        .border(
+                            width = if (isSelected) 1.dp else 0.65.dp,
+                            color = if (isSelected) {
+                                if (isImportantTab) LumenAmber.copy(alpha = 0.55f) else glossPalette.navPillBorder.copy(alpha = 0.65f)
+                            } else {
+                                glossPalette.rimTop.copy(alpha = if (darkTheme) 0.26f else 0.65f)
+                            },
+                            shape = CircleShape
                         )
                         .clickable {
                             scope.launch { pagerState.animateScrollToPage(idx) }
@@ -1308,11 +1305,13 @@ fun LibraryScreen(
 
             // "+ Group" Custom Group capsule pill
             item {
+                val addTint = if (darkTheme) glossPalette.accent else glossPalette.accentDeep
                 Row(
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .clip(CircleShape)
-                        .background(LumenEmerald.copy(alpha = if (darkTheme) 0.20f else 0.14f))
+                        .background(glossPalette.navPillFill)
+                        .border(0.75.dp, glossPalette.navPillBorder.copy(alpha = 0.45f), CircleShape)
                         .clickable {
                             newGroupName = ""
                             showCreateGroupDialog = true
@@ -1321,11 +1320,11 @@ fun LibraryScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null, tint = LumenEmerald, modifier = Modifier.size(14.dp))
+                    Icon(Icons.Default.Add, contentDescription = null, tint = addTint, modifier = Modifier.size(14.dp))
                     Text(
                         text = "Group",
                         style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                        color = LumenEmerald,
+                        color = addTint,
                         maxLines = 1
                     )
                 }
@@ -2642,20 +2641,35 @@ private fun LibraryDocCard(
     )
 
     val docPalette = LocalGlossPalette.current
+    val gradientEnabled = com.lumenscan.app.ui.theme.LocalGradientThemesEnabled.current
+    val cardShape = RoundedCornerShape(20.dp)
     val coverShape = RoundedCornerShape(12.dp)
-    val rowBg = when {
-        isPicked -> LumenSky.copy(alpha = if (darkTheme) 0.22f else 0.14f)
-        doc.isImportant -> LumenAmber.copy(alpha = if (darkTheme) 0.08f else 0.07f)
-        else -> Color.Transparent
-    }
+    val cardBrush = Brush.verticalGradient(
+        colors = when {
+            isPicked -> listOf(
+                docPalette.accent.copy(alpha = if (darkTheme) 0.28f else 0.20f),
+                docPalette.accentDeep.copy(alpha = if (darkTheme) 0.18f else 0.12f)
+            )
+            doc.isImportant -> listOf(
+                LumenAmber.copy(alpha = if (darkTheme) 0.16f else 0.12f),
+                docPalette.panelBottom.copy(alpha = if (darkTheme) 0.72f else 0.80f)
+            )
+            gradientEnabled -> listOf(
+                docPalette.panelTop.copy(alpha = if (darkTheme) 0.84f else 0.88f),
+                docPalette.panelBottom.copy(alpha = if (darkTheme) 0.74f else 0.76f)
+            )
+            else -> listOf(cardBg.copy(alpha = 0.94f), cardBg.copy(alpha = 0.94f))
+        }
+    )
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(rowBg)
-            .then(
-                if (isPicked) Modifier.border(1.1.dp, LumenSky, RoundedCornerShape(18.dp))
-                else Modifier
+            .clip(cardShape)
+            .background(cardBrush)
+            .border(
+                width = if (isPicked) 1.25.dp else 0.7.dp,
+                color = animatedBorder.copy(alpha = if (isPicked) 0.92f else if (darkTheme) 0.42f else 0.78f),
+                shape = cardShape
             )
             .combinedClickable(
                 onClick = onCardClick,
@@ -2665,7 +2679,7 @@ private fun LibraryDocCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 11.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -2678,24 +2692,24 @@ private fun LibraryDocCard(
                 )
             }
 
-            // Floating paper cover resting directly on canvas (no sunken well)
+            // Floating paper cover resting directly on the theme card
             Box(
                 modifier = Modifier
-                    .width(56.dp)
+                    .width(58.dp)
                     .aspectRatio(0.76f)
                     .lumenSharedElement("doc-cover-${doc.id}", enabled = enableSharedElement)
                     .shadow(
                         elevation = if (darkTheme) 6.dp else 8.dp,
                         shape = coverShape,
-                        ambientColor = docPalette.accent.copy(alpha = 0.20f),
+                        ambientColor = docPalette.accent.copy(alpha = 0.22f),
                         clip = false
                     )
                     .clip(coverShape)
-                    .background(if (darkTheme) Color(0xFF162032) else Color.White)
+                    .background(if (darkTheme) docPalette.surfaceVariant else Color.White)
                     .border(
-                        width = 0.65.dp,
-                        color = if (doc.isImportant) LumenAmber.copy(alpha = 0.60f)
-                        else Color.White.copy(alpha = if (darkTheme) 0.14f else 0.90f),
+                        width = 0.7.dp,
+                        color = if (doc.isImportant) LumenAmber.copy(alpha = 0.65f)
+                        else docPalette.rimTop.copy(alpha = if (darkTheme) 0.35f else 0.88f),
                         shape = coverShape
                     )
             ) {
@@ -2860,11 +2874,13 @@ private fun LibraryDocCard(
                     }
                 }
 
-                // Airy row of document quick actions with 48dp minimum touch targets
+                // Calm theme-harmonized row of quick actions with 48dp minimum touch targets
+                val primaryActionTint = if (darkTheme) docPalette.accent else docPalette.accentDeep
+                val subtleActionTint = MaterialTheme.colorScheme.onSurfaceVariant
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 1.dp),
+                        .padding(top = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -2876,7 +2892,7 @@ private fun LibraryDocCard(
                             .padding(6.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.PictureAsPdf, contentDescription = "Preview PDF", tint = LumenSky, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.PictureAsPdf, contentDescription = "Preview PDF", tint = primaryActionTint, modifier = Modifier.size(18.dp))
                     }
                     Box(
                         modifier = Modifier
@@ -2886,7 +2902,7 @@ private fun LibraryDocCard(
                             .padding(6.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Outbox, contentDescription = "Export JPG / PDF Hub", tint = LumenEmerald, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Outbox, contentDescription = "Export JPG / PDF Hub", tint = primaryActionTint, modifier = Modifier.size(18.dp))
                     }
                     Box(
                         modifier = Modifier
@@ -2896,7 +2912,7 @@ private fun LibraryDocCard(
                             .padding(6.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Edit, contentDescription = "Edit Filters", modifier = Modifier.size(17.dp))
+                        Icon(Icons.Default.Edit, contentDescription = "Edit Filters", tint = subtleActionTint, modifier = Modifier.size(17.dp))
                     }
                     if (isLarge) {
                         Box(
@@ -2921,7 +2937,7 @@ private fun LibraryDocCard(
                             Icon(
                                 Icons.Default.AccessTime,
                                 contentDescription = "Set Short-Term / Permanent",
-                                tint = if (doc.isShortTerm) LumenSky else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (doc.isShortTerm) primaryActionTint else subtleActionTint,
                                 modifier = Modifier.size(17.dp)
                             )
                         }
@@ -2934,7 +2950,7 @@ private fun LibraryDocCard(
                             .padding(6.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Share, contentDescription = "Quick Share PDF", modifier = Modifier.size(17.dp))
+                        Icon(Icons.Default.Share, contentDescription = "Quick Share PDF", tint = subtleActionTint, modifier = Modifier.size(17.dp))
                     }
                     Box(
                         modifier = Modifier

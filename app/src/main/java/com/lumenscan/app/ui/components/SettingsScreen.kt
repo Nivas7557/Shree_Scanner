@@ -510,12 +510,13 @@ fun SettingsScreen(
                         )
 
                         val hasCustomSave = settings.customSaveTreeUri.isNotBlank()
-                        val subTint = if (settings.darkTheme) Color.White.copy(alpha = 0.045f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f)
+                        val subTint = glossPalette.surfaceVariant.copy(alpha = if (settings.darkTheme) 0.52f else 0.48f)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(subTint)
+                                .border(0.6.dp, glossPalette.rimTop.copy(alpha = if (settings.darkTheme) 0.25f else 0.55f), RoundedCornerShape(18.dp))
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -634,20 +635,23 @@ fun SettingsScreen(
                                     )
                                     val isSelected = settings.glossThemeStyle == style
                                     val swatchShape = RoundedCornerShape(20.dp)
-                                    val tileFill = if (isSelected) {
-                                        preview.accent.copy(alpha = if (settings.darkTheme) 0.22f else 0.14f)
+                                    val tileBrush = if (settings.gradientThemesEnabled) {
+                                        Brush.linearGradient(
+                                            listOf(preview.bgBase, preview.bgMid1, preview.bgEnd)
+                                        )
                                     } else {
-                                        if (settings.darkTheme) Color.White.copy(alpha = 0.05f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f)
+                                        Brush.linearGradient(listOf(preview.bgBase, preview.bgBase))
                                     }
 
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
                                             .clip(swatchShape)
-                                            .background(tileFill)
-                                            .then(
-                                                if (isSelected) Modifier.border(1.2.dp, preview.accent.copy(alpha = 0.72f), swatchShape)
-                                                else Modifier
+                                            .background(tileBrush)
+                                            .border(
+                                                width = if (isSelected) 1.8.dp else 0.8.dp,
+                                                color = if (isSelected) preview.accent else preview.rimTop.copy(alpha = 0.72f),
+                                                shape = swatchShape
                                             )
                                             .clickable {
                                                 onSettingsChange(settings.copy(glossThemeStyle = style))
@@ -680,7 +684,7 @@ fun SettingsScreen(
                                                 Icon(
                                                     Icons.Default.Check,
                                                     contentDescription = "Active theme",
-                                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                                    tint = Color.White,
                                                     modifier = Modifier.size(14.dp)
                                                 )
                                             }
@@ -691,7 +695,11 @@ fun SettingsScreen(
                                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                                 fontSize = 11.sp
                                             ),
-                                            color = if (isSelected) preview.accent else MaterialTheme.colorScheme.onSurface,
+                                            color = if (isSelected) {
+                                                if (settings.darkTheme) preview.accent else preview.accentDeep
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
                                             maxLines = 1
                                         )
                                     }
@@ -759,12 +767,13 @@ fun SettingsScreen(
                             testTag = "settings_toggle_vault_lock"
                         )
 
-                        val softCardBg = if (settings.darkTheme) Color.White.copy(alpha = 0.045f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f)
+                        val softCardBg = glossPalette.surfaceVariant.copy(alpha = if (settings.darkTheme) 0.52f else 0.48f)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(softCardBg)
+                                .border(0.6.dp, glossPalette.rimTop.copy(alpha = if (settings.darkTheme) 0.25f else 0.55f), RoundedCornerShape(18.dp))
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -1866,16 +1875,24 @@ fun SettingsScreen(
                     }
                     val pillBg by animateColorAsState(
                         targetValue = when {
-                            isSelected -> glossPalette.accent.copy(alpha = if (settings.darkTheme) 0.24f else 0.15f)
-                            settings.darkTheme -> Color.White.copy(alpha = 0.06f)
-                            else -> Color.White.copy(alpha = 0.56f)
+                            isSelected -> glossPalette.navPillFill
+                            else -> glossPalette.surfaceBase.copy(alpha = if (settings.darkTheme) 0.72f else 0.80f)
                         },
                         animationSpec = tween(durationMillis = 200),
                         label = "settingsTabBg_${cat.name}"
                     )
+                    val pillBorder by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            glossPalette.navPillBorder
+                        } else {
+                            glossPalette.rimTop.copy(alpha = if (settings.darkTheme) 0.35f else 0.72f)
+                        },
+                        animationSpec = tween(durationMillis = 200),
+                        label = "settingsTabBorder_${cat.name}"
+                    )
                     val textColor by animateColorAsState(
                         targetValue = if (isSelected) {
-                            if (settings.darkTheme) Color.White else glossPalette.accentDeep
+                            if (settings.darkTheme) glossPalette.accent else glossPalette.accentDeep
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
@@ -1887,6 +1904,7 @@ fun SettingsScreen(
                             .minimumInteractiveComponentSize()
                             .clip(CircleShape)
                             .background(pillBg)
+                            .border(if (isSelected) 1.dp else 0.6.dp, pillBorder, CircleShape)
                             .clickable { selectedCategory = cat }
                             .testTag("settings_category_${cat.name.lowercase()}")
                             .padding(horizontal = 14.dp, vertical = 10.dp),

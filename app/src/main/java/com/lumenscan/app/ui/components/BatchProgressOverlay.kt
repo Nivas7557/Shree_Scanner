@@ -385,28 +385,27 @@ fun WorkspaceBatchProgressOverlay(
                 val cardShape = RoundedCornerShape(24.dp)
                 val cardBrush = if (gradientThemes) {
                     Brush.verticalGradient(
-                        if (darkTheme) {
-                            listOf(Color(0xF5111E32), Color(0xF709111E))
-                        } else {
-                            listOf(Color(0xFCFFFFFF), Color(0xF7F1F6FD))
-                        }
+                        listOf(
+                            palette.panelTop.copy(alpha = 0.96f),
+                            palette.panelBottom.copy(alpha = 0.96f)
+                        )
                     )
                 } else {
-                    val solid = if (darkTheme) Color(0xF8101824) else Color(0xFCFFFFFF)
+                    val solid = palette.surfaceBase.copy(alpha = 0.98f)
                     Brush.verticalGradient(listOf(solid, solid))
                 }
                 val rimBorder = BorderStroke(
                     width = 1.15.dp,
                     brush = Brush.linearGradient(
                         listOf(
-                            Color.White.copy(alpha = if (darkTheme) 0.42f else 0.85f),
+                            palette.rimTop.copy(alpha = if (darkTheme) 0.55f else 0.90f),
                             palette.accent.copy(alpha = 0.72f),
                             palette.accent.copy(alpha = 0.25f)
                         )
                     )
                 )
-                val titleColor = if (darkTheme) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-                val subColor = if (darkTheme) Color(0xFFCBD5E1) else Color(0xFF475569)
+                val titleColor = MaterialTheme.colorScheme.onSurface
+                val subColor = MaterialTheme.colorScheme.onSurfaceVariant
 
                 Surface(
                     shape = cardShape,
@@ -635,26 +634,25 @@ fun WorkspaceBatchProgressOverlay(
             val bubbleShape = RoundedCornerShape(50)
             val bubbleBrush = if (gradientThemes) {
                 Brush.linearGradient(
-                    if (darkTheme) {
-                        listOf(Color(0xF212233A), Color(0xF5091423))
-                    } else {
-                        listOf(Color(0xFAFFFFFF), Color(0xF4EBF3FF))
-                    }
+                    listOf(
+                        palette.chromeBgTop.copy(alpha = 0.96f),
+                        palette.chromeBgBottom.copy(alpha = 0.96f)
+                    )
                 )
             } else {
-                val c = if (darkTheme) Color(0xF6111B2B) else Color(0xFAFFFFFF)
+                val c = palette.surfaceBase.copy(alpha = 0.98f)
                 Brush.linearGradient(listOf(c, c))
             }
             val bubbleBorder = BorderStroke(
                 1.1.dp,
                 Brush.linearGradient(
                     listOf(
-                        Color.White.copy(alpha = if (darkTheme) 0.45f else 0.9f),
+                        palette.rimTop.copy(alpha = if (darkTheme) 0.55f else 0.90f),
                         palette.accent.copy(alpha = 0.85f)
                     )
                 )
             )
-            val labelColor = if (darkTheme) Color(0xFFF8FAFC) else Color(0xFF0F172A)
+            val labelColor = MaterialTheme.colorScheme.onSurface
 
             Surface(
                 shape = bubbleShape,
@@ -759,28 +757,27 @@ fun WorkspaceBatchProgressOverlay(
             val popupShape = RoundedCornerShape(18.dp)
             val popupBg = if (gradientThemes) {
                 Brush.verticalGradient(
-                    if (darkTheme) {
-                        listOf(Color(0xEE0F1D2E), Color(0xF508111E))
-                    } else {
-                        listOf(Color(0xF8FFFFFF), Color(0xF4F2F8FF))
-                    }
+                    listOf(
+                        palette.panelTop.copy(alpha = 0.96f),
+                        palette.panelBottom.copy(alpha = 0.96f)
+                    )
                 )
             } else {
-                val c = if (darkTheme) Color(0xF5101A28) else Color(0xFAFFFFFF)
+                val c = palette.surfaceBase.copy(alpha = 0.98f)
                 Brush.verticalGradient(listOf(c, c))
             }
             val border = BorderStroke(
                 1.dp,
                 Brush.linearGradient(
                     listOf(
-                        Color.White.copy(alpha = if (darkTheme) 0.42f else 0.88f),
+                        palette.rimTop.copy(alpha = if (darkTheme) 0.50f else 0.90f),
                         toneColor.copy(alpha = 0.78f),
                         toneColor.copy(alpha = 0.30f)
                     )
                 )
             )
-            val textPrimary = if (darkTheme) Color(0xFFF8FAFC) else Color(0xFF0F172A)
-            val textSecondary = if (darkTheme) Color(0xFFCBD5E1) else Color(0xFF475569)
+            val textPrimary = MaterialTheme.colorScheme.onSurface
+            val textSecondary = MaterialTheme.colorScheme.onSurfaceVariant
 
             // Non-interactive body (no action/navigation on body tap); only dedicated 'X' dismisses early,
             // otherwise the slim bottom bar counts down and auto-closes cleanly.

@@ -609,43 +609,78 @@ fun LumenScanTheme(
 ) {
     val palette = resolveGlossPalette(glossStyle, darkTheme, gradientThemes)
     val animatedPrimary by animateColorAsState(palette.accent, tween(280), label = "themePrimary")
+    val animatedPrimaryDeep by animateColorAsState(palette.accentDeep, tween(280), label = "themePrimaryDeep")
     val animatedSecondary by animateColorAsState(palette.secondaryGlow, tween(280), label = "themeSecondary")
+    val animatedTertiary by animateColorAsState(palette.tertiaryGlow, tween(280), label = "themeTertiary")
     val animatedBg by animateColorAsState(palette.bgBase, tween(280), label = "themeBg")
     val animatedSurface by animateColorAsState(palette.surfaceBase, tween(280), label = "themeSurface")
     val animatedVariant by animateColorAsState(palette.surfaceVariant, tween(280), label = "themeVariant")
+    val animatedChromeTop by animateColorAsState(palette.chromeBgTop, tween(280), label = "themeChromeTop")
 
     val colorScheme = if (darkTheme) {
+        val isRoseVelvet = glossStyle == GlossThemeStyle.ROYAL_AMETHYST
+        val onPrimaryInk = if (isRoseVelvet) Color(0xFF1F0610) else Color(0xFF04101B)
         darkColorScheme(
             primary = animatedPrimary,
-            onPrimary = Color(0xFF04101B),
+            onPrimary = onPrimaryInk,
+            primaryContainer = animatedPrimaryDeep.copy(alpha = 0.34f),
+            onPrimaryContainer = Color(0xFFF8FAFC),
             secondary = animatedSecondary,
+            onSecondary = Color(0xFF07131E),
             secondaryContainer = palette.navPillFill,
             onSecondaryContainer = animatedPrimary,
+            tertiary = animatedTertiary,
+            onTertiary = Color(0xFF160E04),
+            tertiaryContainer = animatedTertiary.copy(alpha = 0.22f),
+            onTertiaryContainer = animatedTertiary,
             background = animatedBg,
-            onBackground = Color(0xFFF1F5F9),
+            onBackground = Color(0xFFF4F6FA),
             surface = animatedSurface,
-            onSurface = Color(0xFFF1F5F9),
+            onSurface = Color(0xFFF4F6FA),
             surfaceVariant = animatedVariant,
-            onSurfaceVariant = Color(0xFF9FB0C8),
-            outline = Color(0x30FFFFFF),
-            error = LumenRose
+            onSurfaceVariant = if (isRoseVelvet) Color(0xFFD6B4C6) else Color(0xFFA7B8D0),
+            surfaceContainerLowest = animatedBg,
+            surfaceContainerLow = animatedChromeTop.copy(alpha = 1f),
+            surfaceContainer = animatedSurface,
+            surfaceContainerHigh = animatedVariant,
+            surfaceContainerHighest = animatedVariant.copy(alpha = 0.92f),
+            outline = palette.rimTop.copy(alpha = 0.55f),
+            outlineVariant = palette.rimBottom.copy(alpha = 0.38f),
+            error = LumenRose,
+            onError = Color.White
         )
     } else {
         val isRoseVelvet = glossStyle == GlossThemeStyle.ROYAL_AMETHYST
+        val onBgInk = if (isRoseVelvet) Color(0xFF2B1220) else Color(0xFF102132)
+        val onVariantInk = if (isRoseVelvet) Color(0xFF6B4257) else Color(0xFF3E5269)
         lightColorScheme(
             primary = animatedPrimary,
             onPrimary = Color.White,
+            primaryContainer = animatedVariant,
+            onPrimaryContainer = animatedPrimaryDeep,
             secondary = animatedSecondary,
+            onSecondary = Color.White,
             secondaryContainer = palette.navPillFill,
-            onSecondaryContainer = animatedPrimary,
+            onSecondaryContainer = animatedPrimaryDeep,
+            tertiary = animatedTertiary,
+            onTertiary = Color.White,
+            tertiaryContainer = animatedTertiary.copy(alpha = 0.16f),
+            onTertiaryContainer = onBgInk,
             background = animatedBg,
-            onBackground = if (isRoseVelvet) Color(0xFF2B1220) else Color(0xFF132030),
+            onBackground = onBgInk,
             surface = animatedSurface,
-            onSurface = if (isRoseVelvet) Color(0xFF260F1C) else Color(0xFF132030),
+            onSurface = onBgInk,
             surfaceVariant = animatedVariant,
-            onSurfaceVariant = if (isRoseVelvet) Color(0xFF6B4257) else Color(0xFF3B4D63),
-            outline = if (isRoseVelvet) Color(0xFFCFA5B8) else Color(0xFF9FB1C5),
-            error = LumenRose
+            onSurfaceVariant = onVariantInk,
+            surfaceContainerLowest = Color(0xFFFFFFFF),
+            surfaceContainerLow = animatedSurface,
+            surfaceContainer = animatedSurface,
+            surfaceContainerHigh = animatedVariant,
+            surfaceContainerHighest = animatedVariant,
+            outline = animatedPrimary.copy(alpha = 0.34f),
+            outlineVariant = animatedPrimary.copy(alpha = 0.18f),
+            error = LumenRose,
+            onError = Color.White
         )
     }
 
@@ -749,7 +784,7 @@ fun LumenGlossBackdrop(
 }
 
 /**
- * Adaptive surface panel: raised liquid-glass bevel in Gradient mode,
+ * Adaptive surface panel: raised theme-tinted liquid-glass bevel in Gradient mode,
  * or crisp flat matte surface with a clean hairline border in Solid mode.
  */
 @Composable
@@ -766,19 +801,19 @@ fun GlossPanel(
         modifier.raisedBevel(
             darkTheme = darkTheme,
             cornerRadius = cornerRadius,
-            topColor = palette.panelTop.copy(alpha = if (darkTheme) 0.68f else 0.78f),
-            bottomColor = palette.panelBottom.copy(alpha = if (darkTheme) 0.60f else 0.64f),
-            accentRim = if (darkTheme) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.85f),
-            borderWidth = 0.7.dp,
+            topColor = palette.panelTop.copy(alpha = if (darkTheme) 0.78f else 0.86f),
+            bottomColor = palette.panelBottom.copy(alpha = if (darkTheme) 0.68f else 0.74f),
+            accentRim = palette.rimTop.copy(alpha = if (darkTheme) 0.38f else 0.72f),
+            borderWidth = 0.75.dp,
             lipDepth = 0.dp
         )
     } else {
         modifier
             .clip(panelShape)
-            .background(palette.surfaceBase.copy(alpha = 0.85f))
+            .background(palette.surfaceBase.copy(alpha = 0.94f))
             .border(
-                width = 0.65.dp,
-                color = palette.rimTop.copy(alpha = 0.45f),
+                width = 0.7.dp,
+                color = palette.rimTop.copy(alpha = 0.55f),
                 shape = panelShape
             )
     }
@@ -793,9 +828,9 @@ fun GlossPanel(
 }
 
 /**
- * High-contrast smoked crystal-glass pill with a luminous glossy rim border,
+ * High-contrast theme-tinted crystal-glass pill with a luminous glossy rim border,
  * designed to float screen action titles ("Adjust Crop", "Filter Studio", "Export Document")
- * cleanly above the bottom dock and stay 100% legible even over bright white scanned pages.
+ * cleanly above the bottom dock and stay 100% legible over scanned pages.
  */
 @Composable
 fun GlossyStagePill(
@@ -809,27 +844,26 @@ fun GlossyStagePill(
     val shape = RoundedCornerShape(50)
     val rimBrush = Brush.linearGradient(
         colors = listOf(
-            Color.White.copy(alpha = 0.78f),
-            accent.copy(alpha = 0.72f),
-            Color.White.copy(alpha = 0.30f)
+            if (darkTheme) palette.rimTop.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.92f),
+            accent.copy(alpha = 0.75f),
+            palette.rimBottom.copy(alpha = 0.42f)
         )
     )
-    // Smoked obsidian liquid glass ensures crisp contrast over both pure white paper & dark canvases
-    val smokedGlassBg = Brush.verticalGradient(
-        colors = if (darkTheme) {
-            listOf(palette.chromeBgTop.copy(alpha = 0.90f), palette.chromeBgBottom.copy(alpha = 0.94f))
-        } else {
-            listOf(Color.Black.copy(alpha = 0.78f), Color.Black.copy(alpha = 0.86f))
-        }
+    val glassBg = Brush.verticalGradient(
+        colors = listOf(
+            palette.chromeBgTop.copy(alpha = if (darkTheme) 0.92f else 0.94f),
+            palette.chromeBgBottom.copy(alpha = if (darkTheme) 0.95f else 0.90f)
+        )
     )
+    val inkColor = if (darkTheme) Color.White else MaterialTheme.colorScheme.onSurface
 
     Box(
         modifier = modifier
-            .shadow(elevation = 8.dp, shape = shape, clip = false)
+            .shadow(elevation = 8.dp, shape = shape, ambientColor = accent.copy(alpha = 0.25f), clip = false)
             .clip(shape)
-            .background(smokedGlassBg)
+            .background(glassBg)
             .border(
-                width = 1.2.dp,
+                width = 1.15.dp,
                 brush = rimBrush,
                 shape = shape
             )
@@ -840,14 +874,14 @@ fun GlossyStagePill(
             text = title,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            color = Color.White,
+            color = inkColor,
             maxLines = 1
         )
     }
 }
 
 /**
- * Ergonomic thumb-zone smoked crystal-glass Back button sitting on the left of the stage title pill line
+ * Ergonomic thumb-zone theme-tinted crystal-glass Back button sitting on the left of the stage title pill line
  * across Adjust Crop, Filter Studio, and Export Document.
  */
 @Composable
@@ -859,18 +893,18 @@ fun GlossyThumbBackButton(
     val palette = LocalGlossPalette.current
     val rimBrush = Brush.linearGradient(
         colors = listOf(
-            Color.White.copy(alpha = 0.78f),
-            palette.accent.copy(alpha = 0.72f),
-            Color.White.copy(alpha = 0.28f)
+            if (darkTheme) palette.rimTop.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.92f),
+            palette.accent.copy(alpha = 0.75f),
+            palette.rimBottom.copy(alpha = 0.38f)
         )
     )
-    val smokedBg = Brush.verticalGradient(
-        colors = if (darkTheme) {
-            listOf(palette.chromeBgTop.copy(alpha = 0.90f), palette.chromeBgBottom.copy(alpha = 0.94f))
-        } else {
-            listOf(Color.Black.copy(alpha = 0.78f), Color.Black.copy(alpha = 0.86f))
-        }
+    val glassBg = Brush.verticalGradient(
+        colors = listOf(
+            palette.chromeBgTop.copy(alpha = if (darkTheme) 0.92f else 0.94f),
+            palette.chromeBgBottom.copy(alpha = if (darkTheme) 0.95f else 0.90f)
+        )
     )
+    val inkColor = if (darkTheme) Color.White else palette.accentDeep
 
     Box(
         modifier = modifier
@@ -881,17 +915,17 @@ fun GlossyThumbBackButton(
     ) {
         Box(
             modifier = Modifier
-                .size(34.dp)
-                .shadow(elevation = 8.dp, shape = CircleShape, clip = false)
+                .size(36.dp)
+                .shadow(elevation = 8.dp, shape = CircleShape, ambientColor = palette.accent.copy(alpha = 0.25f), clip = false)
                 .clip(CircleShape)
-                .background(smokedBg)
+                .background(glassBg)
                 .border(width = 1.15.dp, brush = rimBrush, shape = CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "Back",
-                tint = Color.White,
+                tint = inkColor,
                 modifier = Modifier.size(18.dp)
             )
         }

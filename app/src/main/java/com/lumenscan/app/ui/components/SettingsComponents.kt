@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import com.lumenscan.app.ui.theme.EmbeddedGrooveDivider
 import com.lumenscan.app.ui.theme.LocalGradientThemesEnabled
@@ -99,6 +100,7 @@ fun SettingsHeroBanner(
     onOpenGitHubRepo: (() -> Unit)? = null
 ) {
     val palette = LocalGlossPalette.current
+    val gradientEnabled = LocalGradientThemesEnabled.current
     val healthColor = when {
         fatalCount > 0 -> LumenRose
         crashCount > 0 -> LumenAmber
@@ -110,8 +112,18 @@ fun SettingsHeroBanner(
         else -> "Healthy · 0 crashes"
     }
 
-    val sheetBg = if (darkTheme) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.62f)
-    val rimColor = if (darkTheme) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.85f)
+    val sheetBrush = if (gradientEnabled) {
+        Brush.verticalGradient(
+            listOf(
+                palette.panelTop.copy(alpha = if (darkTheme) 0.84f else 0.88f),
+                palette.panelBottom.copy(alpha = if (darkTheme) 0.74f else 0.76f)
+            )
+        )
+    } else {
+        val solid = palette.surfaceBase.copy(alpha = 0.94f)
+        Brush.verticalGradient(listOf(solid, solid))
+    }
+    val rimColor = palette.rimTop.copy(alpha = if (darkTheme) 0.42f else 0.88f)
 
     Column(
         modifier = Modifier
@@ -184,13 +196,13 @@ fun SettingsHeroBanner(
             }
         }
 
-        // Single airy tonal Storage Summary Sheet (no outer box-in-box nesting)
+        // Single airy tonal Storage Summary Sheet synced to active GlossPalette
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(22.dp))
-                .background(sheetBg)
-                .border(0.6.dp, rimColor, RoundedCornerShape(22.dp))
+                .background(sheetBrush)
+                .border(0.75.dp, rimColor, RoundedCornerShape(22.dp))
                 .clickable(onClick = onJumpToStorage)
                 .testTag("settings_storage_summary")
                 .padding(16.dp),
@@ -237,7 +249,7 @@ fun SettingsHeroBanner(
                     .fillMaxWidth()
                     .height(8.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                    .background(palette.surfaceVariant.copy(alpha = 0.65f))
             ) {
                 if (scansFrac > 0.01f) {
                     Box(
@@ -312,8 +324,30 @@ fun SettingsSectionCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val palette = LocalGlossPalette.current
-    val sheetBg = if (darkTheme) Color.White.copy(alpha = 0.055f) else Color.White.copy(alpha = 0.62f)
-    val rimColor = if (darkTheme) Color.White.copy(alpha = 0.11f) else Color.White.copy(alpha = 0.85f)
+    val gradientEnabled = LocalGradientThemesEnabled.current
+    val sheetBrush = if (gradientEnabled) {
+        Brush.verticalGradient(
+            listOf(
+                palette.panelTop.copy(alpha = if (darkTheme) 0.84f else 0.88f),
+                palette.panelBottom.copy(alpha = if (darkTheme) 0.74f else 0.74f)
+            )
+        )
+    } else {
+        val solid = palette.surfaceBase.copy(alpha = 0.94f)
+        Brush.verticalGradient(listOf(solid, solid))
+    }
+    val rimColor = palette.rimTop.copy(alpha = if (darkTheme) 0.40f else 0.86f)
+    val badgeBrush = if (gradientEnabled) {
+        Brush.linearGradient(
+            listOf(
+                palette.accent.copy(alpha = if (darkTheme) 0.24f else 0.16f),
+                palette.secondaryGlow.copy(alpha = if (darkTheme) 0.16f else 0.11f)
+            )
+        )
+    } else {
+        val badgeSolid = palette.accent.copy(alpha = if (darkTheme) 0.18f else 0.13f)
+        Brush.linearGradient(listOf(badgeSolid, badgeSolid))
+    }
 
     Column(
         modifier = Modifier
@@ -334,13 +368,14 @@ fun SettingsSectionCard(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(CircleShape)
-                    .background(palette.accent.copy(alpha = if (darkTheme) 0.18f else 0.13f)),
+                    .background(badgeBrush)
+                    .border(0.6.dp, palette.accent.copy(alpha = 0.28f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = palette.accent,
+                    tint = if (darkTheme) palette.accent else palette.accentDeep,
                     modifier = Modifier.size(19.dp)
                 )
             }
@@ -367,8 +402,8 @@ fun SettingsSectionCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(24.dp))
-                .background(sheetBg)
-                .border(0.6.dp, rimColor, RoundedCornerShape(24.dp))
+                .background(sheetBrush)
+                .border(0.75.dp, rimColor, RoundedCornerShape(24.dp))
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -449,18 +484,30 @@ fun CompactSplitToggleCard(
     val palette = LocalGlossPalette.current
     val gradientEnabled = LocalGradientThemesEnabled.current
     val shape = RoundedCornerShape(20.dp)
-    val tileFill = when {
-        checked -> palette.accent.copy(alpha = if (darkTheme) 0.18f else 0.12f)
-        darkTheme -> Color.White.copy(alpha = 0.05f)
-        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f)
+    val tileBrush = when {
+        checked && gradientEnabled -> Brush.linearGradient(
+            listOf(
+                palette.navPillFill,
+                palette.secondaryGlow.copy(alpha = if (darkTheme) 0.14f else 0.09f)
+            )
+        )
+        checked -> {
+            val c = palette.navPillFill
+            Brush.linearGradient(listOf(c, c))
+        }
+        else -> {
+            val c = palette.surfaceVariant.copy(alpha = if (darkTheme) 0.56f else 0.52f)
+            Brush.linearGradient(listOf(c, c))
+        }
     }
 
     val cardModifier = modifier
         .clip(shape)
-        .background(tileFill)
-        .then(
-            if (checked) Modifier.border(1.dp, palette.accent.copy(alpha = 0.45f), shape)
-            else Modifier
+        .background(tileBrush)
+        .border(
+            width = if (checked) 1.dp else 0.6.dp,
+            color = if (checked) palette.navPillBorder else palette.rimTop.copy(alpha = if (darkTheme) 0.30f else 0.65f),
+            shape = shape
         )
 
     Column(
@@ -621,12 +668,14 @@ fun DiagnosticsInfoGrid(diagnostics: DeviceDiagnostics, darkTheme: Boolean) {
         "App Heap" to "${PdfUtils.formatBytes(diagnostics.ramUsedBytes)} / ${PdfUtils.formatBytes(diagnostics.ramMaxBytes)}",
         "Disk Free" to "${PdfUtils.formatBytes(diagnostics.freeStorageBytes)} / ${PdfUtils.formatBytes(diagnostics.totalStorageBytes)}"
     )
-    val softTint = if (darkTheme) Color.White.copy(alpha = 0.04f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.035f)
+    val palette = LocalGlossPalette.current
+    val softTint = palette.surfaceVariant.copy(alpha = if (darkTheme) 0.52f else 0.46f)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
             .background(softTint)
+            .border(0.6.dp, palette.rimTop.copy(alpha = if (darkTheme) 0.25f else 0.55f), RoundedCornerShape(18.dp))
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {

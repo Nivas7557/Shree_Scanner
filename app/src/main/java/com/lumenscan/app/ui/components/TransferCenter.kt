@@ -501,7 +501,7 @@ fun TopBarTransferIndicator(
                 expanded = expanded,
                 onDismissRequest = { expanded = false },
                 offset = DpOffset(x = (-6).dp, y = 6.dp),
-                containerColor = if (darkTheme) Color(0xF80D1826) else Color(0xFCFFFFFF),
+                containerColor = palette.surfaceBase,
                 shape = RoundedCornerShape(18.dp),
                 modifier = Modifier
                     .width(304.dp)
@@ -594,7 +594,8 @@ private fun TransferPanelRow(
         TransferStatus.FAILED -> LumenRose
         TransferStatus.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val rowBg = if (darkTheme) Color(0xFF132234) else Color(0xFFF2F6FC)
+    val palette = LocalGlossPalette.current
+    val rowBg = palette.surfaceVariant.copy(alpha = if (darkTheme) 0.72f else 0.65f)
 
     Column(
         modifier = Modifier

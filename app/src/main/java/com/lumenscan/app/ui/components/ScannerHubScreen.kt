@@ -89,6 +89,8 @@ fun ScannerHubScreen(
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val palette = com.lumenscan.app.ui.theme.LocalGlossPalette.current
+    val gradientEnabled = com.lumenscan.app.ui.theme.LocalGradientThemesEnabled.current
     val accent = LumenSky
     val accentDeep = LumenSkyDeep
 
@@ -175,15 +177,23 @@ fun ScannerHubScreen(
             }
 
             if (inProgressPages.isNotEmpty()) {
-                // Open editorial draft strip floating directly on canvas (no outer box cage)
+                val draftShape = RoundedCornerShape(22.dp)
+                val draftBrush = Brush.verticalGradient(
+                    colors = if (gradientEnabled) {
+                        listOf(
+                            palette.panelTop.copy(alpha = if (darkTheme) 0.84f else 0.88f),
+                            palette.panelBottom.copy(alpha = if (darkTheme) 0.74f else 0.76f)
+                        )
+                    } else {
+                        listOf(palette.surfaceBase.copy(alpha = 0.94f), palette.surfaceBase.copy(alpha = 0.94f))
+                    }
+                )
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(
-                            if (darkTheme) Color.White.copy(alpha = 0.05f)
-                            else Color.White.copy(alpha = 0.45f)
-                        )
+                        .clip(draftShape)
+                        .background(draftBrush)
+                        .border(0.75.dp, palette.rimTop.copy(alpha = if (darkTheme) 0.36f else 0.78f), draftShape)
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onResumeInProgress()
@@ -208,10 +218,10 @@ fun ScannerHubScreen(
                                     clip = false
                                 )
                                 .clip(coverShape)
-                                .background(if (darkTheme) Color(0xFF1A2232) else Color.White)
+                                .background(if (darkTheme) palette.surfaceVariant else Color.White)
                                 .border(
-                                    width = 0.65.dp,
-                                    color = Color.White.copy(alpha = if (darkTheme) 0.16f else 0.9f),
+                                    width = 0.7.dp,
+                                    color = palette.rimTop.copy(alpha = if (darkTheme) 0.38f else 0.88f),
                                     shape = coverShape
                                 ),
                             contentAlignment = Alignment.Center
@@ -369,16 +379,14 @@ fun ScannerHubScreen(
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(
-                            if (darkTheme) Color.White.copy(alpha = 0.08f)
-                            else Color.White.copy(alpha = 0.58f)
-                        )
+                        .background(palette.navPillFill)
+                        .border(0.65.dp, palette.navPillBorder.copy(alpha = 0.42f), CircleShape)
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
                         text = "${activeResOption.mpShortLabel} · ${activeResOption.tierLabel}",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (darkTheme) palette.accent else palette.accentDeep
                     )
                 }
             }
