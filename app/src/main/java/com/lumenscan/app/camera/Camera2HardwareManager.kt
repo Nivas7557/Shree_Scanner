@@ -13,8 +13,6 @@ import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraFilter
-import kotlin.math.abs
-import kotlin.math.max
 
 /**
  * Hardware capabilities detected via Camera2 HAL2/HAL3 characteristics for the chosen optical sensor.

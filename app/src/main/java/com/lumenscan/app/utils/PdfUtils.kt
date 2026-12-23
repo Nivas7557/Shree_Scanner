@@ -986,33 +986,6 @@ object PdfUtils {
         return savedCount
     }
 
-    // Backwards-compatible JPG helpers
-    fun exportPagesToJpegFiles(
-        context: Context,
-        pages: List<ScanPage>,
-        title: String,
-        quality: PdfQuality,
-        watermarkText: String = ""
-    ): List<File> = exportPagesToJpegWithOptions(
-        context = context,
-        pages = pages,
-        title = title,
-        options = ExportOptions(qualityPercent = quality.jpegQuality, watermarkText = watermarkText)
-    )
-
-    fun savePagesToGallery(
-        context: Context,
-        pages: List<ScanPage>,
-        title: String,
-        quality: PdfQuality,
-        watermarkText: String = ""
-    ): Int = savePagesToGalleryWithOptions(
-        context = context,
-        pages = pages,
-        title = title,
-        options = ExportOptions(qualityPercent = quality.jpegQuality, watermarkText = watermarkText)
-    )
-
     // Saves a generated PDF file into Custom Folder (if set in Settings) or default Downloads/LumenScan
     fun savePdfToLocation(
         context: Context,

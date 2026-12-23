@@ -7,7 +7,6 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -23,18 +22,10 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -49,9 +40,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.DarkMode
@@ -63,7 +52,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -71,7 +59,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -90,7 +77,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -149,7 +135,6 @@ import com.lumenscan.app.ui.components.GlowingHintBulbButton
 import com.lumenscan.app.ui.components.HintContext
 import com.lumenscan.app.ui.components.IdCardMergeDialog
 import com.lumenscan.app.ui.components.BatchNotificationHelper
-import com.lumenscan.app.ui.components.BatchProgressController
 import com.lumenscan.app.ui.components.ImportEntryDialog
 import com.lumenscan.app.ui.components.LibraryScreen
 import com.lumenscan.app.ui.components.LocalAnimatedVisibilityScope
@@ -175,7 +160,6 @@ import com.lumenscan.app.ui.components.rememberBatchProgressController
 import com.lumenscan.app.ui.components.rememberLumenToastController
 import kotlinx.coroutines.yield
 import com.lumenscan.app.ui.theme.LocalGlossPalette
-import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenGlossBackdrop
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenScanTheme
@@ -1499,6 +1483,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 } finally {
+                    bitmaps.forEach { if (!it.isRecycled) it.recycle() }
                     processing = false
                     if (batchJobId >= 0L) batchController.cancelQuietly(batchJobId)
                 }
@@ -1571,40 +1556,45 @@ class MainActivity : ComponentActivity() {
                 return try {
                     withContext(Dispatchers.IO) {
                         val list = mutableListOf<Bitmap>()
-                        uris.forEachIndexed { idx, uri ->
-                            if (batchJobId >= 0L) {
-                                batchController.update(
-                                    batchJobId,
-                                    idx + 1,
-                                    uris.size,
-                                    "Decoding file ${idx + 1} of ${uris.size}…"
-                                )
-                            }
-                            runCatching {
-                                val mime = contentResolver.getType(uri).orEmpty()
-                                val isPdf = mime.equals("application/pdf", ignoreCase = true) ||
-                                    uri.toString().endsWith(".pdf", ignoreCase = true) ||
-                                    uri.path?.endsWith(".pdf", ignoreCase = true) == true ||
-                                    runCatching {
-                                        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                                            if (cursor.moveToFirst()) {
-                                                val name = cursor.getString(0).orEmpty()
-                                                name.endsWith(".pdf", ignoreCase = true)
-                                            } else false
-                                        } ?: false
-                                    }.getOrDefault(false)
+                        try {
+                            uris.forEachIndexed { idx, uri ->
+                                if (batchJobId >= 0L) {
+                                    batchController.update(
+                                        batchJobId,
+                                        idx + 1,
+                                        uris.size,
+                                        "Decoding file ${idx + 1} of ${uris.size}…"
+                                    )
+                                }
+                                runCatching {
+                                    val mime = contentResolver.getType(uri).orEmpty()
+                                    val isPdf = mime.equals("application/pdf", ignoreCase = true) ||
+                                        uri.toString().endsWith(".pdf", ignoreCase = true) ||
+                                        uri.path?.endsWith(".pdf", ignoreCase = true) == true ||
+                                        runCatching {
+                                            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                                                if (cursor.moveToFirst()) {
+                                                    val name = cursor.getString(0).orEmpty()
+                                                    name.endsWith(".pdf", ignoreCase = true)
+                                                } else false
+                                            } ?: false
+                                        }.getOrDefault(false)
 
-                                if (isPdf) {
-                                    val rendered = PdfUtils.renderPdfUriToBitmaps(this@MainActivity, uri, maxPages = 24)
-                                    list.addAll(rendered)
-                                } else {
-                                    PdfUtils.decodeUriWithExif(this@MainActivity, uri, activeMaxDim)?.let {
-                                        list.add(it)
+                                    if (isPdf) {
+                                        val rendered = PdfUtils.renderPdfUriToBitmaps(this@MainActivity, uri, maxPages = 24)
+                                        list.addAll(rendered)
+                                    } else {
+                                        PdfUtils.decodeUriWithExif(this@MainActivity, uri, activeMaxDim)?.let {
+                                            list.add(it)
+                                        }
                                     }
                                 }
                             }
+                            list
+                        } catch (t: Throwable) {
+                            list.forEach { if (!it.isRecycled) it.recycle() }
+                            throw t
                         }
-                        list
                     }
                 } finally {
                     if (batchJobId >= 0L) batchController.cancelQuietly(batchJobId)
@@ -1660,60 +1650,64 @@ class MainActivity : ComponentActivity() {
                         if (bitmaps.isEmpty()) continue
 
                         val docPages = mutableListOf<ScanPage>()
-                        for (bmp in bitmaps) {
-                            if (directOriginalMode) {
-                                // Direct As-Is mode: zero re-cropping or double-filtering for already-scanned docs
-                                val savedPath = withContext(Dispatchers.IO) {
-                                    ScanStorage.saveBitmapFile(this@MainActivity, "out", bmp, 96)
-                                }
-                                bmp.recycle()
-                                docPages.add(
-                                    ScanPage(
-                                        sourcePath = savedPath,
-                                        processedPath = savedPath,
-                                        mesh = EdgeMesh.fullFrame(),
-                                        filter = FilterMode.ORIGINAL,
-                                        sharpness = 0f,
-                                        flatbedDewarp = false
-                                    )
-                                )
-                            } else {
-                                // Re-Enhance mode: runs full C++ edge detection + Band-Leveling Skew Fix + default filter
-                                val srcPath = withContext(Dispatchers.IO) {
-                                    ScanStorage.saveBitmapFile(this@MainActivity, "src", bmp, 96)
-                                }
-                                val mesh = withContext(Dispatchers.Default) {
-                                    if (currentSettings.autoDetectEdges) {
-                                        NativeScannerEngine.detectEdgesWithAi(bmp)
-                                    } else {
-                                        EdgeMesh.fullFrame()
+                        try {
+                            for (bmp in bitmaps) {
+                                if (directOriginalMode) {
+                                    // Direct As-Is mode: zero re-cropping or double-filtering for already-scanned docs
+                                    val savedPath = withContext(Dispatchers.IO) {
+                                        ScanStorage.saveBitmapFile(this@MainActivity, "out", bmp, 96)
                                     }
-                                }
-                                val processedBmp = processPageBitmap(
-                                    source = bmp,
-                                    mesh = mesh,
-                                    filter = currentSettings.defaultFilter,
-                                    brightness = 0f,
-                                    contrast = 0f,
-                                    sharpness = 28f,
-                                    flatbedDewarp = currentSettings.flatbedDewarp
-                                )
-                                val outPath = withContext(Dispatchers.IO) {
-                                    ScanStorage.saveBitmapFile(this@MainActivity, "out", processedBmp, 96)
-                                }
-                                processedBmp.recycle()
-                                bmp.recycle()
-                                docPages.add(
-                                    ScanPage(
-                                        sourcePath = srcPath,
-                                        processedPath = outPath,
+                                    bmp.recycle()
+                                    docPages.add(
+                                        ScanPage(
+                                            sourcePath = savedPath,
+                                            processedPath = savedPath,
+                                            mesh = EdgeMesh.fullFrame(),
+                                            filter = FilterMode.ORIGINAL,
+                                            sharpness = 0f,
+                                            flatbedDewarp = false
+                                        )
+                                    )
+                                } else {
+                                    // Re-Enhance mode: runs full C++ edge detection + Band-Leveling Skew Fix + default filter
+                                    val srcPath = withContext(Dispatchers.IO) {
+                                        ScanStorage.saveBitmapFile(this@MainActivity, "src", bmp, 96)
+                                    }
+                                    val mesh = withContext(Dispatchers.Default) {
+                                        if (currentSettings.autoDetectEdges) {
+                                            NativeScannerEngine.detectEdgesWithAi(bmp)
+                                        } else {
+                                            EdgeMesh.fullFrame()
+                                        }
+                                    }
+                                    val processedBmp = processPageBitmap(
+                                        source = bmp,
                                         mesh = mesh,
                                         filter = currentSettings.defaultFilter,
+                                        brightness = 0f,
+                                        contrast = 0f,
                                         sharpness = 28f,
                                         flatbedDewarp = currentSettings.flatbedDewarp
                                     )
-                                )
+                                    val outPath = withContext(Dispatchers.IO) {
+                                        ScanStorage.saveBitmapFile(this@MainActivity, "out", processedBmp, 96)
+                                    }
+                                    processedBmp.recycle()
+                                    bmp.recycle()
+                                    docPages.add(
+                                        ScanPage(
+                                            sourcePath = srcPath,
+                                            processedPath = outPath,
+                                            mesh = mesh,
+                                            filter = currentSettings.defaultFilter,
+                                            sharpness = 28f,
+                                            flatbedDewarp = currentSettings.flatbedDewarp
+                                        )
+                                    )
+                                }
                             }
+                        } finally {
+                            bitmaps.forEach { if (!it.isRecycled) it.recycle() }
                         }
 
                         if (docPages.isNotEmpty()) {

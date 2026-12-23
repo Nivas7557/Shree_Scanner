@@ -184,17 +184,6 @@ object WordDocumentConverter {
         val block: WordBlock
     )
 
-    // Backwards-compatible wrapper accepting single bitmaps per page
-    suspend fun convertBitmapsToWordDocument(
-        title: String,
-        bitmaps: List<Bitmap>,
-        onProgress: ((Int, Int) -> Unit)? = null
-    ): StructuredWordDocument = convertPageInputsToWordDocument(
-        title = title,
-        pages = bitmaps.map { WordPageInput(ocrBitmap = it, visualBitmap = it) },
-        onProgress = onProgress
-    )
-
     // Dual-Channel AI Layout & OCR Converter:
     // Uses Ink-Preserving OCR bitmap for maximum handwriting + print recognition,
     // and Printer Pro Visual bitmap for C++ ruled table detection & official Seal/Signature cropping!

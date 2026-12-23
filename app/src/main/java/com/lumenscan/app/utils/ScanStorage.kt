@@ -127,13 +127,6 @@ object ScanStorage {
         }.getOrDefault(false)
     }
 
-    private fun scansRoot(context: Context): File =
-        if (isUsingPublicStorage(context)) {
-            publicStorageRoot(context).apply { mkdirs() }
-        } else {
-            sandboxRoot(context).apply { mkdirs() }
-        }
-
     private fun indexRoot(context: Context): File =
         if (isUsingPublicStorage(context)) {
             File(publicStorageRoot(context), INDEX_SUBDIR).apply { mkdirs() }
@@ -552,9 +545,6 @@ object ScanStorage {
         remaining
     }
 
-    fun deleteDocument(context: Context, docId: String): List<SavedDocument> =
-        permanentlyDeleteDocuments(context, listOf(docId))
-
     private fun deleteUnreferencedPageFiles(
         context: Context,
         removedDocs: List<SavedDocument>,
@@ -761,9 +751,6 @@ object ScanStorage {
         )
     }
 
-    fun calculateStorageBytes(context: Context): Long =
-        calculateStorageBreakdown(context).totalBytes
-
     fun clearExportCache(context: Context): Long {
         fun dirBytes(f: File): Long = when {
             !f.exists() -> 0L
@@ -902,20 +889,51 @@ object ScanStorage {
         ZipOutputStream(BufferedOutputStream(outputStream)).use { zos ->
             zos.setLevel(Deflater.BEST_COMPRESSION)
 
-            // Build serialized docs (in Smart Compact mode, remap each page to its compressed .webp entry name)
             val docsToSerialize = mutableListOf<SavedDocument>()
-            val compactJobs = LinkedHashMap<String, File>() // entryName -> sourceFile
-
             if (compactMode) {
+                val webpFmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Bitmap.CompressFormat.WEBP_LOSSY
+                } else {
+                    @Suppress("DEPRECATION")
+                    Bitmap.CompressFormat.WEBP
+                }
+                val encodedPathToEntry = HashMap<String, String>()
                 docs.forEach { doc ->
                     val mappedPages = doc.pages.map { p ->
                         val preferred = File(p.processedPath).takeIf { it.exists() && it.isFile }
                             ?: File(p.sourcePath).takeIf { it.exists() && it.isFile }
                         if (preferred != null) {
-                            val stem = preferred.nameWithoutExtension
-                            val webpName = "$stem.webp"
-                            compactJobs[webpName] = preferred
-                            p.copy(sourcePath = webpName, processedPath = webpName)
+                            val actualEntry = encodedPathToEntry.getOrPut(preferred.absolutePath) {
+                                val stem = preferred.nameWithoutExtension
+                                val webpName = "$stem.webp"
+                                val bmp = decodeSampledBitmap(preferred.absolutePath, 3200)
+                                if (bmp != null) {
+                                    val bytes = try {
+                                        ByteArrayOutputStream().use { baos ->
+                                            bmp.compress(webpFmt, 92, baos)
+                                            baos.toByteArray()
+                                        }
+                                    } finally {
+                                        bmp.recycle()
+                                    }
+                                    if (writtenImages.add(webpName)) {
+                                        zos.putNextEntry(ZipEntry("images/$webpName"))
+                                        zos.write(bytes)
+                                        zos.closeEntry()
+                                        imageCount++
+                                    }
+                                    webpName
+                                } else {
+                                    if (writtenImages.add(preferred.name)) {
+                                        zos.putNextEntry(ZipEntry("images/${preferred.name}"))
+                                        FileInputStream(preferred).use { it.copyTo(zos) }
+                                        zos.closeEntry()
+                                        imageCount++
+                                    }
+                                    preferred.name
+                                }
+                            }
+                            p.copy(sourcePath = actualEntry, processedPath = actualEntry)
                         } else {
                             p
                         }
@@ -924,9 +942,27 @@ object ScanStorage {
                 }
             } else {
                 docsToSerialize.addAll(docs)
+                val candidateFiles = LinkedHashSet<File>()
+                docs.forEach { doc ->
+                    doc.pages.forEach { p ->
+                        val s = File(p.sourcePath)
+                        val o = File(p.processedPath)
+                        if (s.exists() && s.isFile) candidateFiles.add(s)
+                        if (o.exists() && o.isFile) candidateFiles.add(o)
+                    }
+                }
+                for (imgFile in candidateFiles) {
+                    val entryName = imgFile.name
+                    if (writtenImages.add(entryName)) {
+                        zos.putNextEntry(ZipEntry("images/$entryName"))
+                        FileInputStream(imgFile).use { it.copyTo(zos) }
+                        zos.closeEntry()
+                        imageCount++
+                    }
+                }
             }
 
-            // 1. Write library.json (heavily compressed with Deflater Level 9)
+            // 1. Write library.json (guaranteed to match actual written image entry names)
             val libArr = JSONArray()
             docsToSerialize.forEach { libArr.put(serializeDocument(it)) }
             zos.putNextEntry(ZipEntry("library.json"))
@@ -967,58 +1003,6 @@ object ScanStorage {
                     zos.putNextEntry(ZipEntry("saved_signature.png"))
                     FileInputStream(sigFile).use { it.copyTo(zos) }
                     zos.closeEntry()
-                }
-            }
-
-            // 4. Write active document images under images/<name>
-            if (compactMode) {
-                val webpFmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    Bitmap.CompressFormat.WEBP_LOSSY
-                } else {
-                    @Suppress("DEPRECATION")
-                    Bitmap.CompressFormat.WEBP
-                }
-                for ((webpName, srcFile) in compactJobs) {
-                    if (!writtenImages.add(webpName)) continue
-                    val bmp = decodeSampledBitmap(srcFile.absolutePath, 3200)
-                    if (bmp != null) {
-                        val bytes = try {
-                            ByteArrayOutputStream().use { baos ->
-                                bmp.compress(webpFmt, 92, baos)
-                                baos.toByteArray()
-                            }
-                        } finally {
-                            bmp.recycle()
-                        }
-                        zos.putNextEntry(ZipEntry("images/$webpName"))
-                        zos.write(bytes)
-                        zos.closeEntry()
-                        imageCount++
-                    } else if (srcFile.exists()) {
-                        zos.putNextEntry(ZipEntry("images/${srcFile.name}"))
-                        FileInputStream(srcFile).use { it.copyTo(zos) }
-                        zos.closeEntry()
-                        imageCount++
-                    }
-                }
-            } else {
-                val candidateFiles = LinkedHashSet<File>()
-                docs.forEach { doc ->
-                    doc.pages.forEach { p ->
-                        val s = File(p.sourcePath)
-                        val o = File(p.processedPath)
-                        if (s.exists() && s.isFile) candidateFiles.add(s)
-                        if (o.exists() && o.isFile) candidateFiles.add(o)
-                    }
-                }
-                for (imgFile in candidateFiles) {
-                    val entryName = imgFile.name
-                    if (writtenImages.add(entryName)) {
-                        zos.putNextEntry(ZipEntry("images/$entryName"))
-                        FileInputStream(imgFile).use { it.copyTo(zos) }
-                        zos.closeEntry()
-                        imageCount++
-                    }
                 }
             }
         }

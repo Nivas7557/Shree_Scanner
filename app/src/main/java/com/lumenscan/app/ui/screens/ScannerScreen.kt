@@ -11,9 +11,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2Interop
-import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -265,6 +263,7 @@ fun ScannerScreen(
 
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
     var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var isScreenDisposed by remember { mutableStateOf(false) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     val previewView = remember { PreviewView(context) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
@@ -665,6 +664,7 @@ fun ScannerScreen(
         val providerFuture = ProcessCameraProvider.getInstance(context)
         val mainExecutor = ContextCompat.getMainExecutor(context)
         providerFuture.addListener({
+            if (isScreenDisposed) return@addListener
             val provider = runCatching { providerFuture.get() }.getOrNull() ?: return@addListener
             cameraProviderRef = provider
 
@@ -835,6 +835,7 @@ fun ScannerScreen(
     // Cleans up CameraX bindings, background executors, ID front bitmap, and temp batch files.
     DisposableEffect(Unit) {
         onDispose {
+            isScreenDisposed = true
             runCatching {
                 cameraRef?.cameraControl?.enableTorch(false)
                 cameraProviderRef?.unbindAll()

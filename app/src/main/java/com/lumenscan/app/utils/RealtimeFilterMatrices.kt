@@ -14,7 +14,7 @@ data class FilterIntensityParams(
 )
 
 /**
- * Zero-dependency GPU ColorMatrix helper shared by DocumentPreviewScreen and FilterStudioScreen.
+ * Zero-dependency GPU ColorMatrix helper used by FilterStudioScreen.
  * Provides instant 60fps preview updates for Magic Color, B&W Crisp, and Grayscale intensity sliders.
  */
 object RealtimeFilterMatrices {

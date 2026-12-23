@@ -815,8 +815,6 @@ object MegaCloudService {
 
     // --- Internal MEGA RPC Transport & Crypto Primitives ---
 
-    private var lastSolvedHashcash: String? = null
-
     /**
      * Solves MEGA's X-Hashcash proof-of-work challenge (HTTP 402 anti-bot verification).
      * Challenge header: "1:<easiness>:<timestamp>:<token>"
@@ -920,7 +918,6 @@ object MegaCloudService {
                     solveHashcashChallenge(challengeHeader)
                 }
                 if (solution != null) {
-                    lastSolvedHashcash = solution
                     activeHashcash = solution
                     continue
                 }
@@ -1086,9 +1083,6 @@ object MegaCloudService {
         }
         return b64UrlEncode(cipher.doFinal(padded))
     }
-
-    private fun inferMimeType(name: String): String? =
-        SupportedCloudFiles.inferSupportedMimeType(name)
 
     private fun aesEcbDecrypt(data: ByteArray, key: ByteArray): ByteArray {
         val cipher = Cipher.getInstance("AES/ECB/NoPadding").apply {

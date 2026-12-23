@@ -277,11 +277,6 @@ class GoogleDriveAuthManager(
         }
 
     /**
-     * Returns this installed APK's signing certificate SHA-1 fingerprint for OAuth console setup.
-     */
-    fun getSigningSha1(): String? = GoogleDriveService.getAppSigningSha1(appContext)
-
-    /**
      * Maps Play Services [ApiException] and OAuth exceptions into actionable user-facing messages.
      */
     fun formatError(t: Throwable): Pair<String, Boolean> {

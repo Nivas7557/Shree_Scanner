@@ -260,10 +260,14 @@ object AppUpdateManager {
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", AppConstants.userAgent(context))
             }
-            val code = conn.responseCode
-            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            conn.disconnect()
+            val (code, body) = try {
+                val c = conn.responseCode
+                val b = (if (c in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                c to b
+            } finally {
+                conn.disconnect()
+            }
             if (code !in 200..299) return@withContext emptyList()
 
             val arr = JSONArray(body)
@@ -326,10 +330,14 @@ object AppUpdateManager {
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", AppConstants.userAgent(context))
             }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            conn.disconnect()
+            val (code, body) = try {
+                val c = conn.responseCode
+                val stream = if (c in 200..299) conn.inputStream else conn.errorStream
+                val b = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                c to b
+            } finally {
+                conn.disconnect()
+            }
 
             if (code !in 200..299) {
                 if (code != 404) {

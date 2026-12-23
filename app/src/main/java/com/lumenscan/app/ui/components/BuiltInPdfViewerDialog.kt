@@ -196,6 +196,7 @@ fun BuiltInPdfViewerDialog(
         val prevSession = renderSession
         renderSession = null
         prevSession?.close()
+        var openedInJob: LazyPdfRenderSession? = null
         try {
             val (generatedFile, newSession) = withContext(Dispatchers.IO) {
                 val file = if (exportOptions != null) {
@@ -225,14 +226,18 @@ fun BuiltInPdfViewerDialog(
                     )
                 }
                 val session = LazyPdfRenderSession.open(file)
+                openedInJob = session
                 file to session
             }
             pdfFile = generatedFile
             fileSizeBytes = generatedFile.length()
             renderSession = newSession
+            openedInJob = null
         } catch (ce: CancellationException) {
+            openedInJob?.close()
             throw ce
         } catch (e: Exception) {
+            openedInJob?.close()
             errorText = e.message ?: "Unable to render PDF preview."
         } finally {
             loading = false

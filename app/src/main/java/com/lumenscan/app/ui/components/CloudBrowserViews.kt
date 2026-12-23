@@ -74,7 +74,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.lumenscan.app.drive.CloudAccessConfig
 import com.lumenscan.app.drive.CloudFileCategory
 import com.lumenscan.app.drive.MegaQuotaInfo
 import com.lumenscan.app.drive.SupportedCloudFiles
@@ -86,9 +85,7 @@ import com.lumenscan.app.ui.theme.LumenAmber
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.ui.theme.LumenSky
-import com.lumenscan.app.ui.theme.embeddedWell
 import com.lumenscan.app.ui.theme.floatingGlassDock
-import com.lumenscan.app.ui.theme.raisedBevel
 import com.lumenscan.app.utils.PdfUtils
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -205,107 +202,6 @@ private fun ProviderSegmentItem(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-    }
-}
-
-@Composable
-internal fun CloudSearchHeaderBar(
-    query: String,
-    placeholder: String,
-    isGridView: Boolean,
-    loading: Boolean,
-    accent: Color,
-    darkTheme: Boolean,
-    onQueryChange: (String) -> Unit,
-    onSearchSubmit: () -> Unit,
-    onRefresh: () -> Unit,
-    onToggleView: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .floatingGlassDock(
-                darkTheme = darkTheme,
-                cornerRadius = 24.dp,
-                elevation = 8.dp
-            )
-            .padding(start = 14.dp, end = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = Icons.Default.Search,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(19.dp)
-        )
-        Spacer(modifier = Modifier.width(10.dp))
-        Box(
-            modifier = Modifier.weight(1f),
-            contentAlignment = Alignment.CenterStart
-        ) {
-            if (query.isEmpty()) {
-                Text(
-                    text = placeholder,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurface
-                ),
-                cursorBrush = SolidColor(accent),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("cloud_search_input")
-            )
-        }
-        if (query.isNotEmpty()) {
-            IconButton(
-                onClick = { onQueryChange("") },
-                modifier = Modifier.testTag("cloud_search_clear")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Clear search",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-        IconButton(
-            onClick = onToggleView,
-            modifier = Modifier.testTag("cloud_toggle_view")
-        ) {
-            Icon(
-                imageVector = if (isGridView) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
-                contentDescription = if (isGridView) "Switch to list view" else "Switch to grid view",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-        IconButton(
-            enabled = !loading,
-            onClick = onRefresh,
-            modifier = Modifier.testTag("cloud_refresh_button")
-        ) {
-            Icon(
-                imageVector = Icons.Default.Refresh,
-                contentDescription = "Refresh cloud files",
-                tint = if (loading) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
-            )
-        }
     }
 }
 
@@ -890,172 +786,6 @@ private fun MiniDockPill(
 }
 
 @Composable
-internal fun CloudScopeAndBreadcrumbsBar(
-    folderOnly: Boolean,
-    accent: Color,
-    darkTheme: Boolean,
-    accessConfig: CloudAccessConfig,
-    breadcrumbs: List<CloudBreadcrumb>,
-    summaryText: String,
-    onSelectScope: (folderOnly: Boolean) -> Unit,
-    onOpenAccessControls: () -> Unit,
-    onBreadcrumbClick: (index: Int) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val hasCustomRules = accessConfig.restrictToSelectedFolders || !accessConfig.allTypesSelected
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        if (!folderOnly) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "${accessConfig.folderSummaryLabel()} · ${accessConfig.typesSummaryLabel()}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                    color = accent.copy(alpha = 0.92f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable(onClick = onOpenAccessControls)
-                        .padding(vertical = 4.dp)
-                )
-                if (summaryText.isNotEmpty()) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = summaryText,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                }
-            }
-
-            if (breadcrumbs.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    breadcrumbs.forEachIndexed { idx, crumb ->
-                        val isLast = idx == breadcrumbs.lastIndex
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(CircleShape)
-                                .clickable(enabled = !isLast) { onBreadcrumbClick(idx) }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = crumb.label,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
-                                    fontSize = 12.sp
-                                ),
-                                color = if (isLast) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    accent
-                                },
-                                maxLines = 1
-                            )
-                        }
-                        if (!isLast) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                modifier = Modifier.size(15.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                CompactScopePill(
-                    label = "LumenScan",
-                    selected = folderOnly,
-                    accent = accent,
-                    darkTheme = darkTheme,
-                    onClick = { onSelectScope(true) },
-                    modifier = Modifier.weight(1f)
-                )
-                CompactScopePill(
-                    label = "Supported Docs",
-                    selected = !folderOnly,
-                    accent = accent,
-                    darkTheme = darkTheme,
-                    onClick = { onSelectScope(false) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            if (!folderOnly) {
-                val accessBg = when {
-                    hasCustomRules -> accent.copy(alpha = if (darkTheme) 0.24f else 0.14f)
-                    darkTheme -> Color.White.copy(alpha = 0.05f)
-                    else -> Color.White.copy(alpha = 0.56f)
-                }
-                Row(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .height(48.dp)
-                        .clip(CircleShape)
-                        .background(accessBg)
-                        .clickable(onClick = onOpenAccessControls)
-                        .testTag("cloud_access_controls_button")
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Tune,
-                        contentDescription = "Folder and file type access",
-                        tint = if (hasCustomRules) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = if (hasCustomRules) "Access*" else "Access",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp
-                        ),
-                        color = if (hasCustomRules) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                }
-            } else if (summaryText.isNotEmpty()) {
-                Text(
-                    text = summaryText,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    modifier = Modifier.padding(end = 4.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun CompactScopePill(
     label: String,
     selected: Boolean,
@@ -1546,11 +1276,6 @@ internal fun CloudEmptyStateView(
         }
     }
 }
-
-private fun isZipFile(file: DriveFileItem): Boolean =
-    file.mimeType == "application/zip" ||
-        file.mimeType == "application/x-zip-compressed" ||
-        file.name.endsWith(".zip", ignoreCase = true)
 
 private fun buildFolderSubtitle(folderCount: Int, fileCount: Int): String = when {
     folderCount > 0 && fileCount > 0 -> "$folderCount folder${if (folderCount == 1) "" else "s"} · $fileCount file${if (fileCount == 1) "" else "s"}"

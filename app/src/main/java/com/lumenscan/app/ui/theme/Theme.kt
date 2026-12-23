@@ -3,14 +3,12 @@ package com.lumenscan.app.ui.theme
 import android.app.Activity
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,7 +19,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -145,9 +142,6 @@ val LumenTypography = Typography(
     )
 )
 
-private val SeedLiquidSky = Color(0xFF38BDF8)
-private val SeedLiquidSkyDeep = Color(0xFF0284C7)
-
 /**
  * 100% Dynamic Theme Engine Accents — automatically track the active GlossThemeStyle
  * and Dark/Light mode across every screen, button, icon, chip, switch, and dialog from one place.
@@ -166,8 +160,6 @@ val LumenCyan = Color(0xFF22D3EE)
 val LumenRose = Color(0xFFF43F5E)
 val LumenEmerald = Color(0xFF10B981)
 val LumenAmber = Color(0xFFF59E0B)
-val LumenAmethyst = Color(0xFFA78BFA)
-val LumenAmethystDeep = Color(0xFF7C3AED)
 
 @Immutable
 data class GlossPalette(

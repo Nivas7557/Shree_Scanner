@@ -15,7 +15,6 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -125,10 +124,6 @@ object OcrHelper {
             throw t
         }
     }
-
-    // Convenience wrapper that returns only the exact pad-layout formatted text string.
-    suspend fun extractFormattedText(bitmap: Bitmap): Result<String> =
-        extractWithLayout(bitmap).map { it.layoutText }
 
     // Copies text to the Android system clipboard using a dynamic app label.
     fun copyTextToClipboard(
