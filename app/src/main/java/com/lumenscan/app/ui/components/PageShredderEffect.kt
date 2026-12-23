@@ -385,17 +385,26 @@ fun PaperShredderOverlay(
     LaunchedEffect(bitmap) {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         progress.snapTo(0f)
-        // Two subtle tactile shred pulses mid-cut
+        // Stage 1: Anticipation & smooth glide into shredder slot (0f -> 0.30f)
         progress.animateTo(
-            targetValue = 0.34f,
-            animationSpec = tween(durationMillis = 300, easing = LinearEasing)
+            targetValue = 0.30f,
+            animationSpec = tween(durationMillis = 420, easing = androidx.compose.animation.core.CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.0f))
         )
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+
+        // Stage 2: Blade engagement with elastic crunch & rubber-band ribbon stretch (0.30f -> 0.68f)
+        progress.animateTo(
+            targetValue = 0.68f,
+            animationSpec = tween(durationMillis = 480, easing = androidx.compose.animation.core.CubicBezierEasing(0.68f, -0.45f, 0.265f, 1.45f))
+        )
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+
+        // Stage 3: Graceful fluttering fall and vaporization into thin air (0.68f -> 1.0f)
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing)
         )
-        delay(35L)
+        delay(60L)
         onFinished()
     }
 

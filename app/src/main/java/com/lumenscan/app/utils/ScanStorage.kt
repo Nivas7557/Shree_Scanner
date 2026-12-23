@@ -621,9 +621,15 @@ object ScanStorage {
     }
 
     // Re-compresses processed page JPEGs in place for 1-tap Storage Saver without losing readability
-    fun recompressDocumentStorage(doc: SavedDocument, jpegQuality: Int = 66): Long {
+    fun recompressDocumentStorage(
+        doc: SavedDocument,
+        jpegQuality: Int = 66,
+        onProgress: ((current: Int, total: Int) -> Unit)? = null
+    ): Long {
         var bytesSaved = 0L
-        for (page in doc.pages) {
+        val total = doc.pages.size.coerceAtLeast(1)
+        for ((idx, page) in doc.pages.withIndex()) {
+            onProgress?.invoke(idx + 1, total)
             val file = File(page.processedPath)
             if (!file.exists()) continue
             val before = file.length()

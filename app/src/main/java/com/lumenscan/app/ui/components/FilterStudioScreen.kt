@@ -171,6 +171,8 @@ fun FilterStudioScreen(
     expiresAt: Long? = null,
     darkTheme: Boolean,
     processingFilter: Boolean,
+    hasActiveBatchOverlay: Boolean = false,
+    isBatchMinimized: Boolean = false,
     canUndo: Boolean = false,
     canRedo: Boolean = false,
     onUndo: () -> Unit = {},
@@ -538,7 +540,7 @@ fun FilterStudioScreen(
                         state = pagerState,
                         beyondViewportPageCount = 1,
                         pageSpacing = 12.dp,
-                        userScrollEnabled = zoomScale <= 1.03f && !splitCompareMode && !processingFilter && pages.size > 1,
+                        userScrollEnabled = zoomScale <= 1.03f && !splitCompareMode && (!processingFilter || isBatchMinimized) && pages.size > 1,
                         modifier = Modifier.fillMaxSize()
                     ) { pageIdx ->
                         val slotPage = pages.getOrNull(pageIdx)
@@ -585,7 +587,7 @@ fun FilterStudioScreen(
 
                 // Luminous diagonal glass shimmer wave during image enhancement
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = processingFilter,
+                    visible = processingFilter && !hasActiveBatchOverlay,
                     enter = fadeIn(tween(140)),
                     exit = fadeOut(tween(180)),
                     modifier = Modifier.fillMaxSize()
@@ -621,7 +623,7 @@ fun FilterStudioScreen(
             }
 
             androidx.compose.animation.AnimatedVisibility(
-                visible = processingFilter,
+                visible = processingFilter && !hasActiveBatchOverlay,
                 enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.92f, animationSpec = tween(160)),
                 exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.94f, animationSpec = tween(140))
             ) {

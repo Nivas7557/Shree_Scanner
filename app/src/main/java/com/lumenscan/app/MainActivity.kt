@@ -147,6 +147,8 @@ import com.lumenscan.app.ui.components.createSyntheticPaperBitmap
 import com.lumenscan.app.ui.components.GlowingHintBulbButton
 import com.lumenscan.app.ui.components.HintContext
 import com.lumenscan.app.ui.components.IdCardMergeDialog
+import com.lumenscan.app.ui.components.BatchNotificationHelper
+import com.lumenscan.app.ui.components.BatchProgressController
 import com.lumenscan.app.ui.components.ImportEntryDialog
 import com.lumenscan.app.ui.components.LibraryScreen
 import com.lumenscan.app.ui.components.LocalAnimatedVisibilityScope
@@ -166,8 +168,11 @@ import com.lumenscan.app.ui.components.TopBarTransferIndicator
 import com.lumenscan.app.ui.components.TransferController
 import com.lumenscan.app.ui.components.WhiteoutRedactDialog
 import com.lumenscan.app.ui.components.WordViewDialog
+import com.lumenscan.app.ui.components.WorkspaceBatchProgressOverlay
 import com.lumenscan.app.ui.components.isBinDocExpiringToday
+import com.lumenscan.app.ui.components.rememberBatchProgressController
 import com.lumenscan.app.ui.components.rememberLumenToastController
+import kotlinx.coroutines.yield
 import com.lumenscan.app.ui.theme.EmbeddedGrooveDivider
 import com.lumenscan.app.ui.theme.LocalGlossPalette
 import com.lumenscan.app.ui.theme.LumenEmerald
@@ -588,6 +593,19 @@ class MainActivity : ComponentActivity() {
             val toastController = rememberLumenToastController()
             val scope = rememberCoroutineScope()
             val transferController = remember(scope) { TransferController(scope, this@MainActivity) }
+            val batchController = rememberBatchProgressController(this@MainActivity)
+            var askedBatchNotifPermission by remember { mutableStateOf(false) }
+            val batchNotifPermissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                if (granted) {
+                    batchController.activeJob?.let { job ->
+                        if (job.notifyWhenDone) {
+                            BatchNotificationHelper.showProgress(this@MainActivity, job)
+                        }
+                    }
+                }
+            }
 
             // Clear stale passive feedback & auto-trigger 5-sec "Did you know?" on Home & Scanner
             // (ONLY on cold launch or first open of a new day, and ONLY during first 30 days; veteran 1+ month users use manual bulb tap)
@@ -1215,59 +1233,94 @@ class MainActivity : ComponentActivity() {
                     scannerStage = ScannerStage.CAPTURE
                     return
                 }
+                val pendingRenderCount = snapshot.count { it.processedPath == it.sourcePath }
+                val batchJobId = if (pendingRenderCount > 1) {
+                    batchController.start(
+                        title = "Dewarping & Enhancing",
+                        total = pendingRenderCount,
+                        subtitle = "Processing page 1 / $pendingRenderCount…"
+                    )
+                } else -1L
                 val rendered = mutableListOf<ScanPage>()
-                for (p in snapshot) {
-                    if (p.processedPath == p.sourcePath) {
-                        val raw = withContext(Dispatchers.IO) {
-                            ScanStorage.decodeSampledBitmap(p.sourcePath, activeMaxDim)
-                        }
-                        if (raw != null) {
-                            val oriented = NativeScannerEngine.rotateBitmap(raw, p.rotation)
-                            if (oriented !== raw) raw.recycle()
-                            val outBmp = processPageBitmap(
-                                source = oriented,
-                                mesh = p.mesh,
-                                filter = p.filter,
-                                brightness = p.brightness,
-                                contrast = p.contrast,
-                                sharpness = p.sharpness,
-                                flatbedDewarp = p.flatbedDewarp,
-                                fineStraightenDeg = p.fineStraightenDeg
-                            )
-                            oriented.recycle()
-                            val outPath = withContext(Dispatchers.IO) {
-                                ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
+                var processedStep = 0
+                try {
+                    for (p in snapshot) {
+                        if (p.processedPath == p.sourcePath) {
+                            processedStep++
+                            if (batchJobId >= 0L) {
+                                batchController.update(
+                                    batchJobId,
+                                    processedStep,
+                                    pendingRenderCount,
+                                    "Dewarping page $processedStep of $pendingRenderCount…"
+                                )
+                                yield()
                             }
-                            outBmp.recycle()
-                            rendered.add(p.copy(processedPath = outPath))
+                            val raw = withContext(Dispatchers.IO) {
+                                ScanStorage.decodeSampledBitmap(p.sourcePath, activeMaxDim)
+                            }
+                            if (raw != null) {
+                                val oriented = NativeScannerEngine.rotateBitmap(raw, p.rotation)
+                                if (oriented !== raw) raw.recycle()
+                                val outBmp = processPageBitmap(
+                                    source = oriented,
+                                    mesh = p.mesh,
+                                    filter = p.filter,
+                                    brightness = p.brightness,
+                                    contrast = p.contrast,
+                                    sharpness = p.sharpness,
+                                    flatbedDewarp = p.flatbedDewarp,
+                                    fineStraightenDeg = p.fineStraightenDeg
+                                )
+                                oriented.recycle()
+                                val outPath = withContext(Dispatchers.IO) {
+                                    ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
+                                }
+                                outBmp.recycle()
+                                rendered.add(p.copy(processedPath = outPath))
+                            } else {
+                                rendered.add(p)
+                            }
                         } else {
                             rendered.add(p)
                         }
-                    } else {
-                        rendered.add(p)
                     }
-                }
 
-                if (mergeIdCards && rendered.size == 2) {
+                    if (mergeIdCards && rendered.size == 2) {
+                        idCardPendingMerge = false
+                        editState.commitTransformation(
+                            actionLabel = "Prepare ID Cards",
+                            nextPages = rendered,
+                            nextActiveIndex = 0
+                        )
+                        scannerStage = ScannerStage.ENHANCE
+                        pendingIdMergePages = rendered[0] to rendered[1]
+                        if (batchJobId >= 0L) {
+                            batchController.finish(batchJobId, "Prepared ID Card pair", "Ready for merge")
+                        }
+                        return
+                    }
+
                     idCardPendingMerge = false
                     editState.commitTransformation(
-                        actionLabel = "Prepare ID Cards",
+                        actionLabel = if (rendered.size > 1) "Apply Batch Crop" else "Apply Crop",
                         nextPages = rendered,
-                        nextActiveIndex = 0
+                        nextActiveIndex = if (rendered.size > 1) 0 else editState.activePageIndex.coerceIn(0, rendered.lastIndex)
                     )
                     scannerStage = ScannerStage.ENHANCE
-                    pendingIdMergePages = rendered[0] to rendered[1]
-                    return
+                    rendered.firstOrNull()?.processedPath?.let { maybeSuggestSmartTitle(it) }
+                    if (batchJobId >= 0L) {
+                        batchController.finish(
+                            batchJobId,
+                            "Dewarped $pendingRenderCount pages",
+                            "Ready in Filter Studio"
+                        )
+                    }
+                } finally {
+                    if (batchJobId >= 0L && batchController.activeJob?.id == batchJobId) {
+                        batchController.cancelQuietly(batchJobId)
+                    }
                 }
-
-                idCardPendingMerge = false
-                editState.commitTransformation(
-                    actionLabel = if (rendered.size > 1) "Apply Batch Crop" else "Apply Crop",
-                    nextPages = rendered,
-                    nextActiveIndex = if (rendered.size > 1) 0 else editState.activePageIndex.coerceIn(0, rendered.lastIndex)
-                )
-                scannerStage = ScannerStage.ENHANCE
-                rendered.firstOrNull()?.processedPath?.let { maybeSuggestSmartTitle(it) }
             }
 
             // Replaces ONLY the single page being retaken without touching any other pages in the batch
@@ -1340,9 +1393,25 @@ class MainActivity : ComponentActivity() {
                 if (bitmaps.isEmpty()) return
                 val currentSettings = appSettings
                 processing = true
+                val batchJobId = if (bitmaps.size > 1) {
+                    batchController.start(
+                        title = if (openCrop) "Importing Pages" else "Preparing Scan Batch",
+                        total = bitmaps.size,
+                        subtitle = "Processing page 1 / ${bitmaps.size}…"
+                    )
+                } else -1L
                 try {
                     val created = mutableListOf<ScanPage>()
                     for ((idx, bmp) in bitmaps.withIndex()) {
+                        if (batchJobId >= 0L) {
+                            batchController.update(
+                                batchJobId,
+                                idx + 1,
+                                bitmaps.size,
+                                "Processing page ${idx + 1} of ${bitmaps.size}…"
+                            )
+                            yield()
+                        }
                         val srcPath = withContext(Dispatchers.IO) {
                             ScanStorage.saveBitmapFile(this@MainActivity, "src", bmp, 96)
                         }
@@ -1422,8 +1491,16 @@ class MainActivity : ComponentActivity() {
                     } else {
                         scannerStage = ScannerStage.ENHANCE
                     }
+                    if (batchJobId >= 0L) {
+                        batchController.finish(
+                            batchJobId,
+                            "Prepared ${created.size} pages",
+                            if (openCrop) "Adjust edges or tap Skip" else "Ready in Filter Studio"
+                        )
+                    }
                 } finally {
                     processing = false
+                    if (batchJobId >= 0L) batchController.cancelQuietly(batchJobId)
                 }
             }
 
@@ -1483,34 +1560,55 @@ class MainActivity : ComponentActivity() {
              * Accurately distinguishes PDFs even when calling apps send generic 'application/octet-stream' MIME types.
              * Isolates exceptions per URI so a single corrupted file never aborts the entire import batch.
              */
-            suspend fun decodeUrisToBitmaps(uris: List<Uri>): List<Bitmap> = withContext(Dispatchers.IO) {
-                val list = mutableListOf<Bitmap>()
-                for (uri in uris) {
-                    runCatching {
-                        val mime = contentResolver.getType(uri).orEmpty()
-                        val isPdf = mime.equals("application/pdf", ignoreCase = true) ||
-                            uri.toString().endsWith(".pdf", ignoreCase = true) ||
-                            uri.path?.endsWith(".pdf", ignoreCase = true) == true ||
+            suspend fun decodeUrisToBitmaps(uris: List<Uri>): List<Bitmap> {
+                val batchJobId = if (uris.size > 1) {
+                    batchController.start(
+                        title = "Reading Selected Files",
+                        total = uris.size,
+                        subtitle = "Decoding file 1 of ${uris.size}…"
+                    )
+                } else -1L
+                return try {
+                    withContext(Dispatchers.IO) {
+                        val list = mutableListOf<Bitmap>()
+                        uris.forEachIndexed { idx, uri ->
+                            if (batchJobId >= 0L) {
+                                batchController.update(
+                                    batchJobId,
+                                    idx + 1,
+                                    uris.size,
+                                    "Decoding file ${idx + 1} of ${uris.size}…"
+                                )
+                            }
                             runCatching {
-                                contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                                    if (cursor.moveToFirst()) {
-                                        val name = cursor.getString(0).orEmpty()
-                                        name.endsWith(".pdf", ignoreCase = true)
-                                    } else false
-                                } ?: false
-                            }.getOrDefault(false)
+                                val mime = contentResolver.getType(uri).orEmpty()
+                                val isPdf = mime.equals("application/pdf", ignoreCase = true) ||
+                                    uri.toString().endsWith(".pdf", ignoreCase = true) ||
+                                    uri.path?.endsWith(".pdf", ignoreCase = true) == true ||
+                                    runCatching {
+                                        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                                            if (cursor.moveToFirst()) {
+                                                val name = cursor.getString(0).orEmpty()
+                                                name.endsWith(".pdf", ignoreCase = true)
+                                            } else false
+                                        } ?: false
+                                    }.getOrDefault(false)
 
-                        if (isPdf) {
-                            val rendered = PdfUtils.renderPdfUriToBitmaps(this@MainActivity, uri, maxPages = 24)
-                            list.addAll(rendered)
-                        } else {
-                            PdfUtils.decodeUriWithExif(this@MainActivity, uri, activeMaxDim)?.let {
-                                list.add(it)
+                                if (isPdf) {
+                                    val rendered = PdfUtils.renderPdfUriToBitmaps(this@MainActivity, uri, maxPages = 24)
+                                    list.addAll(rendered)
+                                } else {
+                                    PdfUtils.decodeUriWithExif(this@MainActivity, uri, activeMaxDim)?.let {
+                                        list.add(it)
+                                    }
+                                }
                             }
                         }
+                        list
                     }
+                } finally {
+                    if (batchJobId >= 0L) batchController.cancelQuietly(batchJobId)
                 }
-                list
             }
 
             // Bulk imports external PDF/image files directly into Library preserving exact original filenames.
@@ -1526,6 +1624,13 @@ class MainActivity : ComponentActivity() {
                 var importedDocsCount = 0
                 val newlyImportedKeys = mutableSetOf<String>()
                 val finalGroup = targetGroup.trim().ifEmpty { DocumentFolders.UNASSIGNED }
+                val batchJobId = if (items.size > 1) {
+                    batchController.start(
+                        title = if (directOriginalMode) "Importing Scans" else "Re-Enhancing Imports",
+                        total = items.size,
+                        subtitle = "Importing 1 / ${items.size}…"
+                    )
+                } else -1L
 
                 try {
                     if (createGroupIfMissing && !finalGroup.equals("All", ignoreCase = true)) {
@@ -1540,6 +1645,15 @@ class MainActivity : ComponentActivity() {
                     val currentSettings = appSettings
                     for ((idx, item) in items.withIndex()) {
                         folderImportProgressText = "Importing ${idx + 1} / ${items.size}…"
+                        if (batchJobId >= 0L) {
+                            batchController.update(
+                                batchJobId,
+                                idx + 1,
+                                items.size,
+                                "${idx + 1} / ${items.size} · ${item.displayName}"
+                            )
+                            yield()
+                        }
                         val bitmaps = withContext(Dispatchers.IO) {
                             FolderImportUtils.decodeExternalItemToBitmaps(this@MainActivity, item)
                         }
@@ -1628,9 +1742,17 @@ class MainActivity : ComponentActivity() {
                             )
                         )
                     }
+                    if (batchJobId >= 0L) {
+                        batchController.finish(
+                            batchJobId,
+                            "Imported $importedDocsCount document(s)",
+                            "Added to $finalGroup"
+                        )
+                    }
                 } finally {
                     folderImportBusy = false
                     folderImportProgressText = ""
+                    if (batchJobId >= 0L) batchController.cancelQuietly(batchJobId)
                 }
                 return importedDocsCount
             }
@@ -2864,7 +2986,7 @@ class MainActivity : ComponentActivity() {
                                                 mesh = page.mesh,
                                                 darkTheme = appSettings.darkTheme,
                                                 magnetEnabled = appSettings.magnetSnapEnabled,
-                                                applying = processing,
+                                                applying = processing && batchController.activeJob == null,
                                                 scanningEdges = scanningCropEdges,
                                                 canUndo = editState.canUndo,
                                                 canRedo = editState.canRedo,
@@ -3107,6 +3229,8 @@ class MainActivity : ComponentActivity() {
                                         expiresAt = documentExpiresAt,
                                         darkTheme = appSettings.darkTheme,
                                         processingFilter = processing,
+                                        hasActiveBatchOverlay = batchController.activeJob != null,
+                                        isBatchMinimized = batchController.isMinimizedBubbleVisible,
                                         canUndo = editState.canUndo,
                                         canRedo = editState.canRedo,
                                         onUndo = { performEditUndo() },
@@ -3333,17 +3457,35 @@ class MainActivity : ComponentActivity() {
                                         onApplyFilterToAll = { mode, b, c, s, dewarp, fineDeg ->
                                             val curPages = editState.pages
                                             if (curPages.isEmpty()) return@FilterStudioScreen
+                                            val targetDocId = activeDocId
                                             scope.launch {
                                                 processing = true
+                                                val total = curPages.size
+                                                val batchJobId = if (total > 1) {
+                                                    batchController.start(
+                                                        title = "Applying ${mode.label}",
+                                                        total = total,
+                                                        subtitle = "Enhancing page 1 of $total…"
+                                                    )
+                                                } else -1L
                                                 try {
                                                     val updated = mutableListOf<ScanPage>()
-                                                    for (p in curPages) {
+                                                    curPages.forEachIndexed { idx, p ->
+                                                        if (batchJobId >= 0L) {
+                                                            batchController.update(
+                                                                batchJobId,
+                                                                idx + 1,
+                                                                total,
+                                                                "Enhancing page ${idx + 1} of $total…"
+                                                            )
+                                                            yield()
+                                                        }
                                                         val raw = withContext(Dispatchers.IO) {
                                                             ScanStorage.decodeSampledBitmap(p.sourcePath, activeMaxDim)
                                                         }
                                                         if (raw == null) {
                                                             updated.add(p)
-                                                            continue
+                                                            return@forEachIndexed
                                                         }
                                                         val rotated = NativeScannerEngine.rotateBitmap(raw, p.rotation)
                                                         val outBmp = processPageBitmap(
@@ -3374,13 +3516,37 @@ class MainActivity : ComponentActivity() {
                                                             )
                                                         )
                                                     }
-                                                    editState.commitTransformation(
-                                                        actionLabel = "Apply ${mode.label} to All",
-                                                        nextPages = updated
-                                                    )
-                                                    showToast("Applied ${mode.label} to all ${updated.size} pages")
+                                                    if (activeDocId == targetDocId) {
+                                                        editState.commitTransformation(
+                                                            actionLabel = "Apply ${mode.label} to All",
+                                                            nextPages = updated,
+                                                            nextActiveIndex = editState.activePageIndex.coerceIn(0, updated.lastIndex)
+                                                        )
+                                                    }
+                                                    val existingDoc = libraryDocs.firstOrNull { it.id == targetDocId }
+                                                    if (existingDoc != null) {
+                                                        libraryDocs = withContext(Dispatchers.IO) {
+                                                            ScanStorage.saveDocument(
+                                                                this@MainActivity,
+                                                                existingDoc.copy(
+                                                                    pages = updated,
+                                                                    updatedAt = System.currentTimeMillis()
+                                                                )
+                                                            )
+                                                        }
+                                                    }
+                                                    if (batchJobId >= 0L) {
+                                                        batchController.finish(
+                                                            batchJobId,
+                                                            "Applied ${mode.label} to ${updated.size} pages",
+                                                            "All pages updated"
+                                                        )
+                                                    } else {
+                                                        showToast("Applied ${mode.label} to all ${updated.size} pages")
+                                                    }
                                                 } finally {
                                                     processing = false
+                                                    if (batchJobId >= 0L) batchController.cancelQuietly(batchJobId)
                                                 }
                                             }
                                         },
@@ -3696,42 +3862,90 @@ class MainActivity : ComponentActivity() {
                                                 scannerStage = ScannerStage.CAPTURE
                                             },
                                             onSaveToGalleryJpg = { options ->
+                                                val exportPages = pages
+                                                val exportTitle = documentTitle
                                                 scope.launch {
-                                                    exportBusyLabel = if (pages.size > 1) "Saving ${pages.size} JPG images…" else "Saving JPG…"
+                                                    val total = exportPages.size
+                                                    val batchJobId = if (total > 1) {
+                                                        batchController.start(
+                                                            title = "Saving JPG Images",
+                                                            total = total,
+                                                            subtitle = "Saving page 1 of $total…"
+                                                        )
+                                                    } else {
+                                                        exportBusyLabel = "Saving JPG…"
+                                                        -1L
+                                                    }
                                                     try {
                                                         val (savedCount, locationLabel) = withContext(Dispatchers.IO) {
                                                             PdfUtils.savePagesToLocationJpgWithOptions(
                                                                 context = this@MainActivity,
-                                                                pages = pages,
-                                                                title = documentTitle,
+                                                                pages = exportPages,
+                                                                title = exportTitle,
                                                                 options = options,
                                                                 customTreeUri = appSettings.customSaveTreeUri,
-                                                                customFolderLabel = appSettings.customSaveFolderLabel
+                                                                customFolderLabel = appSettings.customSaveFolderLabel,
+                                                                onProgress = { cur, tot ->
+                                                                    if (batchJobId >= 0L) {
+                                                                        batchController.update(batchJobId, cur, tot, "Saving JPG $cur of $tot…")
+                                                                    }
+                                                                }
                                                             )
                                                         }
-                                                        showToast(
-                                                            if (savedCount > 0) "✓ Saved $savedCount JPG image(s) → $locationLabel"
-                                                            else "Failed to save JPG images",
-                                                            durationMs = 4000L
-                                                        )
+                                                        if (batchJobId >= 0L) {
+                                                            batchController.finish(
+                                                                batchJobId,
+                                                                if (savedCount > 0) "Saved $savedCount JPG images" else "JPG save failed",
+                                                                if (savedCount > 0) "Saved to $locationLabel" else "Storage error",
+                                                                success = savedCount > 0
+                                                            )
+                                                        } else {
+                                                            showToast(
+                                                                if (savedCount > 0) "✓ Saved $savedCount JPG image(s) → $locationLabel"
+                                                                else "Failed to save JPG images",
+                                                                durationMs = 4000L
+                                                            )
+                                                        }
                                                     } catch (e: Exception) {
-                                                        showToast("JPG save failed: ${e.message ?: "Storage error"}", durationMs = 4000L)
+                                                        if (batchJobId >= 0L) {
+                                                            batchController.finish(batchJobId, "JPG save failed", e.message ?: "Storage error", success = false)
+                                                        } else {
+                                                            showToast("JPG save failed: ${e.message ?: "Storage error"}", durationMs = 4000L)
+                                                        }
                                                     } finally {
                                                         exportBusyLabel = null
+                                                        if (batchJobId >= 0L) batchController.cancelQuietly(batchJobId)
                                                     }
                                                 }
                                             },
                                             onSaveJpgZip = { options ->
+                                                val exportPages = pages
+                                                val exportTitle = documentTitle
                                                 scope.launch {
-                                                    exportBusyLabel = "Packing ${pages.size} JPGs into ZIP…"
+                                                    val total = exportPages.size
+                                                    val batchJobId = if (total > 1) {
+                                                        batchController.start(
+                                                            title = "Packing JPG ZIP",
+                                                            total = total,
+                                                            subtitle = "Packing page 1 of $total…"
+                                                        )
+                                                    } else {
+                                                        exportBusyLabel = "Packing JPG into ZIP…"
+                                                        -1L
+                                                    }
                                                     try {
-                                                        val safeBase = PdfUtils.sanitizeFilename(documentTitle, AppConstants.folderName(this@MainActivity))
+                                                        val safeBase = PdfUtils.sanitizeFilename(exportTitle, AppConstants.folderName(this@MainActivity))
                                                         val (ok, loc, zipBytes) = withContext(Dispatchers.IO) {
                                                             val zipFile = PdfUtils.exportPagesToJpgZipWithOptions(
                                                                 context = this@MainActivity,
-                                                                pages = pages,
-                                                                title = documentTitle,
-                                                                options = options
+                                                                pages = exportPages,
+                                                                title = exportTitle,
+                                                                options = options,
+                                                                onProgress = { cur, tot ->
+                                                                    if (batchJobId >= 0L) {
+                                                                        batchController.update(batchJobId, cur, tot, "Packing JPG $cur of $tot…")
+                                                                    }
+                                                                }
                                                             )
                                                             val (savedOk, locationLabel) = PdfUtils.saveZipToLocation(
                                                                 context = this@MainActivity,
@@ -3742,30 +3956,61 @@ class MainActivity : ComponentActivity() {
                                                             )
                                                             Triple(savedOk, locationLabel, zipFile.length())
                                                         }
-                                                        showToast(
-                                                            if (ok) "✓ Saved \"${safeBase}_JPGs.zip\" (${PdfUtils.formatBytes(zipBytes)}) → $loc"
-                                                            else "Could not save Batch JPG ZIP",
-                                                            durationMs = 4200L
-                                                        )
+                                                        if (batchJobId >= 0L) {
+                                                            batchController.finish(
+                                                                batchJobId,
+                                                                if (ok) "Saved ${safeBase}_JPGs.zip (${PdfUtils.formatBytes(zipBytes)})" else "Could not save Batch JPG ZIP",
+                                                                if (ok) "Saved to $loc" else "Storage error",
+                                                                success = ok
+                                                            )
+                                                        } else {
+                                                            showToast(
+                                                                if (ok) "✓ Saved \"${safeBase}_JPGs.zip\" (${PdfUtils.formatBytes(zipBytes)}) → $loc"
+                                                                else "Could not save Batch JPG ZIP",
+                                                                durationMs = 4200L
+                                                            )
+                                                        }
                                                     } catch (e: Exception) {
-                                                        showToast("ZIP save failed: ${e.message ?: "Storage error"}", durationMs = 4000L)
+                                                        if (batchJobId >= 0L) {
+                                                            batchController.finish(batchJobId, "ZIP save failed", e.message ?: "Storage error", success = false)
+                                                        } else {
+                                                            showToast("ZIP save failed: ${e.message ?: "Storage error"}", durationMs = 4000L)
+                                                        }
                                                     } finally {
                                                         exportBusyLabel = null
+                                                        if (batchJobId >= 0L) batchController.cancelQuietly(batchJobId)
                                                     }
                                                 }
                                             },
                                             onSavePdfToDownloads = { options ->
+                                                val exportPages = pages
+                                                val exportTitle = documentTitle
                                                 scope.launch {
-                                                    exportBusyLabel = "Saving PDF (${pages.size} pages)…"
+                                                    val total = exportPages.size
+                                                    val batchJobId = if (total > 1) {
+                                                        batchController.start(
+                                                            title = "Building PDF",
+                                                            total = total,
+                                                            subtitle = "Rendering page 1 of $total…"
+                                                        )
+                                                    } else {
+                                                        exportBusyLabel = "Saving PDF…"
+                                                        -1L
+                                                    }
                                                     try {
-                                                        val safeName = PdfUtils.sanitizeFilename(documentTitle, AppConstants.folderName(this@MainActivity))
+                                                        val safeName = PdfUtils.sanitizeFilename(exportTitle, AppConstants.folderName(this@MainActivity))
                                                         val (ok, loc, pdfBytes) = withContext(Dispatchers.IO) {
                                                             val pdf = PdfUtils.exportPagesToPdfWithOptions(
                                                                 context = this@MainActivity,
-                                                                pages = pages,
-                                                                title = documentTitle,
+                                                                pages = exportPages,
+                                                                title = exportTitle,
                                                                 options = options,
-                                                                pageSetup = appSettings.pageSetup
+                                                                pageSetup = appSettings.pageSetup,
+                                                                onProgress = { cur, tot ->
+                                                                    if (batchJobId >= 0L) {
+                                                                        batchController.update(batchJobId, cur, tot, "Building PDF page $cur of $tot…")
+                                                                    }
+                                                                }
                                                             )
                                                             val (savedOk, locationLabel) = PdfUtils.savePdfToLocation(
                                                                 context = this@MainActivity,
@@ -3777,76 +4022,165 @@ class MainActivity : ComponentActivity() {
                                                             Triple(savedOk, locationLabel, pdf.length())
                                                         }
                                                         val lockTag = if (options.pdfPassword.isNotBlank()) "🔒 " else ""
-                                                        showToast(
-                                                            if (ok) "✓ Saved $lockTag\"$safeName.pdf\" (${PdfUtils.formatBytes(pdfBytes)}) → $loc"
-                                                            else "Could not save PDF",
-                                                            durationMs = 4200L
-                                                        )
+                                                        if (batchJobId >= 0L) {
+                                                            batchController.finish(
+                                                                batchJobId,
+                                                                if (ok) "Saved $lockTag$safeName.pdf (${PdfUtils.formatBytes(pdfBytes)})" else "Could not save PDF",
+                                                                if (ok) "Saved to $loc" else "Storage error",
+                                                                success = ok
+                                                            )
+                                                        } else {
+                                                            showToast(
+                                                                if (ok) "✓ Saved $lockTag\"$safeName.pdf\" (${PdfUtils.formatBytes(pdfBytes)}) → $loc"
+                                                                else "Could not save PDF",
+                                                                durationMs = 4200L
+                                                            )
+                                                        }
                                                     } catch (e: Exception) {
-                                                        showToast("PDF save failed: ${e.message ?: "Storage error"}", durationMs = 4000L)
+                                                        if (batchJobId >= 0L) {
+                                                            batchController.finish(batchJobId, "PDF save failed", e.message ?: "Storage error", success = false)
+                                                        } else {
+                                                            showToast("PDF save failed: ${e.message ?: "Storage error"}", durationMs = 4000L)
+                                                        }
                                                     } finally {
                                                         exportBusyLabel = null
+                                                        if (batchJobId >= 0L) batchController.cancelQuietly(batchJobId)
                                                     }
                                                 }
                                             },
                                             onShareJpg = { options ->
+                                                val exportPages = pages
+                                                val exportTitle = documentTitle
                                                 scope.launch {
-                                                    exportBusyLabel = "Preparing JPG(s) to share…"
+                                                    val total = exportPages.size
+                                                    val batchJobId = if (total > 1) {
+                                                        batchController.start(
+                                                            title = "Preparing JPGs to Share",
+                                                            total = total,
+                                                            subtitle = "Preparing page 1 of $total…"
+                                                        )
+                                                    } else {
+                                                        exportBusyLabel = "Preparing JPG to share…"
+                                                        -1L
+                                                    }
                                                     try {
                                                         val jpgs = withContext(Dispatchers.IO) {
                                                             PdfUtils.exportPagesToJpegWithOptions(
                                                                 context = this@MainActivity,
-                                                                pages = pages,
-                                                                title = documentTitle,
-                                                                options = options
+                                                                pages = exportPages,
+                                                                title = exportTitle,
+                                                                options = options,
+                                                                onProgress = { cur, tot ->
+                                                                    if (batchJobId >= 0L) {
+                                                                        batchController.update(batchJobId, cur, tot, "Optimizing JPG $cur of $tot…")
+                                                                    }
+                                                                }
                                                             )
+                                                        }
+                                                        if (batchJobId >= 0L) {
+                                                            batchController.finish(batchJobId, "Ready to share ${jpgs.size} JPGs", "Opening share sheet")
                                                         }
                                                         shareImageFiles(jpgs)
                                                     } catch (e: Exception) {
-                                                        showToast("Share failed: ${e.message ?: "Error"}", durationMs = 3600L)
+                                                        if (batchJobId >= 0L) {
+                                                            batchController.finish(batchJobId, "Share failed", e.message ?: "Error", success = false)
+                                                        } else {
+                                                            showToast("Share failed: ${e.message ?: "Error"}", durationMs = 3600L)
+                                                        }
                                                     } finally {
                                                         exportBusyLabel = null
+                                                        if (batchJobId >= 0L) batchController.cancelQuietly(batchJobId)
                                                     }
                                                 }
                                             },
                                             onShareJpgZip = { options ->
+                                                val exportPages = pages
+                                                val exportTitle = documentTitle
                                                 scope.launch {
-                                                    exportBusyLabel = "Packing JPG ZIP to share…"
+                                                    val total = exportPages.size
+                                                    val batchJobId = if (total > 1) {
+                                                        batchController.start(
+                                                            title = "Packing JPG ZIP",
+                                                            total = total,
+                                                            subtitle = "Packing page 1 of $total…"
+                                                        )
+                                                    } else {
+                                                        exportBusyLabel = "Packing JPG ZIP to share…"
+                                                        -1L
+                                                    }
                                                     try {
                                                         val zipFile = withContext(Dispatchers.IO) {
                                                             PdfUtils.exportPagesToJpgZipWithOptions(
                                                                 context = this@MainActivity,
-                                                                pages = pages,
-                                                                title = documentTitle,
-                                                                options = options
+                                                                pages = exportPages,
+                                                                title = exportTitle,
+                                                                options = options,
+                                                                onProgress = { cur, tot ->
+                                                                    if (batchJobId >= 0L) {
+                                                                        batchController.update(batchJobId, cur, tot, "Packing JPG $cur of $tot…")
+                                                                    }
+                                                                }
                                                             )
+                                                        }
+                                                        if (batchJobId >= 0L) {
+                                                            batchController.finish(batchJobId, "JPG ZIP ready to share", "Opening share sheet")
                                                         }
                                                         shareZipFile(zipFile)
                                                     } catch (e: Exception) {
-                                                        showToast("ZIP share failed: ${e.message ?: "Error"}", durationMs = 3600L)
+                                                        if (batchJobId >= 0L) {
+                                                            batchController.finish(batchJobId, "ZIP share failed", e.message ?: "Error", success = false)
+                                                        } else {
+                                                            showToast("ZIP share failed: ${e.message ?: "Error"}", durationMs = 3600L)
+                                                        }
                                                     } finally {
                                                         exportBusyLabel = null
+                                                        if (batchJobId >= 0L) batchController.cancelQuietly(batchJobId)
                                                     }
                                                 }
                                             },
                                             onSharePdf = { options ->
+                                                val exportPages = pages
+                                                val exportTitle = documentTitle
                                                 scope.launch {
-                                                    exportBusyLabel = "Preparing PDF to share…"
+                                                    val total = exportPages.size
+                                                    val batchJobId = if (total > 1) {
+                                                        batchController.start(
+                                                            title = "Preparing PDF to Share",
+                                                            total = total,
+                                                            subtitle = "Rendering page 1 of $total…"
+                                                        )
+                                                    } else {
+                                                        exportBusyLabel = "Preparing PDF to share…"
+                                                        -1L
+                                                    }
                                                     try {
                                                         val pdfFile = withContext(Dispatchers.IO) {
                                                             PdfUtils.exportPagesToPdfWithOptions(
                                                                 context = this@MainActivity,
-                                                                pages = pages,
-                                                                title = documentTitle,
+                                                                pages = exportPages,
+                                                                title = exportTitle,
                                                                 options = options,
-                                                                pageSetup = appSettings.pageSetup
+                                                                pageSetup = appSettings.pageSetup,
+                                                                onProgress = { cur, tot ->
+                                                                    if (batchJobId >= 0L) {
+                                                                        batchController.update(batchJobId, cur, tot, "Building PDF page $cur of $tot…")
+                                                                    }
+                                                                }
                                                             )
+                                                        }
+                                                        if (batchJobId >= 0L) {
+                                                            batchController.finish(batchJobId, "PDF ready ($total pages)", "Opening share sheet")
                                                         }
                                                         sharePdfFile(pdfFile)
                                                     } catch (e: Exception) {
-                                                        showToast("PDF share failed: ${e.message ?: "Error"}", durationMs = 3600L)
+                                                        if (batchJobId >= 0L) {
+                                                            batchController.finish(batchJobId, "PDF share failed", e.message ?: "Error", success = false)
+                                                        } else {
+                                                            showToast("PDF share failed: ${e.message ?: "Error"}", durationMs = 3600L)
+                                                        }
                                                     } finally {
                                                         exportBusyLabel = null
+                                                        if (batchJobId >= 0L) batchController.cancelQuietly(batchJobId)
                                                     }
                                                 }
                                             },
@@ -3971,11 +4305,22 @@ class MainActivity : ComponentActivity() {
                                 onShareMultipleIndividual = { selectedDocs ->
                                     scope.launch {
                                         processing = true
+                                        val totalDocs = selectedDocs.size
+                                        val batchJobId = if (totalDocs > 1) {
+                                            batchController.start(
+                                                title = "Preparing Batch PDFs",
+                                                total = totalDocs,
+                                                subtitle = "Building PDF 1 of $totalDocs…"
+                                            )
+                                        } else -1L
                                         try {
                                             val usedNames = mutableMapOf<String, Int>()
                                             val pdfFiles = withContext(Dispatchers.IO) {
-                                                selectedDocs.mapNotNull { doc ->
-                                                    if (doc.pages.isEmpty()) return@mapNotNull null
+                                                selectedDocs.mapIndexedNotNull { idx, doc ->
+                                                    if (batchJobId >= 0L) {
+                                                        batchController.update(batchJobId, idx + 1, totalDocs, "${idx + 1} / $totalDocs · ${doc.title}")
+                                                    }
+                                                    if (doc.pages.isEmpty()) return@mapIndexedNotNull null
                                                     val base = doc.title.trim().ifEmpty { "Scanned Document" }
                                                     val count = (usedNames[base.lowercase()] ?: 0) + 1
                                                     usedNames[base.lowercase()] = count
@@ -3990,9 +4335,13 @@ class MainActivity : ComponentActivity() {
                                                     )
                                                 }
                                             }
+                                            if (batchJobId >= 0L) {
+                                                batchController.finish(batchJobId, "Prepared ${pdfFiles.size} PDFs", "Opening share sheet")
+                                            }
                                             sharePdfFiles(pdfFiles)
                                         } finally {
                                             processing = false
+                                            if (batchJobId >= 0L) batchController.cancelQuietly(batchJobId)
                                         }
                                     }
                                 },
@@ -4001,21 +4350,40 @@ class MainActivity : ComponentActivity() {
                                         val combinedPages = selectedDocs.flatMap { it.pages }
                                         if (combinedPages.isEmpty()) return@launch
                                         processing = true
+                                        val total = combinedPages.size
+                                        val batchJobId = if (total > 1) {
+                                            batchController.start(
+                                                title = "Combining ${selectedDocs.size} Docs",
+                                                total = total,
+                                                subtitle = "Combining page 1 of $total…"
+                                            )
+                                        } else -1L
                                         try {
                                             val combinedTitle = "Combined_Scans_${selectedDocs.size}_Docs"
                                             val pdf = withContext(Dispatchers.IO) {
-                                                PdfUtils.exportPagesToPdfFile(
+                                                PdfUtils.exportPagesToPdfWithOptions(
                                                     context = this@MainActivity,
                                                     pages = combinedPages,
                                                     title = combinedTitle,
-                                                    quality = appSettings.defaultQuality,
+                                                    options = ExportOptions(
+                                                        qualityPercent = appSettings.defaultQuality.jpegQuality,
+                                                        watermarkText = appSettings.defaultWatermark
+                                                    ),
                                                     pageSetup = appSettings.pageSetup,
-                                                    watermarkText = appSettings.defaultWatermark
+                                                    onProgress = { cur, tot ->
+                                                        if (batchJobId >= 0L) {
+                                                            batchController.update(batchJobId, cur, tot, "Combining page $cur of $tot…")
+                                                        }
+                                                    }
                                                 )
+                                            }
+                                            if (batchJobId >= 0L) {
+                                                batchController.finish(batchJobId, "Combined ${selectedDocs.size} docs ($total pages)", "Opening share sheet")
                                             }
                                             sharePdfFile(pdf)
                                         } finally {
                                             processing = false
+                                            if (batchJobId >= 0L) batchController.cancelQuietly(batchJobId)
                                         }
                                     }
                                 },
@@ -4217,16 +4585,43 @@ class MainActivity : ComponentActivity() {
                                 onCompressLargeDoc = { doc ->
                                     scope.launch {
                                         processing = true
-                                        val savedBytes = withContext(Dispatchers.IO) {
-                                            ScanStorage.recompressDocumentStorage(doc, 66)
+                                        val total = doc.pages.size
+                                        val batchJobId = if (total > 1) {
+                                            batchController.start(
+                                                title = "Compressing Storage",
+                                                total = total,
+                                                subtitle = "Optimizing page 1 of $total…"
+                                            )
+                                        } else -1L
+                                        try {
+                                            val savedBytes = withContext(Dispatchers.IO) {
+                                                ScanStorage.recompressDocumentStorage(
+                                                    doc = doc,
+                                                    jpegQuality = 66,
+                                                    onProgress = { cur, tot ->
+                                                        if (batchJobId >= 0L) {
+                                                            batchController.update(batchJobId, cur, tot, "Optimizing page $cur of $tot…")
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                            libraryDocs = ScanStorage.loadLibrary(this@MainActivity)
+                                            if (batchJobId >= 0L) {
+                                                batchController.finish(
+                                                    batchJobId,
+                                                    if (savedBytes > 0L) "Freed ${PdfUtils.formatBytes(savedBytes)} on ${doc.title}" else "${doc.title} is already compact",
+                                                    "Storage Saver complete"
+                                                )
+                                            } else {
+                                                showToast(
+                                                    if (savedBytes > 0L) "Storage Saver freed ${PdfUtils.formatBytes(savedBytes)} on \"${doc.title}\""
+                                                    else "\"${doc.title}\" is already compact"
+                                                )
+                                            }
+                                        } finally {
+                                            processing = false
+                                            if (batchJobId >= 0L) batchController.cancelQuietly(batchJobId)
                                         }
-                                        processing = false
-                                        // Refresh list timestamp slightly or trigger recomposition
-                                        libraryDocs = ScanStorage.loadLibrary(this@MainActivity)
-                                        showToast(
-                                            if (savedBytes > 0L) "Storage Saver freed ${PdfUtils.formatBytes(savedBytes)} on \"${doc.title}\""
-                                            else "\"${doc.title}\" is already compact"
-                                        )
                                     }
                                 },
                                 isGridView = appSettings.libraryGridView,
@@ -4509,9 +4904,26 @@ class MainActivity : ComponentActivity() {
 
                         // 100% non-interactive, touch-through crystal-sheer hint breeze pill
                         DidYouKnowBreezeToast(
-                            activeHint = activeDidYouKnowHint,
+                            activeHint = if (batchController.activeJob == null && batchController.completionNotice == null) {
+                                activeDidYouKnowHint
+                            } else null,
                             darkTheme = appSettings.darkTheme,
                             modifier = Modifier.align(Alignment.TopCenter)
+                        )
+
+                        // Universal workspace batch progress card / top-right minimized bubble / auto-close completion banner
+                        WorkspaceBatchProgressOverlay(
+                            controller = batchController,
+                            darkTheme = appSettings.darkTheme,
+                            onRequestNotifyPermissionIfNeeded = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !BatchNotificationHelper.hasPermission(this@MainActivity) &&
+                                    !askedBatchNotifPermission
+                                ) {
+                                    askedBatchNotifPermission = true
+                                    batchNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }
                         )
                     }
                     }

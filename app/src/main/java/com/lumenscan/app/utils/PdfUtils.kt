@@ -380,7 +380,8 @@ object PdfUtils {
         pages: List<ScanPage>,
         title: String,
         options: ExportOptions,
-        pageSetup: PageSetupConfig = PageSetupConfig()
+        pageSetup: PageSetupConfig = PageSetupConfig(),
+        onProgress: ((current: Int, total: Int) -> Unit)? = null
     ): File {
         val pageCount = max(1, pages.size)
         val initialBudgetPerPage = if (options.targetMaxBytes > 0L) {
@@ -399,7 +400,8 @@ object PdfUtils {
             pageSetup = pageSetup,
             watermarkText = options.watermarkText,
             searchablePdf = options.searchablePdf,
-            includePageNumbers = options.includePageNumbers
+            includePageNumbers = options.includePageNumbers,
+            onProgress = onProgress
         )
 
         // Exact verification pass: if PDF container wrapper pushed slightly over targetMaxBytes, tighten 12% and rebuild
@@ -415,7 +417,8 @@ object PdfUtils {
                 pageSetup = pageSetup,
                 watermarkText = options.watermarkText,
                 searchablePdf = options.searchablePdf,
-                includePageNumbers = options.includePageNumbers
+                includePageNumbers = options.includePageNumbers,
+                onProgress = onProgress
             )
         }
 
@@ -464,10 +467,13 @@ object PdfUtils {
         pageSetup: PageSetupConfig,
         watermarkText: String,
         searchablePdf: Boolean,
-        includePageNumbers: Boolean = false
+        includePageNumbers: Boolean = false,
+        onProgress: ((current: Int, total: Int) -> Unit)? = null
     ): File {
+        val total = max(1, pages.size)
         val ocrPerPage = if (searchablePdf) {
-            pages.map { page ->
+            pages.mapIndexed { idx, page ->
+                onProgress?.invoke(idx + 1, total)
                 val bmp = ScanStorage.decodeSampledBitmap(page.processedPath, 2400)
                 if (bmp != null) {
                     try {
@@ -489,7 +495,8 @@ object PdfUtils {
             pageSetup = pageSetup,
             watermarkText = watermarkText,
             ocrBoxesPerPage = ocrPerPage,
-            includePageNumbers = includePageNumbers
+            includePageNumbers = includePageNumbers,
+            onProgress = onProgress
         )
     }
 
@@ -526,7 +533,8 @@ object PdfUtils {
         pageSetup: PageSetupConfig,
         watermarkText: String,
         ocrBoxesPerPage: List<List<OcrUtils.OcrWordBox>>,
-        includePageNumbers: Boolean = false
+        includePageNumbers: Boolean = false,
+        onProgress: ((current: Int, total: Int) -> Unit)? = null
     ): File {
         val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val appFolder = AppConstants.folderName(context)
@@ -563,8 +571,10 @@ object PdfUtils {
             val pagesObjNum = 2
             var nextObjNum = 3
             val pageObjNums = mutableListOf<Int>()
+            val totalPages = max(1, pages.size)
 
             pages.forEachIndexed { index, page ->
+                onProgress?.invoke(index + 1, totalPages)
                 val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 3200) ?: return@forEachIndexed
                 val rawW: Float
                 val rawH: Float
@@ -740,14 +750,17 @@ object PdfUtils {
         context: Context,
         pages: List<ScanPage>,
         title: String,
-        options: ExportOptions
+        options: ExportOptions,
+        onProgress: ((current: Int, total: Int) -> Unit)? = null
     ): List<File> {
         val outDir = File(context.cacheDir, "exports/jpg").apply { mkdirs() }
         val safeName = sanitizeFilename(title, AppConstants.folderName(context))
         val files = mutableListOf<File>()
         val targetBytes = if (options.targetMaxBytes > 0L) (options.targetMaxBytes * 97L) / 100L else 0L
+        val total = max(1, pages.size)
 
         pages.forEachIndexed { idx, page ->
+            onProgress?.invoke(idx + 1, total)
             val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 3200) ?: return@forEachIndexed
             val optimized = try {
                 optimizeBitmapMaxClarity(raw, options.qualityPercent, targetBytes, options.watermarkText)
@@ -767,16 +780,19 @@ object PdfUtils {
         context: Context,
         pages: List<ScanPage>,
         title: String,
-        options: ExportOptions
+        options: ExportOptions,
+        onProgress: ((current: Int, total: Int) -> Unit)? = null
     ): File {
         val outDir = File(context.cacheDir, "exports/zip").apply { mkdirs() }
         val safeName = sanitizeFilename(title, AppConstants.folderName(context))
         val zipFile = File(outDir, "${safeName}_JPGs.zip")
         val targetBytes = if (options.targetMaxBytes > 0L) (options.targetMaxBytes * 97L) / 100L else 0L
+        val total = max(1, pages.size)
 
         ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
             zos.setLevel(java.util.zip.Deflater.DEFAULT_COMPRESSION)
             pages.forEachIndexed { idx, page ->
+                onProgress?.invoke(idx + 1, total)
                 val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 3200) ?: return@forEachIndexed
                 val optimized = try {
                     optimizeBitmapMaxClarity(raw, options.qualityPercent, targetBytes, options.watermarkText)
@@ -874,14 +890,17 @@ object PdfUtils {
         title: String,
         options: ExportOptions,
         customTreeUri: String = "",
-        customFolderLabel: String = ""
+        customFolderLabel: String = "",
+        onProgress: ((current: Int, total: Int) -> Unit)? = null
     ): Pair<Int, String> {
         val appFolder = AppConstants.folderName(context)
+        val total = max(1, pages.size)
         if (customTreeUri.isNotBlank()) {
             val safeName = sanitizeFilename(title, appFolder)
             var savedCount = 0
             val targetBytes = if (options.targetMaxBytes > 0L) (options.targetMaxBytes * 97L) / 100L else 0L
             pages.forEachIndexed { idx, page ->
+                onProgress?.invoke(idx + 1, total)
                 val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 3200) ?: return@forEachIndexed
                 val optimized = try {
                     optimizeBitmapMaxClarity(raw, options.qualityPercent, targetBytes, options.watermarkText)
@@ -898,7 +917,7 @@ object PdfUtils {
                 return savedCount to customFolderLabel.ifBlank { "Custom Folder" }
             }
         }
-        val galleryCount = savePagesToGalleryWithOptions(context, pages, title, options)
+        val galleryCount = savePagesToGalleryWithOptions(context, pages, title, options, onProgress = onProgress)
         return galleryCount to "Pictures/$appFolder"
     }
 
@@ -907,14 +926,17 @@ object PdfUtils {
         context: Context,
         pages: List<ScanPage>,
         title: String,
-        options: ExportOptions
+        options: ExportOptions,
+        onProgress: ((current: Int, total: Int) -> Unit)? = null
     ): Int {
         val appFolder = AppConstants.folderName(context)
         val safeName = sanitizeFilename(title, appFolder)
         var savedCount = 0
         val targetBytes = if (options.targetMaxBytes > 0L) (options.targetMaxBytes * 97L) / 100L else 0L
+        val total = max(1, pages.size)
 
         pages.forEachIndexed { idx, page ->
+            onProgress?.invoke(idx + 1, total)
             val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 3200) ?: return@forEachIndexed
             val optimized = try {
                 optimizeBitmapMaxClarity(raw, options.qualityPercent, targetBytes, options.watermarkText)
