@@ -283,10 +283,10 @@ enum class GlossThemeStyle(
     val shortLabel: String,
     val subtitle: String
 ) {
-    ROYAL_AMETHYST("Rose Velvet", "Velvet", "Warm rose twilight & silky velvet glow"),
     LIQUID_GLASS("Glacier Sky", "Glacier", "Arctic sky sheen & silky frosted depth"),
     NEON_CYBER("Ocean Pulse", "Pulse", "Electric cyan & cobalt prism glow"),
-    AURORA_EMERALD("Aurora Mint", "Aurora", "Fresh jade emerald & seafoam light")
+    AURORA_EMERALD("Aurora Mint", "Aurora", "Fresh jade emerald, seafoam & boreal gold"),
+    ROYAL_AMETHYST("Rose Velvet", "Velvet", "Warm rose petal, blush orchid & champagne shimmer")
 }
 
 enum class BackupScope(val label: String) {

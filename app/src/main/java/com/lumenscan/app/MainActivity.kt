@@ -167,6 +167,7 @@ import com.lumenscan.app.ui.components.ToastTone
 import com.lumenscan.app.ui.components.TopBarTransferIndicator
 import com.lumenscan.app.ui.components.TransferController
 import com.lumenscan.app.ui.components.WhiteoutRedactDialog
+import com.lumenscan.app.ui.components.WordViewDialog
 import com.lumenscan.app.ui.components.WorkspaceBatchProgressOverlay
 import com.lumenscan.app.ui.components.isBinDocExpiringToday
 import com.lumenscan.app.ui.components.rememberBatchProgressController
@@ -201,11 +202,13 @@ import com.lumenscan.app.utils.ExpiryReminderScheduler
 import com.lumenscan.app.utils.FolderImportUtils
 import com.lumenscan.app.utils.OcrHelper
 import com.lumenscan.app.utils.OcrLayoutResult
-import com.lumenscan.app.utils.OcrScript
 import com.lumenscan.app.utils.OcrUtils
 import com.lumenscan.app.utils.PdfUtils
 import com.lumenscan.app.utils.ScanStorage
 import com.lumenscan.app.utils.SmartAutoProfile
+import com.lumenscan.app.utils.StructuredWordDocument
+import com.lumenscan.app.utils.WordDocumentConverter
+import com.lumenscan.app.utils.WordPageInput
 import com.lumenscan.app.ui.components.didYouKnowTipsFor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -444,7 +447,7 @@ class MainActivity : ComponentActivity() {
                         val extracted = withContext(Dispatchers.Default) {
                             val bmp = ScanStorage.decodeSampledBitmap(previewPath, 1200) ?: return@withContext ""
                             try {
-                                OcrUtils.extractText(bmp, OcrScript.AUTO, this@MainActivity).getOrNull().orEmpty().take(2000)
+                                OcrUtils.extractText(bmp).getOrNull().orEmpty().take(2000)
                             } finally {
                                 bmp.recycle()
                             }
@@ -512,8 +515,10 @@ class MainActivity : ComponentActivity() {
             var ocrLoading by remember { mutableStateOf(false) }
             var ocrResultText by remember { mutableStateOf<String?>(null) }
             var ocrLayoutResult by remember { mutableStateOf<OcrLayoutResult?>(null) }
-            var ocrSelectedScript by remember { mutableStateOf(OcrScript.AUTO) }
-            var ocrTargetPage by remember { mutableStateOf<ScanPage?>(null) }
+            var showWordViewDialog by remember { mutableStateOf(false) }
+            var wordViewLoading by remember { mutableStateOf(false) }
+            var wordViewProgress by remember { mutableStateOf("") }
+            var wordDocument by remember { mutableStateOf<StructuredWordDocument?>(null) }
             var signaturePageBitmap by remember { mutableStateOf<Bitmap?>(null) }
             var redactPageBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
@@ -714,7 +719,7 @@ class MainActivity : ComponentActivity() {
                 scope.launch(Dispatchers.IO) {
                     val bmp = ScanStorage.decodeSampledBitmap(firstPagePath, 1600) ?: return@launch
                     val extracted = try {
-                        OcrUtils.extractText(bmp, OcrScript.AUTO, this@MainActivity).getOrNull().orEmpty()
+                        OcrUtils.extractText(bmp).getOrNull().orEmpty()
                             .replace(Regex("\\s+"), " ")
                             .trim()
                             .take(3000)
@@ -1208,7 +1213,7 @@ class MainActivity : ComponentActivity() {
                         val suggested = withContext(Dispatchers.Default) {
                             val bmp = ScanStorage.decodeSampledBitmap(previewPath, 1800)
                             if (bmp != null) {
-                                val name = OcrUtils.suggestSmartDocumentTitle(bmp, this@MainActivity)
+                                val name = OcrUtils.suggestSmartDocumentTitle(bmp)
                                 bmp.recycle()
                                 name
                             } else null
@@ -2028,7 +2033,72 @@ class MainActivity : ComponentActivity() {
                 startActivity(Intent.createChooser(shareIntent, "Share Batch JPGs (.zip)"))
             }
 
-
+            // Converts scanned pages into live Exact-Original-Format Word View:
+            // Uses dual-channel rendering (AI Ink-Preserving OCR render + Printer Pro Visual render)
+            // so handwriting is maximally legible AND real ruled tables / official seals are preserved!
+            fun openWordViewForPages(title: String, targetPages: List<ScanPage>) {
+                if (targetPages.isEmpty()) return
+                showWordViewDialog = true
+                wordViewLoading = true
+                wordViewProgress = "AI preparing ink & visual layout…"
+                wordDocument = null
+                scope.launch {
+                    try {
+                        val pageInputs = withContext(Dispatchers.Default) {
+                            targetPages.mapNotNull { page ->
+                                val raw = ScanStorage.decodeSampledBitmap(page.sourcePath, 2400)
+                                if (raw != null) {
+                                    val rotated = NativeScannerEngine.rotateBitmap(raw, page.rotation)
+                                    val ocrBmp = NativeScannerEngine.renderForOcr(
+                                        source = rotated,
+                                        mesh = page.mesh,
+                                        flatbedDewarp = page.flatbedDewarp,
+                                        manualSkewDeg = page.fineStraightenDeg,
+                                        maxOutputDim = 2400
+                                    )
+                                    val visualBmp = NativeScannerEngine.warpAndFilter(
+                                        source = rotated,
+                                        mesh = page.mesh,
+                                        filter = FilterMode.PRINTER,
+                                        brightness = page.brightness,
+                                        contrast = page.contrast,
+                                        sharpness = 26f,
+                                        flatbedDewarp = page.flatbedDewarp,
+                                        manualSkewDeg = page.fineStraightenDeg,
+                                        maxOutputDim = 2000
+                                    )
+                                    if (rotated !== raw) rotated.recycle()
+                                    raw.recycle()
+                                    WordPageInput(ocrBitmap = ocrBmp, visualBitmap = visualBmp)
+                                } else {
+                                    val fallback = ScanStorage.decodeSampledBitmap(page.processedPath, 2400)
+                                    fallback?.let { WordPageInput(ocrBitmap = it, visualBitmap = it) }
+                                }
+                            }
+                        }
+                        val doc = WordDocumentConverter.convertPageInputsToWordDocument(
+                            title = title,
+                            pages = pageInputs,
+                            onProgress = { cur, total ->
+                                wordViewProgress = "AI detecting layout, tables & seals ($cur/$total)…"
+                            }
+                        )
+                        pageInputs.forEach { input ->
+                            input.ocrBitmap.recycle()
+                            if (input.visualBitmap !== input.ocrBitmap) {
+                                input.visualBitmap.recycle()
+                            }
+                        }
+                        wordDocument = doc
+                    } catch (_: Throwable) {
+                        showToast("Could not convert scan to Word layout")
+                        showWordViewDialog = false
+                    } finally {
+                        wordViewLoading = false
+                        wordViewProgress = ""
+                    }
+                }
+            }
 
             // Shares multiple separate PDF files together via ACTION_SEND_MULTIPLE
             fun sharePdfFiles(pdfFiles: List<File>) {
@@ -3277,15 +3347,13 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onExtractOcrText = {
                                             val target = pages.getOrNull(activePageIndex) ?: return@FilterStudioScreen
-                                            ocrTargetPage = target
-                                            val activeScript = ocrSelectedScript
                                             showOcrDialog = true
                                             ocrLoading = true
                                             ocrResultText = null
                                             ocrLayoutResult = null
                                             scope.launch {
-                                                // Render a dedicated high-res natural-stroke image from original source
-                                                // so C++ Ink Recovery + Multi-Script ML Kit capture crisp multilingual text.
+                                                // Render a dedicated high-res natural-stroke grayscale image from original source
+                                                // so ML Kit reconstructs exact pad layout, columns, and fine text.
                                                 val result = withContext(Dispatchers.Default) {
                                                     val raw = ScanStorage.decodeSampledBitmap(target.sourcePath, 2600)
                                                     if (raw != null) {
@@ -3299,7 +3367,7 @@ class MainActivity : ComponentActivity() {
                                                         if (rotated !== raw) rotated.recycle()
                                                         raw.recycle()
                                                         try {
-                                                            OcrHelper.extractWithLayout(ocrBmp, activeScript, this@MainActivity).getOrNull()
+                                                            OcrHelper.extractWithLayout(ocrBmp).getOrNull()
                                                         } finally {
                                                             ocrBmp.recycle()
                                                         }
@@ -3307,7 +3375,7 @@ class MainActivity : ComponentActivity() {
                                                         val fallback = ScanStorage.decodeSampledBitmap(target.processedPath, 2400)
                                                             ?: return@withContext null
                                                         try {
-                                                            OcrHelper.extractWithLayout(fallback, activeScript, this@MainActivity).getOrNull()
+                                                            OcrHelper.extractWithLayout(fallback).getOrNull()
                                                         } finally {
                                                             fallback.recycle()
                                                         }
@@ -3318,7 +3386,9 @@ class MainActivity : ComponentActivity() {
                                                 ocrLoading = false
                                             }
                                         },
-
+                                        onOpenWordView = {
+                                            openWordViewForPages(documentTitle, pages)
+                                        },
                                         onOpenSignatureTool = {
                                             val target = pages.getOrNull(activePageIndex) ?: return@FilterStudioScreen
                                             scope.launch {
@@ -4210,6 +4280,9 @@ class MainActivity : ComponentActivity() {
                                     openedFromLibrary = true
                                     activeTab = AppTab.SCANNER
                                     scannerStage = ScannerStage.EXPORT_HUB
+                                },
+                                onConvertToWord = { doc ->
+                                    openWordViewForPages(doc.title, doc.pages)
                                 },
                                 onSharePdfFile = { pdfFile ->
                                     sharePdfFile(pdfFile)
@@ -5493,60 +5566,30 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                // OCR Text Extraction Dialog (Multilingual + C++ Ink Recovery)
+                // OCR Text Extraction Dialog
                 if (showOcrDialog) {
                     OcrTextResultDialog(
                         loading = ocrLoading,
                         extractedText = ocrResultText,
                         layoutResult = ocrLayoutResult,
-                        selectedScript = ocrSelectedScript,
-                        onChangeScript = { newScript ->
-                            ocrSelectedScript = newScript
-                            val target = ocrTargetPage ?: pages.getOrNull(activePageIndex)
-                            if (target != null) {
-                                ocrLoading = true
-                                ocrResultText = null
-                                ocrLayoutResult = null
-                                scope.launch {
-                                    val result = withContext(Dispatchers.Default) {
-                                        val raw = ScanStorage.decodeSampledBitmap(target.sourcePath, 2600)
-                                        if (raw != null) {
-                                            val rotated = NativeScannerEngine.rotateBitmap(raw, target.rotation)
-                                            val ocrBmp = NativeScannerEngine.renderForOcr(
-                                                source = rotated,
-                                                mesh = target.mesh,
-                                                flatbedDewarp = target.flatbedDewarp,
-                                                maxOutputDim = 2400
-                                            )
-                                            if (rotated !== raw) rotated.recycle()
-                                            raw.recycle()
-                                            try {
-                                                OcrHelper.extractWithLayout(ocrBmp, newScript, this@MainActivity).getOrNull()
-                                            } finally {
-                                                ocrBmp.recycle()
-                                            }
-                                        } else {
-                                            val fallback = ScanStorage.decodeSampledBitmap(target.processedPath, 2400)
-                                                ?: return@withContext null
-                                            try {
-                                                OcrHelper.extractWithLayout(fallback, newScript, this@MainActivity).getOrNull()
-                                            } finally {
-                                                fallback.recycle()
-                                            }
-                                        }
-                                    }
-                                    ocrLayoutResult = result
-                                    ocrResultText = result?.layoutText.orEmpty()
-                                    ocrLoading = false
-                                }
-                            }
-                        },
                         onDismiss = { showOcrDialog = false },
                         onCopiedFeedback = { msg -> showToast(msg) }
                     )
                 }
 
-
+                // Live Word View & Editor (.docx) Dialog
+                if (showWordViewDialog) {
+                    WordViewDialog(
+                        loading = wordViewLoading,
+                        progressText = wordViewProgress,
+                        wordDocument = wordDocument,
+                        darkTheme = appSettings.darkTheme,
+                        onDismiss = { showWordViewDialog = false },
+                        onUpdateDocument = { updated -> wordDocument = updated },
+                        onShareDocxFile = { docxFile -> shareDocxFile(docxFile) },
+                        onFeedback = { msg -> showToast(msg) }
+                    )
+                }
 
                 // E-Signature Placement Dialog (bakes cleanly into both sourcePath & processedPath so filter changes never erase it)
                 val sigTargetBmp = signaturePageBitmap

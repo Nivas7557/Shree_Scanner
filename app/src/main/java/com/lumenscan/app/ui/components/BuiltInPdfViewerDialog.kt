@@ -175,6 +175,7 @@ fun BuiltInPdfViewerDialog(
     showLibraryActions: Boolean = true,
     onDismiss: () -> Unit,
     onEditDocument: (SavedDocument) -> Unit = {},
+    onConvertToWord: (SavedDocument) -> Unit = {},
     onSavePdfFile: ((File) -> Unit)? = null,
     onSharePdfFile: (File) -> Unit,
     onUploadToDrive: (SavedDocument, PdfQuality) -> Unit
@@ -478,11 +479,13 @@ fun BuiltInPdfViewerDialog(
                                 OutlinedButton(
                                     onClick = {
                                         onDismiss()
+                                        onConvertToWord(document)
                                     },
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
                                     modifier = Modifier.weight(0.98f)
                                 ) {
                                     Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Text(" Word", maxLines = 1, softWrap = false)
                                 }
 
                                 OutlinedButton(

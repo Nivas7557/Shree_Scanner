@@ -13,10 +13,6 @@
 -keep class com.google.mlkit.vision.documentscanner.** { *; }
 -keep class com.google.mlkit.vision.segmentation.** { *; }
 -keep class com.google.mlkit.vision.common.** { *; }
--keep class com.googlecode.tesseract.android.** { *; }
--keep class com.googlecode.leptonica.android.** { *; }
--dontwarn com.googlecode.tesseract.android.**
--dontwarn com.googlecode.leptonica.android.**
 -keepclassmembers class * implements android.os.Parcelable {
     public static final ** CREATOR;
 }

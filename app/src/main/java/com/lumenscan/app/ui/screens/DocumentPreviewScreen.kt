@@ -190,11 +190,9 @@ fun DocumentPreviewScreen(
     }
 
     val bgBrush = remember(darkTheme, glossPalette) {
-        if (darkTheme) {
-            Brush.verticalGradient(listOf(Color(0xFF070B14), Color(0xFF0D1322), Color(0xFF080C17)))
-        } else {
-            Brush.verticalGradient(listOf(Color(0xFFF3F6FB), Color(0xFFE9EFF8), Color(0xFFF6F8FC)))
-        }
+        Brush.linearGradient(
+            listOf(glossPalette.bgBase, glossPalette.bgMid1, glossPalette.bgMid2, glossPalette.bgEnd)
+        )
     }
     val dockSurface = if (darkTheme) Color(0xEE111827) else Color(0xF5FFFFFF)
     val cardBorder = if (darkTheme) Color(0x28FFFFFF) else Color(0x220F172A)

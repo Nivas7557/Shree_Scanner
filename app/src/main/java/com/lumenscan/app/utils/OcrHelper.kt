@@ -5,11 +5,17 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -30,11 +36,7 @@ data class OcrLayoutResult(
     val markdownText: String,
     val lineCount: Int,
     val blockCount: Int,
-    val detectedColumns: Int,
-    val detectedScriptLabel: String = "English",
-    val resolvedScript: OcrScript = OcrScript.ENGLISH,
-    val usedInkRecovery: Boolean = false,
-    val needsTeluguModelDownload: Boolean = false
+    val detectedColumns: Int
 ) {
     val isEmpty: Boolean get() = plainText.isBlank()
 
@@ -46,8 +48,8 @@ data class OcrLayoutResult(
 }
 
 /**
- * 100% On-Device Indian OCR helper powered by LumenScan C++ Ink Recovery,
- * ML Kit (English + Hindi/Devanagari), and Tesseract4Android OpenMP (తెలుగు + English).
+ * On-device ML Kit OCR helper that reconstructs original page/pad layout formatting.
+ * Preserves indentation, column spacing, aligned headers/totals, table rows, and paragraph gaps.
  */
 object OcrHelper {
 
@@ -68,67 +70,67 @@ object OcrHelper {
         val avgHeight: Float
     )
 
-    // Extracts layout-preserving, plain, and structured text across English, Telugu, and Hindi.
-    // Pass [context] to enable 100% offline Telugu (tel+eng) recognition via Tesseract4Android.
-    suspend fun extractWithLayout(
-        bitmap: Bitmap,
-        script: OcrScript = OcrScript.AUTO,
-        context: Context? = null
-    ): Result<OcrLayoutResult> =
+    // Runs ML Kit Latin OCR on a bitmap and builds layout-preserving, plain, and structured outputs,
+    // automatically falling back to an ink-contrast pass if the raw scan yields sparse text.
+    suspend fun extractWithLayout(bitmap: Bitmap): Result<OcrLayoutResult> =
         withContext(Dispatchers.Default) {
             runCatching {
                 if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
-                    return@runCatching emptyResult(script)
+                    return@runCatching emptyResult()
                 }
+                val ocrBmp = upscaleIfNeeded(bitmap)
+                try {
+                    val first = runLayoutPass(ocrBmp)
+                    val firstChars = first.plainText.count { it.isLetterOrDigit() }
+                    if (firstChars >= 18) return@runCatching first
 
-                // Explicit Telugu mode: prompt one-time local offline download (~6.7 MB) if missing
-                if (script == OcrScript.TELUGU) {
-                    if (context == null || !TeluguTesseractEngine.isTeluguPackReady(context)) {
-                        return@runCatching emptyResult(
-                            script = OcrScript.TELUGU,
-                            needsTeluguModelDownload = true
-                        )
+                    val enhanced = OcrUtils.buildInkContrastBitmap(ocrBmp)
+                    val second = try {
+                        runLayoutPass(enhanced)
+                    } finally {
+                        if (enhanced !== ocrBmp && !enhanced.isRecycled) enhanced.recycle()
                     }
-                    val telRes = TeluguTesseractEngine.recognize(context, bitmap)
-                        ?: return@runCatching emptyResult(OcrScript.TELUGU)
-                    return@runCatching buildLayoutFromTelugu(telRes)
-                }
-
-                // English / Hindi / Auto via ML Kit + C++ Ink Recovery
-                val pass = OcrUtils.recognizeBestPass(
-                    bitmap = bitmap,
-                    script = script,
-                    preserveExactDimensions = false
-                )
-                var bestLayout = pass.result?.let {
-                    buildLayoutResult(
-                        result = it,
-                        resolvedScript = pass.script,
-                        usedInkRecovery = pass.usedInkRecovery
-                    )
-                } ?: emptyResult(pass.script)
-                var bestScore = pass.score
-
-                // In AUTO mode, probe offline Telugu Tesseract when installed
-                if (script == OcrScript.AUTO && context != null && TeluguTesseractEngine.isTeluguPackReady(context)) {
-                    val hasHindi = OcrUtils.hasScriptChars(bestLayout.plainText, OcrScript.HINDI)
-                    if (!hasHindi) {
-                        val telRes = TeluguTesseractEngine.recognize(context, bitmap)
-                        if (telRes != null && OcrUtils.hasScriptChars(telRes.plainText, OcrScript.TELUGU)) {
-                            bestLayout = buildLayoutFromTelugu(telRes)
-                        }
+                    if (second.plainText.count { it.isLetterOrDigit() } > firstChars) second else first
+                } finally {
+                    if (ocrBmp !== bitmap && !ocrBmp.isRecycled) {
+                        ocrBmp.recycle()
                     }
                 }
-                bestLayout
             }
         }
 
-    suspend fun extractFormattedText(
-        bitmap: Bitmap,
-        script: OcrScript = OcrScript.AUTO,
-        context: Context? = null
-    ): Result<String> = extractWithLayout(bitmap, script, context).map { it.layoutText }
+    // Executes one ML Kit OCR pass and converts recognized blocks into structured layout output.
+    private suspend fun runLayoutPass(ocrBmp: Bitmap): OcrLayoutResult {
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        val image = InputImage.fromBitmap(ocrBmp, 0)
+        return try {
+            suspendCancellableCoroutine { cont ->
+                recognizer.process(image)
+                    .addOnSuccessListener { result ->
+                        val structured = buildLayoutResult(result)
+                        if (cont.isActive) cont.resume(structured)
+                    }
+                    .addOnFailureListener {
+                        if (cont.isActive) cont.resume(emptyResult())
+                    }
+                    .addOnCanceledListener {
+                        if (cont.isActive) cont.cancel()
+                    }
+                    .addOnCompleteListener {
+                        runCatching { recognizer.close() }
+                    }
+            }
+        } catch (t: Throwable) {
+            runCatching { recognizer.close() }
+            throw t
+        }
+    }
 
+    // Convenience wrapper that returns only the exact pad-layout formatted text string.
+    suspend fun extractFormattedText(bitmap: Bitmap): Result<String> =
+        extractWithLayout(bitmap).map { it.layoutText }
+
+    // Copies text to the Android system clipboard using a dynamic app label.
     fun copyTextToClipboard(
         context: Context,
         text: String,
@@ -145,6 +147,7 @@ object OcrHelper {
         }.getOrDefault(false)
     }
 
+    // Launches the system share sheet for extracted OCR text.
     fun shareText(
         context: Context,
         text: String,
@@ -161,58 +164,46 @@ object OcrHelper {
         }.getOrDefault(false)
     }
 
-    private fun emptyResult(
-        script: OcrScript = OcrScript.ENGLISH,
-        needsTeluguModelDownload: Boolean = false
-    ) = OcrLayoutResult(
+    // Upscales small captures so tiny receipt and certificate characters remain crisp for ML Kit.
+    private fun upscaleIfNeeded(bitmap: Bitmap): Bitmap {
+        val maxDim = max(bitmap.width, bitmap.height)
+        if (maxDim !in 1..1799) return bitmap
+        val scale = 2000f / maxDim
+        return Bitmap.createScaledBitmap(
+            bitmap,
+            max(1, (bitmap.width * scale).roundToInt()),
+            max(1, (bitmap.height * scale).roundToInt()),
+            true
+        )
+    }
+
+    private fun emptyResult() = OcrLayoutResult(
         layoutText = "",
         plainText = "",
         markdownText = "",
         lineCount = 0,
         blockCount = 0,
-        detectedColumns = 0,
-        detectedScriptLabel = script.label,
-        resolvedScript = script,
-        usedInkRecovery = false,
-        needsTeluguModelDownload = needsTeluguModelDownload
+        detectedColumns = 0
     )
 
-    private fun buildLayoutFromTelugu(telRes: TeluguTesseractEngine.TeluguOcrResult): OcrLayoutResult {
-        val elements = telRes.lines.map { line ->
-            PositionedElement(
-                text = line.text,
-                left = line.left,
-                top = line.top,
-                right = line.right,
-                bottom = line.bottom,
-                height = line.height
-            )
-        }
-        return assembleLayoutFromElements(
-            elements = elements,
-            fallbackRaw = telRes.plainText,
-            blockCount = max(1, telRes.lines.size / 3),
-            resolvedScript = OcrScript.TELUGU,
-            usedInkRecovery = telRes.usedInkRecovery,
-            hasIndic = true
-        )
-    }
-
-    private fun buildLayoutResult(
-        result: Text,
-        resolvedScript: OcrScript,
-        usedInkRecovery: Boolean
-    ): OcrLayoutResult {
+    // Reconstructs spatial rows, proportional indentation, tabular column spacing, and paragraph breaks.
+    private fun buildLayoutResult(result: Text): OcrLayoutResult {
         val elements = mutableListOf<PositionedElement>()
-        val hasIndic = OcrUtils.containsIndicScript(result.text)
+        val charWidths = mutableListOf<Float>()
+        val lineHeights = mutableListOf<Float>()
 
         for (block in result.textBlocks) {
             for (line in block.lines) {
-                if (!hasIndic && line.elements.isNotEmpty()) {
+                line.boundingBox?.height()?.takeIf { it > 4 }?.let {
+                    lineHeights.add(it.toFloat())
+                }
+                if (line.elements.isNotEmpty()) {
                     for (el in line.elements) {
                         val box = el.boundingBox ?: continue
                         val token = el.text.trim()
                         if (token.isEmpty()) continue
+                        val w = box.width().coerceAtLeast(1)
+                        val h = box.height().coerceAtLeast(1)
                         elements.add(
                             PositionedElement(
                                 text = token,
@@ -220,13 +211,16 @@ object OcrHelper {
                                 top = box.top,
                                 right = box.right,
                                 bottom = box.bottom,
-                                height = box.height().coerceAtLeast(1)
+                                height = h
                             )
                         )
+                        if (token.length >= 2) {
+                            charWidths.add(w.toFloat() / token.length.toFloat())
+                        }
                     }
                 } else {
                     val box = line.boundingBox ?: continue
-                    val token = OcrUtils.formatLineTextPreservingScript(line)
+                    val token = line.text.trim()
                     if (token.isNotEmpty()) {
                         elements.add(
                             PositionedElement(
@@ -243,60 +237,38 @@ object OcrHelper {
             }
         }
 
-        return assembleLayoutFromElements(
-            elements = elements,
-            fallbackRaw = result.text.trim(),
-            blockCount = result.textBlocks.size,
-            resolvedScript = resolvedScript,
-            usedInkRecovery = usedInkRecovery,
-            hasIndic = hasIndic
-        )
-    }
-
-    private fun assembleLayoutFromElements(
-        elements: List<PositionedElement>,
-        fallbackRaw: String,
-        blockCount: Int,
-        resolvedScript: OcrScript,
-        usedInkRecovery: Boolean,
-        hasIndic: Boolean
-    ): OcrLayoutResult {
-        val detectedLabel = OcrUtils.detectPrimaryScriptLabel(fallbackRaw, resolvedScript)
         if (elements.isEmpty()) {
+            val raw = result.text.trim()
             return OcrLayoutResult(
-                layoutText = fallbackRaw,
-                plainText = fallbackRaw,
-                markdownText = fallbackRaw,
-                lineCount = if (fallbackRaw.isEmpty()) 0 else fallbackRaw.lines().size,
-                blockCount = blockCount,
-                detectedColumns = if (fallbackRaw.isEmpty()) 0 else 1,
-                detectedScriptLabel = detectedLabel,
-                resolvedScript = resolvedScript,
-                usedInkRecovery = usedInkRecovery
+                layoutText = raw,
+                plainText = raw,
+                markdownText = raw,
+                lineCount = if (raw.isEmpty()) 0 else raw.lines().size,
+                blockCount = result.textBlocks.size,
+                detectedColumns = if (raw.isEmpty()) 0 else 1
             )
         }
 
-        val charWidths = elements
-            .filter { it.text.length >= 2 }
-            .map { (it.right - it.left).coerceAtLeast(1).toFloat() / it.text.length.toFloat() }
-        val lineHeights = elements.map { it.height.toFloat() }.filter { it > 4f }
-
+        // Estimate robust median character width & line height so outliers do not distort the page grid.
         val avgCharWidth = median(charWidths).takeIf { it > 1f }
-            ?: (median(lineHeights).coerceAtLeast(14f) * (if (hasIndic) 0.65f else 0.52f))
+            ?: (median(lineHeights).coerceAtLeast(14f) * 0.52f)
         val medianLineHeight = median(lineHeights).coerceAtLeast(14f)
 
         val pageMinLeft = elements.minOf { it.left }
         val pageMaxRight = elements.maxOf { it.right }
         val rawPageCols = ((pageMaxRight - pageMinLeft) / avgCharWidth).roundToInt().coerceIn(24, 140)
+        // Scale down extreme widths gently so monospace pad layout stays readable on phones.
         val gridScale = if (rawPageCols > 96) 96f / rawPageCols.toFloat() else 1f
         val effectiveCharWidth = avgCharWidth / gridScale
 
-        val sortedByY = elements.sortedWith(compareBy<PositionedElement>({ it.centerY }, { it.left }))
-        val rowTolFactor = if (hasIndic) 0.62f else 0.52f
+        // Group elements into horizontal visual rows using vertical center tolerance.
+        val sortedByY = elements.sortedWith(
+            compareBy<PositionedElement>({ it.centerY }, { it.left })
+        )
         val rows = mutableListOf<LayoutRow>()
         for (el in sortedByY) {
             val targetIdx = rows.indexOfLast { row ->
-                val tol = max(el.height, row.avgHeight.roundToInt()) * rowTolFactor
+                val tol = max(el.height, row.avgHeight.roundToInt()) * 0.52f
                 abs(el.centerY - row.avgCenterY) <= tol
             }
             if (targetIdx >= 0) {
@@ -316,6 +288,7 @@ object OcrHelper {
                 )
             }
         }
+
         rows.sortBy { it.avgCenterY }
 
         val layoutSb = StringBuilder()
@@ -330,6 +303,7 @@ object OcrHelper {
             val rowTop = ordered.minOf { it.top }
             val rowBottom = ordered.maxOf { it.bottom }
 
+            // Insert proportional blank lines when a visible vertical section gap exists.
             if (prevBottom > 0) {
                 val gap = rowTop - prevBottom
                 when {
@@ -346,6 +320,7 @@ object OcrHelper {
                 }
             }
 
+            // Build exact monospace pad-layout row preserving left indent and wide column gaps.
             val rowLayout = StringBuilder()
             val rowPlain = StringBuilder()
             val firstIndent = ((ordered.first().left - pageMinLeft) / effectiveCharWidth)
@@ -398,6 +373,7 @@ object OcrHelper {
                 layoutSb.append(finalLayoutRow).append('\n')
                 plainSb.append(finalPlainRow).append('\n')
 
+                // Produce lightweight structured Markdown for notes/docs export.
                 val isHeading = row.avgHeight >= medianLineHeight * 1.28f &&
                     finalPlainRow.length in 3..80 &&
                     rowColumns == 1
@@ -414,6 +390,7 @@ object OcrHelper {
                         markdownSb.append("- ").append(cleaned).append('\n')
                     }
                     rowColumns >= 2 -> {
+                        // Separate multi-column rows cleanly with pipes for structured readability.
                         val segments = splitIntoColumnSegments(ordered, effectiveCharWidth)
                         markdownSb.append(segments.joinToString(" | ")).append('\n')
                     }
@@ -423,22 +400,17 @@ object OcrHelper {
             }
         }
 
-        val finalPlain = plainSb.toString().trim()
-        val scriptLabel = OcrUtils.detectPrimaryScriptLabel(finalPlain, resolvedScript)
-
         return OcrLayoutResult(
             layoutText = layoutSb.toString().trimEnd(),
-            plainText = finalPlain,
+            plainText = plainSb.toString().trim(),
             markdownText = markdownSb.toString().trim(),
             lineCount = rows.size,
-            blockCount = blockCount,
-            detectedColumns = maxColumnClusters,
-            detectedScriptLabel = scriptLabel,
-            resolvedScript = resolvedScript,
-            usedInkRecovery = usedInkRecovery
+            blockCount = result.textBlocks.size,
+            detectedColumns = maxColumnClusters
         )
     }
 
+    // Groups nearby words on the same row into logical column cells for structured output.
     private fun splitIntoColumnSegments(
         ordered: List<PositionedElement>,
         effectiveCharWidth: Float
