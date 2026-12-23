@@ -20,8 +20,8 @@ object AppPreferences {
     fun load(context: Context): AppSettings {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val glossThemeStyle = runCatching {
-            GlossThemeStyle.valueOf(prefs.getString("glossThemeStyle", GlossThemeStyle.LIQUID_GLASS.name) ?: GlossThemeStyle.LIQUID_GLASS.name)
-        }.getOrDefault(GlossThemeStyle.LIQUID_GLASS)
+            GlossThemeStyle.valueOf(prefs.getString("glossThemeStyle", GlossThemeStyle.ROYAL_AMETHYST.name) ?: GlossThemeStyle.ROYAL_AMETHYST.name)
+        }.getOrDefault(GlossThemeStyle.ROYAL_AMETHYST)
         val filter = runCatching {
             FilterMode.valueOf(prefs.getString("defaultFilter", FilterMode.PRINTER.name) ?: FilterMode.PRINTER.name)
         }.getOrDefault(FilterMode.PRINTER)
@@ -84,7 +84,7 @@ object AppPreferences {
         }.getOrDefault(emptySet())
 
         return AppSettings(
-            darkTheme = prefs.getBoolean("darkTheme", true),
+            darkTheme = prefs.getBoolean("darkTheme", false),
             gradientThemesEnabled = prefs.getBoolean("gradientThemesEnabled", true),
             glossThemeStyle = glossThemeStyle,
             defaultFilter = filter,

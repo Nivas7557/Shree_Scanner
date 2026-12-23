@@ -31,10 +31,10 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.LumenScan">
 
-        <!-- Request dynamic on-device OCR & Neural Segmentation model download via Play Services -->
+        <!-- Request dynamic on-device English/Hindi OCR & Neural Segmentation model download via Play Services -->
         <meta-data
             android:name="com.google.mlkit.vision.DEPENDENCIES"
-            android:value="ocr,subject_segment" />
+            android:value="ocr,ocr_devanagari,subject_segment" />
 
         <activity
             android:name=".MainActivity"

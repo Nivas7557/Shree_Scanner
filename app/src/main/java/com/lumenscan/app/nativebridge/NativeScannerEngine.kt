@@ -171,6 +171,12 @@ object NativeScannerEngine {
         outBitmap: Bitmap
     )
 
+    // Multi-threaded C++ 1:1 OCR preprocessor (shadow flattening + colored/faint ink stroke recovery)
+    external fun nativePreprocessForOcr(
+        srcBitmap: Bitmap,
+        outBitmap: Bitmap
+    )
+
     // Verifies live APK package identity & signing certificate against C++-embedded release hash
     external fun nativeCheckBuildSeal(
         certSha256: String,
@@ -239,6 +245,22 @@ object NativeScannerEngine {
             }
             val out = Bitmap.createBitmap(rgba.width, rgba.height, Bitmap.Config.ARGB_8888)
             nativeEnhanceCapturedBitmap(rgba, sharpness, out)
+            out
+        } finally {
+            if (rgba !== source) rgba.recycle()
+        }
+    }
+
+    // Produces a 1:1 shadow-flattened, faint-ink-boosted monochrome copy via C++ native engine for high-accuracy OCR
+    fun preprocessForOcr(source: Bitmap): Bitmap {
+        if (source.isRecycled) return source
+        val rgba = ensureArgb8888(source)
+        return try {
+            if (!isLoaded || isSealBroken) {
+                return rgba.copy(Bitmap.Config.ARGB_8888, false)
+            }
+            val out = Bitmap.createBitmap(rgba.width, rgba.height, Bitmap.Config.ARGB_8888)
+            nativePreprocessForOcr(rgba, out)
             out
         } finally {
             if (rgba !== source) rgba.recycle()

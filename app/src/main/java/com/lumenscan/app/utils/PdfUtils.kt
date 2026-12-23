@@ -477,7 +477,7 @@ object PdfUtils {
                 val bmp = ScanStorage.decodeSampledBitmap(page.processedPath, 2400)
                 if (bmp != null) {
                     try {
-                        OcrUtils.extractWordBoxes(bmp)
+                        OcrUtils.extractWordBoxes(bmp, OcrScript.AUTO, context)
                     } finally {
                         bmp.recycle()
                     }

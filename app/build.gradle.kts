@@ -176,8 +176,12 @@ dependencies {
     // EXIF auto-rotation for gallery and shared photo imports
     implementation("androidx.exifinterface:exifinterface:1.3.7")
 
-    // Thin Play-Services-hosted OCR client for text copy, Word conversion, and line-angle deskew assist
+    // Thin Play-Services-hosted OCR clients (English/Latin + Hindi/Devanagari) for offline OCR & Word conversion
     implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition-devanagari:16.0.2")
+
+    // On-device OpenMP Tesseract OCR engine for 100% offline Telugu (tel+eng) recognition (zero cloud/API keys)
+    implementation("cz.adaptech.tesseract4android:tesseract4android-openmp:4.9.0")
 
     // Lightweight Play-Services-hosted AI Document Scanner client (~300 KB client) for optional AI Quick Scan
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")

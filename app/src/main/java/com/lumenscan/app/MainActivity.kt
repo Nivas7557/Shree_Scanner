@@ -202,6 +202,7 @@ import com.lumenscan.app.utils.ExpiryReminderScheduler
 import com.lumenscan.app.utils.FolderImportUtils
 import com.lumenscan.app.utils.OcrHelper
 import com.lumenscan.app.utils.OcrLayoutResult
+import com.lumenscan.app.utils.OcrScript
 import com.lumenscan.app.utils.OcrUtils
 import com.lumenscan.app.utils.PdfUtils
 import com.lumenscan.app.utils.ScanStorage
@@ -447,7 +448,7 @@ class MainActivity : ComponentActivity() {
                         val extracted = withContext(Dispatchers.Default) {
                             val bmp = ScanStorage.decodeSampledBitmap(previewPath, 1200) ?: return@withContext ""
                             try {
-                                OcrUtils.extractText(bmp).getOrNull().orEmpty().take(2000)
+                                OcrUtils.extractText(bmp, OcrScript.AUTO, this@MainActivity).getOrNull().orEmpty().take(2000)
                             } finally {
                                 bmp.recycle()
                             }
@@ -515,6 +516,8 @@ class MainActivity : ComponentActivity() {
             var ocrLoading by remember { mutableStateOf(false) }
             var ocrResultText by remember { mutableStateOf<String?>(null) }
             var ocrLayoutResult by remember { mutableStateOf<OcrLayoutResult?>(null) }
+            var ocrSelectedScript by remember { mutableStateOf(OcrScript.AUTO) }
+            var ocrTargetPage by remember { mutableStateOf<ScanPage?>(null) }
             var showWordViewDialog by remember { mutableStateOf(false) }
             var wordViewLoading by remember { mutableStateOf(false) }
             var wordViewProgress by remember { mutableStateOf("") }
@@ -719,7 +722,7 @@ class MainActivity : ComponentActivity() {
                 scope.launch(Dispatchers.IO) {
                     val bmp = ScanStorage.decodeSampledBitmap(firstPagePath, 1600) ?: return@launch
                     val extracted = try {
-                        OcrUtils.extractText(bmp).getOrNull().orEmpty()
+                        OcrUtils.extractText(bmp, OcrScript.AUTO, this@MainActivity).getOrNull().orEmpty()
                             .replace(Regex("\\s+"), " ")
                             .trim()
                             .take(3000)
@@ -1213,7 +1216,7 @@ class MainActivity : ComponentActivity() {
                         val suggested = withContext(Dispatchers.Default) {
                             val bmp = ScanStorage.decodeSampledBitmap(previewPath, 1800)
                             if (bmp != null) {
-                                val name = OcrUtils.suggestSmartDocumentTitle(bmp)
+                                val name = OcrUtils.suggestSmartDocumentTitle(bmp, this@MainActivity)
                                 bmp.recycle()
                                 name
                             } else null
@@ -2079,6 +2082,8 @@ class MainActivity : ComponentActivity() {
                         val doc = WordDocumentConverter.convertPageInputsToWordDocument(
                             title = title,
                             pages = pageInputs,
+                            context = this@MainActivity,
+                            script = OcrScript.AUTO,
                             onProgress = { cur, total ->
                                 wordViewProgress = "AI detecting layout, tables & seals ($cur/$total)…"
                             }
@@ -3347,13 +3352,15 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onExtractOcrText = {
                                             val target = pages.getOrNull(activePageIndex) ?: return@FilterStudioScreen
+                                            ocrTargetPage = target
+                                            val activeScript = ocrSelectedScript
                                             showOcrDialog = true
                                             ocrLoading = true
                                             ocrResultText = null
                                             ocrLayoutResult = null
                                             scope.launch {
-                                                // Render a dedicated high-res natural-stroke grayscale image from original source
-                                                // so ML Kit reconstructs exact pad layout, columns, and fine text.
+                                                // Render a dedicated high-res natural-stroke image from original source
+                                                // so C++ Ink Recovery + Multi-Script ML Kit capture crisp multilingual text.
                                                 val result = withContext(Dispatchers.Default) {
                                                     val raw = ScanStorage.decodeSampledBitmap(target.sourcePath, 2600)
                                                     if (raw != null) {
@@ -3367,7 +3374,7 @@ class MainActivity : ComponentActivity() {
                                                         if (rotated !== raw) rotated.recycle()
                                                         raw.recycle()
                                                         try {
-                                                            OcrHelper.extractWithLayout(ocrBmp).getOrNull()
+                                                            OcrHelper.extractWithLayout(ocrBmp, activeScript, this@MainActivity).getOrNull()
                                                         } finally {
                                                             ocrBmp.recycle()
                                                         }
@@ -3375,7 +3382,7 @@ class MainActivity : ComponentActivity() {
                                                         val fallback = ScanStorage.decodeSampledBitmap(target.processedPath, 2400)
                                                             ?: return@withContext null
                                                         try {
-                                                            OcrHelper.extractWithLayout(fallback).getOrNull()
+                                                            OcrHelper.extractWithLayout(fallback, activeScript, this@MainActivity).getOrNull()
                                                         } finally {
                                                             fallback.recycle()
                                                         }
@@ -5566,12 +5573,54 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                // OCR Text Extraction Dialog
+                // OCR Text Extraction Dialog (Multilingual + C++ Ink Recovery)
                 if (showOcrDialog) {
                     OcrTextResultDialog(
                         loading = ocrLoading,
                         extractedText = ocrResultText,
                         layoutResult = ocrLayoutResult,
+                        selectedScript = ocrSelectedScript,
+                        onChangeScript = { newScript ->
+                            ocrSelectedScript = newScript
+                            val target = ocrTargetPage ?: pages.getOrNull(activePageIndex)
+                            if (target != null) {
+                                ocrLoading = true
+                                ocrResultText = null
+                                ocrLayoutResult = null
+                                scope.launch {
+                                    val result = withContext(Dispatchers.Default) {
+                                        val raw = ScanStorage.decodeSampledBitmap(target.sourcePath, 2600)
+                                        if (raw != null) {
+                                            val rotated = NativeScannerEngine.rotateBitmap(raw, target.rotation)
+                                            val ocrBmp = NativeScannerEngine.renderForOcr(
+                                                source = rotated,
+                                                mesh = target.mesh,
+                                                flatbedDewarp = target.flatbedDewarp,
+                                                maxOutputDim = 2400
+                                            )
+                                            if (rotated !== raw) rotated.recycle()
+                                            raw.recycle()
+                                            try {
+                                                OcrHelper.extractWithLayout(ocrBmp, newScript, this@MainActivity).getOrNull()
+                                            } finally {
+                                                ocrBmp.recycle()
+                                            }
+                                        } else {
+                                            val fallback = ScanStorage.decodeSampledBitmap(target.processedPath, 2400)
+                                                ?: return@withContext null
+                                            try {
+                                                OcrHelper.extractWithLayout(fallback, newScript, this@MainActivity).getOrNull()
+                                            } finally {
+                                                fallback.recycle()
+                                            }
+                                        }
+                                    }
+                                    ocrLayoutResult = result
+                                    ocrResultText = result?.layoutText.orEmpty()
+                                    ocrLoading = false
+                                }
+                            }
+                        },
                         onDismiss = { showOcrDialog = false },
                         onCopiedFeedback = { msg -> showToast(msg) }
                     )

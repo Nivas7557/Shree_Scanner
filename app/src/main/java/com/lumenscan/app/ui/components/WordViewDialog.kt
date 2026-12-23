@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -84,6 +85,7 @@ import com.lumenscan.app.ui.theme.LumenCyan
 import com.lumenscan.app.ui.theme.LumenEmerald
 import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
+import com.lumenscan.app.utils.ExcelDocumentConverter
 import com.lumenscan.app.utils.StructuredWordDocument
 import com.lumenscan.app.utils.WordBlock
 import com.lumenscan.app.utils.WordDocumentConverter
@@ -617,11 +619,38 @@ fun WordViewDialog(
                                     )
                                 }
                             },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 9.dp),
-                            modifier = Modifier.weight(1.05f)
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 9.dp),
+                            modifier = Modifier.weight(0.90f)
                         ) {
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
                             Text(" .docx", maxLines = 1, fontSize = 12.sp)
+                        }
+
+                        OutlinedButton(
+                            enabled = wordDocument != null && wordDocument.blocks.isNotEmpty() && !loading && !exportingDocx,
+                            onClick = {
+                                val doc = wordDocument ?: return@OutlinedButton
+                                exportingDocx = true
+                                scope.launch {
+                                    val saved = withContext(Dispatchers.IO) {
+                                        val xlsx = ExcelDocumentConverter.exportXlsxFromDocument(
+                                            context = context,
+                                            doc = doc
+                                        )
+                                        ExcelDocumentConverter.saveXlsxToDownloads(context, xlsx, doc.title)
+                                    }
+                                    exportingDocx = false
+                                    onFeedback(
+                                        if (saved) "Saved ${doc.title}.xlsx to Downloads → LumenScan"
+                                        else "Could not save .xlsx file"
+                                    )
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 9.dp),
+                            modifier = Modifier.weight(0.90f)
+                        ) {
+                            Icon(Icons.Default.TableChart, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Text(" .xlsx", maxLines = 1, fontSize = 12.sp)
                         }
 
                         Button(
@@ -643,7 +672,7 @@ fun WordViewDialog(
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 9.dp),
-                            modifier = Modifier.weight(1.1f)
+                            modifier = Modifier.weight(1.05f)
                         ) {
                             Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
                             Text(" Share", color = Color.White, maxLines = 1, fontSize = 12.sp)

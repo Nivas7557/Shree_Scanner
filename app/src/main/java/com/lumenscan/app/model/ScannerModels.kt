@@ -283,10 +283,10 @@ enum class GlossThemeStyle(
     val shortLabel: String,
     val subtitle: String
 ) {
+    ROYAL_AMETHYST("Rose Velvet", "Velvet", "Warm rose twilight & silky velvet glow"),
     LIQUID_GLASS("Glacier Sky", "Glacier", "Arctic sky sheen & silky frosted depth"),
     NEON_CYBER("Ocean Pulse", "Pulse", "Electric cyan & cobalt prism glow"),
-    AURORA_EMERALD("Aurora Mint", "Aurora", "Fresh jade emerald & seafoam light"),
-    ROYAL_AMETHYST("Velvet Dusk", "Velvet", "Smooth iris indigo & rose twilight")
+    AURORA_EMERALD("Aurora Mint", "Aurora", "Fresh jade emerald & seafoam light")
 }
 
 enum class BackupScope(val label: String) {
@@ -335,9 +335,9 @@ enum class UpdateChannel(val label: String, val summary: String) {
 }
 
 data class AppSettings(
-    val darkTheme: Boolean = true,
+    val darkTheme: Boolean = false,
     val gradientThemesEnabled: Boolean = true,
-    val glossThemeStyle: GlossThemeStyle = GlossThemeStyle.LIQUID_GLASS,
+    val glossThemeStyle: GlossThemeStyle = GlossThemeStyle.ROYAL_AMETHYST,
     val defaultFilter: FilterMode = FilterMode.PRINTER,
     val defaultQuality: PdfQuality = PdfQuality.HIGH,
     val flatbedDewarp: Boolean = true,

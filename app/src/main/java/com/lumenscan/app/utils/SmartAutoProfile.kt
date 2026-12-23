@@ -115,7 +115,7 @@ object SmartAutoProfile {
         }
     }
 
-    // Detects Unicode writing scripts present in recognized OCR or document titles.
+    // Detects Unicode writing scripts present in recognized OCR or document titles (Telugu, Hindi, English focus).
     fun detectMultilingualScripts(text: String): List<String> {
         if (text.isBlank()) return emptyList()
         var hasTelugu = false

@@ -4890,6 +4890,179 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeCheckBuildSeal(
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
+// Multi-Threaded 1:1 Native OCR Preprocessor ("LumenScan Ink Recovery"):
+// Flattens camera shadows/tinted paper, darkens faint/colored ballpoint & thermal ink strokes,
+// denoises sensor grain, and applies edge-directed anti-aliased sharpening WITHOUT altering pixel coordinates.
+extern "C" JNIEXPORT void JNICALL
+Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativePreprocessForOcr(
+    JNIEnv* env,
+    jobject /* thiz */,
+    jobject srcBitmap,
+    jobject outBitmap
+) {
+    AndroidBitmapInfo srcInfo, dstInfo;
+    void* srcPixels = nullptr;
+    void* dstPixels = nullptr;
+    if (AndroidBitmap_getInfo(env, srcBitmap, &srcInfo) != ANDROID_BITMAP_RESULT_SUCCESS ||
+        AndroidBitmap_getInfo(env, outBitmap, &dstInfo) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        return;
+    }
+    if (srcInfo.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
+        dstInfo.format != ANDROID_BITMAP_FORMAT_RGBA_8888 ||
+        srcInfo.width != dstInfo.width || srcInfo.height != dstInfo.height) {
+        return;
+    }
+    const int dw = static_cast<int>(srcInfo.width);
+    const int dh = static_cast<int>(srcInfo.height);
+    if (dw < 4 || dh < 4) return;
+
+    if (AndroidBitmap_lockPixels(env, srcBitmap, &srcPixels) != ANDROID_BITMAP_RESULT_SUCCESS) return;
+    if (AndroidBitmap_lockPixels(env, outBitmap, &dstPixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        AndroidBitmap_unlockPixels(env, srcBitmap);
+        return;
+    }
+
+    const int sStride = static_cast<int>(srcInfo.stride);
+    const int dStride = static_cast<int>(dstInfo.stride);
+    const uint8_t* srcBytes = static_cast<const uint8_t*>(srcPixels);
+    uint8_t* dstBytes = static_cast<uint8_t*>(dstPixels);
+
+    std::vector<float> rgb(dw * dh * 3);
+    std::vector<float> gray(dw * dh);
+    parallelForRows(0, dh, [&](int yStart, int yEnd) {
+        for (int y = yStart; y < yEnd; ++y) {
+            const uint8_t* sRow = srcBytes + y * sStride;
+            int rowBase = y * dw;
+            for (int x = 0; x < dw; ++x) {
+                const uint8_t* p = sRow + x * 4;
+                int i = rowBase + x;
+                float r = static_cast<float>(p[0]);
+                float g = static_cast<float>(p[1]);
+                float b = static_cast<float>(p[2]);
+                rgb[i * 3] = r;
+                rgb[i * 3 + 1] = g;
+                rgb[i * 3 + 2] = b;
+                gray[i] = 0.299f * r + 0.587f * g + 0.114f * b;
+            }
+        }
+    });
+    AndroidBitmap_unlockPixels(env, srcBitmap);
+
+    const float noiseSigma = estimateImageNoiseSigma(gray, dw, dh);
+    denoisePreservingText(rgb, gray, dw, dh, noiseSigma, false);
+
+    // Build concurrent per-channel paper illumination fields + integral image for faint-stroke recovery
+    std::vector<float> planeR(dw * dh), planeG(dw * dh), planeB(dw * dh);
+    parallelForRows(0, dh, [&](int yStart, int yEnd) {
+        for (int y = yStart; y < yEnd; ++y) {
+            int rowBase = y * dw;
+            for (int x = 0; x < dw; ++x) {
+                int i = rowBase + x;
+                planeR[i] = rgb[i * 3];
+                planeG[i] = rgb[i * 3 + 1];
+                planeB[i] = rgb[i * 3 + 2];
+            }
+        }
+    });
+
+    std::vector<double> integral;
+    std::vector<float> localBgR, localBgG, localBgB;
+    int bgW = 0, bgH = 0, tmpW = 0, tmpH = 0;
+    std::thread tInt([&]() { buildIntegral(gray, dw, dh, integral); });
+    std::thread tBgR([&]() { estimateLocalPaperBg(planeR, dw, dh, localBgR, bgW, bgH); });
+    std::thread tBgG([&]() { estimateLocalPaperBg(planeG, dw, dh, localBgG, tmpW, tmpH); });
+    estimateLocalPaperBg(planeB, dw, dh, localBgB, tmpW, tmpH);
+    tInt.join();
+    tBgR.join();
+    tBgG.join();
+
+    const int lceRadius = std::max(7, std::min(18, std::min(dw, dh) / 96));
+    const float lceNoiseGate = std::max(2.2f, noiseSigma * 0.48f);
+
+    parallelForRows(0, dh, [&](int yStart, int yEnd) {
+        for (int y = yStart; y < yEnd; ++y) {
+            for (int x = 0; x < dw; ++x) {
+                int i = y * dw + x;
+                float r = rgb[i * 3];
+                float g = rgb[i * 3 + 1];
+                float b = rgb[i * 3 + 2];
+                float bgR = std::max(48.0f, sampleLowResBg(localBgR, bgW, bgH, x, y, dw, dh));
+                float bgG = std::max(48.0f, sampleLowResBg(localBgG, bgW, bgH, x, y, dw, dh));
+                float bgB = std::max(48.0f, sampleLowResBg(localBgB, bgW, bgH, x, y, dw, dh));
+
+                float nr = clampf((r / bgR) * 255.0f, 0.0f, 255.0f);
+                float ng = clampf((g / bgG) * 255.0f, 0.0f, 255.0f);
+                float nb = clampf((b / bgB) * 255.0f, 0.0f, 255.0f);
+                float normLuma = 0.299f * nr + 0.587f * ng + 0.114f * nb;
+                float minCh = std::min(nr, std::min(ng, nb));
+                float chroma = std::max(nr, std::max(ng, nb)) - minCh;
+
+                // Darken colored pens/stamps & faint ink selectively
+                float inkLuma = (chroma > 12.0f)
+                    ? std::min(normLuma, minCh * 0.76f + normLuma * 0.24f)
+                    : normLuma;
+
+                float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
+                float localStroke = localMeanL - gray[i];
+                if (localStroke > lceNoiseGate) {
+                    inkLuma = clampf(inkLuma - (localStroke - lceNoiseGate) * 0.72f, 0.0f, 255.0f);
+                }
+
+                float v;
+                if (inkLuma >= 238.0f && chroma < 14.0f) {
+                    v = 255.0f;
+                } else {
+                    // Smooth Hermite cubic curve preserving delicate Hindi matras & Telugu loops without erosion
+                    float norm = inkLuma / 255.0f;
+                    float sCurve = norm * norm * (3.0f - 2.0f * norm);
+                    float blended = 0.60f * sCurve + 0.40f * norm;
+                    v = clampf(blended * 255.0f * 1.06f - 10.0f, 0.0f, 255.0f);
+                }
+                rgb[i * 3] = v;
+                rgb[i * 3 + 1] = v;
+                rgb[i * 3 + 2] = v;
+            }
+        }
+    });
+
+    enhanceInkStrokesEdgeDirected(rgb, dw, dh);
+
+    const float adaptiveCoring = clampf(2.0f + noiseSigma * 0.55f, 2.0f, 8.5f);
+    parallelForRows(0, dh, [&](int yStart, int yEnd) {
+        for (int y = yStart; y < yEnd; ++y) {
+            uint8_t* dRow = dstBytes + y * dStride;
+            int ym1 = std::max(0, y - 1);
+            int yp1 = std::min(dh - 1, y + 1);
+            for (int x = 0; x < dw; ++x) {
+                int xm1 = std::max(0, x - 1);
+                int xp1 = std::min(dw - 1, x + 1);
+                int idx = (y * dw + x) * 3;
+                uint8_t* outP = dRow + x * 4;
+                int iU = (ym1 * dw + x) * 3;
+                int iD = (yp1 * dw + x) * 3;
+                int iL = (y * dw + xm1) * 3;
+                int iR = (y * dw + xp1) * 3;
+                float center = rgb[idx];
+                float blur = (4.0f * center + rgb[iU] + rgb[iD] + rgb[iL] + rgb[iR]) * 0.125f;
+                float rawDet = center - blur;
+                float absDet = std::fabs(rawDet);
+                float det = (absDet <= adaptiveCoring)
+                    ? 0.0f
+                    : (rawDet > 0.0f ? (absDet - adaptiveCoring) : -(absDet - adaptiveCoring));
+                float boost = (det < 0.0f) ? (det * 1.38f) : (det * 0.72f);
+                uint8_t finalV = clampByte(center + clampf(boost, -32.0f, 14.0f) * 0.60f);
+                outP[0] = finalV;
+                outP[1] = finalV;
+                outP[2] = finalV;
+                outP[3] = 255;
+            }
+        }
+    });
+
+    AndroidBitmap_unlockPixels(env, outBitmap);
+}
+
+
 
 
 

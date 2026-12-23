@@ -94,8 +94,13 @@ import com.lumenscan.app.ui.theme.LumenSkyDeep
 import com.lumenscan.app.utils.OcrHelper
 import com.lumenscan.app.utils.OcrLayoutResult
 import com.lumenscan.app.utils.OcrOutputFormat
+import com.lumenscan.app.utils.OcrScript
 import com.lumenscan.app.utils.ScanStorage
 import com.lumenscan.app.utils.SmartAutoProfile
+import com.lumenscan.app.utils.TeluguTesseractEngine
+import kotlinx.coroutines.launch
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material.icons.filled.Download
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -638,6 +643,8 @@ fun OcrTextResultDialog(
     loading: Boolean,
     extractedText: String?,
     layoutResult: OcrLayoutResult? = null,
+    selectedScript: OcrScript = OcrScript.AUTO,
+    onChangeScript: (OcrScript) -> Unit = {},
     onDismiss: () -> Unit,
     onCopiedFeedback: (String) -> Unit
 ) {
@@ -646,48 +653,207 @@ fun OcrTextResultDialog(
     val activeSourceText = remember(layoutResult, extractedText, selectedFormat) {
         layoutResult?.textFor(selectedFormat) ?: extractedText.orEmpty()
     }
-    var editableText by remember(activeSourceText) { mutableStateOf(activeSourceText) }
+    var editableText by remember(activeSourceText, selectedScript) { mutableStateOf(activeSourceText) }
     val horizontalScroll = rememberScrollState()
+    val dialogScope = androidx.compose.runtime.rememberCoroutineScope()
+    var downloadingTelugu by remember { mutableStateOf(false) }
+    var teluguDownloadPct by remember { mutableStateOf(0) }
+    var teluguDownloadStatus by remember { mutableStateOf("") }
+    var teluguDownloadError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Recognized Text (OCR)")
                 if (!loading && layoutResult != null && !layoutResult.isEmpty) {
                     val colText = if (layoutResult.detectedColumns > 1) {
-                        " · ${layoutResult.detectedColumns} columns preserved"
+                        " · ${layoutResult.detectedColumns} columns"
                     } else {
                         ""
                     }
-                    Text(
-                        text = "${layoutResult.lineCount} lines$colText",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${layoutResult.lineCount} lines$colText",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(LumenSky.copy(alpha = 0.14f))
+                                .border(0.8.dp, LumenSky.copy(alpha = 0.42f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = layoutResult.detectedScriptLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                color = LumenSky,
+                                maxLines = 1
+                            )
+                        }
+                        if (layoutResult.usedInkRecovery) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xFF10B981).copy(alpha = 0.16f))
+                                    .border(0.8.dp, Color(0xFF10B981).copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "C++ Ink Boost",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                    color = Color(0xFF10B981),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
             }
         },
         text = {
-            if (loading) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Focused 100% On-Device Indian Script Selector: Auto, EN, తెలుగు, हिन्दी
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    CircularProgressIndicator(color = LumenSky)
-                    Text("Preserving original page layout…", style = MaterialTheme.typography.bodySmall)
+                    OcrScript.entries.forEach { scriptOption ->
+                        FilterChip(
+                            selected = selectedScript == scriptOption,
+                            enabled = !loading && !downloadingTelugu,
+                            onClick = {
+                                if (selectedScript != scriptOption) {
+                                    teluguDownloadError = null
+                                    onChangeScript(scriptOption)
+                                }
+                            },
+                            label = { Text(scriptOption.chipLabel, maxLines = 1) },
+                            modifier = Modifier.testTag("ocr_script_${scriptOption.name.lowercase()}")
+                        )
+                    }
                 }
-            } else if (activeSourceText.isBlank() && extractedText.isNullOrBlank()) {
-                Text(
-                    text = "No printed text detected on this page (or on-device OCR model is still initializing).",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+
+                if (loading || downloadingTelugu) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (downloadingTelugu) {
+                            LinearProgressIndicator(
+                                progress = { (teluguDownloadPct / 100f).coerceIn(0f, 1f) },
+                                color = LumenSky,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                text = teluguDownloadStatus.ifBlank { "Downloading తెలుగు offline pack…" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            CircularProgressIndicator(color = LumenSky)
+                            Text(
+                                text = when (selectedScript) {
+                                    OcrScript.AUTO -> "Running C++ Ink Recovery (EN · తెలుగు · हिन्दी)…"
+                                    OcrScript.TELUGU -> "Reading తెలుగు + English offline…"
+                                    OcrScript.HINDI -> "Reading हिन्दी offline…"
+                                    OcrScript.ENGLISH -> "Reading English offline…"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else if (layoutResult?.needsTeluguModelDownload == true) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(LumenSky.copy(alpha = 0.08f))
+                            .border(1.dp, LumenSky.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Offline తెలుగు (Telugu) Pack Required",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Download once (~6.7 MB for bilingual తెలుగు + English). After saving locally, Telugu OCR works 100% offline with zero cloud APIs or costs.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        teluguDownloadError?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                downloadingTelugu = true
+                                teluguDownloadError = null
+                                teluguDownloadPct = 0
+                                dialogScope.launch {
+                                    val res = TeluguTesseractEngine.downloadTeluguPack(context) { pct, msg ->
+                                        teluguDownloadPct = pct
+                                        teluguDownloadStatus = msg
+                                    }
+                                    downloadingTelugu = false
+                                    if (res.isSuccess) {
+                                        onCopiedFeedback("Telugu offline pack installed")
+                                        onChangeScript(OcrScript.TELUGU)
+                                    } else {
+                                        teluguDownloadError = res.exceptionOrNull()?.localizedMessage
+                                            ?: "Could not download Telugu model. Check internet and try again."
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),
+                            modifier = Modifier.fillMaxWidth().testTag("ocr_download_telugu_pack_button")
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
+                            Text("  Download (~6.7 MB)", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                } else if (activeSourceText.isBlank() && extractedText.isNullOrBlank()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = when (selectedScript) {
+                                OcrScript.TELUGU -> "No Telugu text detected on this page. Try adjusting lighting/crop or tap Auto."
+                                OcrScript.HINDI -> "No हिन्दी text detected. First use may still be downloading the Hindi offline pack via Play Services."
+                                else -> "No printed text detected. Tap తెలుగు or हिन्दी above if the page is in an Indian script."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (selectedScript == OcrScript.AUTO && !TeluguTesseractEngine.isTeluguPackReady(context)) {
+                            OutlinedButton(
+                                onClick = { onChangeScript(OcrScript.TELUGU) },
+                                modifier = Modifier.fillMaxWidth().testTag("ocr_prompt_telugu_button")
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Text("  Enable Offline తెలుగు OCR (~6.7 MB)")
+                            }
+                        }
+                    }
+                } else {
                     // Display detected multilingual script & smart document tags above OCR text
                     val detectedTags = remember(activeSourceText) {
                         SmartAutoProfile.extractMultilingualTags(ocrText = activeSourceText)

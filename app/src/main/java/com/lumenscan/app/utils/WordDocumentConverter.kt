@@ -6,15 +6,11 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.lumenscan.app.nativebridge.DocumentVisualAnalysis
 import com.lumenscan.app.nativebridge.NativeScannerEngine
 import com.lumenscan.app.nativebridge.NormBox
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -23,7 +19,6 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
-import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -188,19 +183,25 @@ object WordDocumentConverter {
     suspend fun convertBitmapsToWordDocument(
         title: String,
         bitmaps: List<Bitmap>,
+        context: Context? = null,
+        script: OcrScript = OcrScript.AUTO,
         onProgress: ((Int, Int) -> Unit)? = null
     ): StructuredWordDocument = convertPageInputsToWordDocument(
         title = title,
         pages = bitmaps.map { WordPageInput(ocrBitmap = it, visualBitmap = it) },
+        context = context,
+        script = script,
         onProgress = onProgress
     )
 
-    // Dual-Channel AI Layout & OCR Converter:
-    // Uses Ink-Preserving OCR bitmap for maximum handwriting + print recognition,
+    // Dual-Channel AI Layout & Multilingual OCR Converter:
+    // Uses Ink-Preserving OCR bitmap for maximum handwriting + print recognition (English, Telugu, Hindi),
     // and Printer Pro Visual bitmap for C++ ruled table detection & official Seal/Signature cropping!
     suspend fun convertPageInputsToWordDocument(
         title: String,
         pages: List<WordPageInput>,
+        context: Context? = null,
+        script: OcrScript = OcrScript.AUTO,
         onProgress: ((Int, Int) -> Unit)? = null
     ): StructuredWordDocument = withContext(Dispatchers.Default) {
         val allBlocks = mutableListOf<WordBlock>()
@@ -224,7 +225,7 @@ object WordDocumentConverter {
                 }
             }
 
-            // 2. Upscale sub-HD OCR render so cursive handwriting & small print stay crisp for ML Kit
+            // 2. Upscale sub-HD OCR render so cursive handwriting & small print stay crisp
             val srcOcr = pageInput.ocrBitmap
             val maxDim = max(srcOcr.width, srcOcr.height)
             val ocrBmp = if (maxDim in 1..1900) {
@@ -239,21 +240,68 @@ object WordDocumentConverter {
                 srcOcr
             }
 
-            val pageW: Int
-            val pageH: Int
-            val mlResult = try {
-                pageW = ocrBmp.width.coerceAtLeast(100)
-                pageH = ocrBmp.height.coerceAtLeast(100)
-                runMlKitTextRecognition(ocrBmp)
+            val pageW: Int = ocrBmp.width.coerceAtLeast(100)
+            val pageH: Int = ocrBmp.height.coerceAtLeast(100)
+            val wordSpans = mutableListOf<WordSpan>()
+
+            try {
+                // If Telugu is requested or auto-probed with ready pack
+                var usedTelugu = false
+                if (context != null && (script == OcrScript.TELUGU || (script == OcrScript.AUTO && TeluguTesseractEngine.isTeluguPackReady(context)))) {
+                    val telRes = TeluguTesseractEngine.recognize(context, ocrBmp, preserveExactDimensions = true)
+                    if (telRes != null && (script == OcrScript.TELUGU || OcrUtils.hasScriptChars(telRes.plainText, OcrScript.TELUGU))) {
+                        usedTelugu = true
+                        if (telRes.wordBoxes.isNotEmpty()) {
+                            for (wb in telRes.wordBoxes) {
+                                wordSpans.add(WordSpan(wb.text, wb.left, wb.top, wb.right, wb.bottom))
+                            }
+                        } else {
+                            for (l in telRes.lines) {
+                                wordSpans.add(WordSpan(l.text, l.left, l.top, l.right, l.bottom))
+                            }
+                        }
+                    }
+                }
+
+                if (!usedTelugu) {
+                    val mlPass = OcrUtils.recognizeBestPass(
+                        bitmap = ocrBmp,
+                        script = script,
+                        preserveExactDimensions = true
+                    )
+                    val mlResult = mlPass.result
+                    if (mlResult != null) {
+                        val hasIndic = OcrUtils.containsIndicScript(mlResult.text)
+                        for (block in mlResult.textBlocks) {
+                            for (line in block.lines) {
+                                if (!hasIndic && line.elements.isNotEmpty()) {
+                                    for (el in line.elements) {
+                                        val b = el.boundingBox ?: continue
+                                        val t = el.text.trim()
+                                        if (t.isNotEmpty()) {
+                                            wordSpans.add(WordSpan(t, b.left, b.top, b.right, b.bottom))
+                                        }
+                                    }
+                                } else {
+                                    val b = line.boundingBox ?: continue
+                                    val t = OcrUtils.formatLineTextPreservingScript(line)
+                                    if (t.isNotEmpty()) {
+                                        wordSpans.add(WordSpan(t, b.left, b.top, b.right, b.bottom))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             } finally {
                 if (ocrBmp !== srcOcr && !ocrBmp.isRecycled) ocrBmp.recycle()
             }
 
             val positioned = mutableListOf<PositionedBlock>()
-            if (mlResult != null) {
+            if (wordSpans.isNotEmpty()) {
                 positioned.addAll(
-                    buildStructuredBlocksFromPage(
-                        result = mlResult,
+                    buildStructuredBlocksFromSpans(
+                        words = wordSpans,
                         pageW = pageW,
                         pageH = pageH,
                         visuals = visuals,
@@ -349,31 +397,7 @@ object WordDocumentConverter {
         }.getOrNull()
     }
 
-    private suspend fun runMlKitTextRecognition(bitmap: Bitmap): Text? {
-        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-        val image = InputImage.fromBitmap(bitmap, 0)
-        return try {
-            suspendCancellableCoroutine { cont ->
-                recognizer.process(image)
-                    .addOnSuccessListener { res ->
-                        if (cont.isActive) cont.resume(res)
-                    }
-                    .addOnFailureListener {
-                        if (cont.isActive) cont.resume(null)
-                    }
-                    .addOnCanceledListener {
-                        if (cont.isActive) cont.cancel()
-                    }
-                    .addOnCompleteListener {
-                        runCatching { recognizer.close() }
-                    }
-            }
-        } catch (t: Throwable) {
-            runCatching { recognizer.close() }
-            if (t is kotlinx.coroutines.CancellationException) throw t
-            null
-        }
-    }
+    // Multilingual & C++ Ink Recovery OCR is now centralized in OcrUtils.recognizeBestPass
 
     // Cleans minor OCR punctuation/blank artifacts while preserving authentic content
     private fun cleanOcrLineText(raw: String): String {
@@ -390,35 +414,16 @@ object WordDocumentConverter {
 
     // Visual-Guided Exact-Layout Spatial Analyzer v3:
     // - Uses C++ ruled table boxes to separate REAL bordered tables from borderless form columns & prose
+    // - Works seamlessly across ML Kit (Latin / Devanagari) and Tesseract (Telugu) WordSpan tokens
     // - Eliminates cursive-height false Headings (only true titles/all-caps headers become Headings)
     // - Preserves original left indentation, right-aligned metadata, and numbered clauses faithfully
-    private fun buildStructuredBlocksFromPage(
-        result: Text,
+    private fun buildStructuredBlocksFromSpans(
+        words: List<WordSpan>,
         pageW: Int,
         pageH: Int,
         visuals: DocumentVisualAnalysis,
         seqProvider: () -> Int
     ): List<PositionedBlock> {
-        val words = mutableListOf<WordSpan>()
-        for (block in result.textBlocks) {
-            for (line in block.lines) {
-                if (line.elements.isNotEmpty()) {
-                    for (el in line.elements) {
-                        val b = el.boundingBox ?: continue
-                        val t = el.text.trim()
-                        if (t.isNotEmpty()) {
-                            words.add(WordSpan(t, b.left, b.top, b.right, b.bottom))
-                        }
-                    }
-                } else {
-                    val b = line.boundingBox ?: continue
-                    val t = line.text.trim()
-                    if (t.isNotEmpty()) {
-                        words.add(WordSpan(t, b.left, b.top, b.right, b.bottom))
-                    }
-                }
-            }
-        }
         if (words.isEmpty()) return emptyList()
 
         // Filter out stray garbled tokens sitting deep inside a circular official stamp seal
@@ -467,8 +472,8 @@ object WordDocumentConverter {
             }
         }
 
-        // Split rows into column chunks ONLY on genuine horizontal gutters (>= 6.2% page width)
-        val gapThreshold = max(medianH * 2.55f, pageW * 0.062f)
+        // Split rows into column chunks on genuine horizontal gutters (adjusted for dense Indian marksheets & bills)
+        val gapThreshold = max(medianH * 1.85f, pageW * 0.034f)
         val visualRows = rawRows.mapNotNull { row ->
             val ordered = row.sortedBy { it.left }
             if (ordered.isEmpty()) return@mapNotNull null

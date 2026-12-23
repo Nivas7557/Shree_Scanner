@@ -679,7 +679,7 @@ fun SettingsScreen(
                                                         .clip(CircleShape)
                                                         .background(
                                                             Brush.linearGradient(
-                                                                listOf(preview.accent, preview.secondaryGlow)
+                                                                listOf(preview.accent, preview.secondaryGlow, preview.tertiaryGlow)
                                                             )
                                                         )
                                                 } else {
