@@ -181,7 +181,6 @@ fun LibraryScreen(
     pageSetup: PageSetupConfig,
     onOpenDocument: (SavedDocument) -> Unit,
     onOpenExportHub: (SavedDocument) -> Unit,
-    onConvertToWord: (SavedDocument) -> Unit,
     onSharePdfFile: (File) -> Unit,
     onShareDocument: (SavedDocument) -> Unit,
     onShareMultipleIndividual: (List<SavedDocument>) -> Unit,
@@ -2279,10 +2278,7 @@ fun LibraryScreen(
             pageSetup = pageSetup,
             onDismiss = { previewingDoc = null },
             onEditDocument = onOpenDocument,
-            onConvertToWord = { targetDoc ->
-                previewingDoc = null
-                onConvertToWord(targetDoc)
-            },
+
             onSharePdfFile = onSharePdfFile,
             onUploadToDrive = onUploadDocumentToDrive
         )

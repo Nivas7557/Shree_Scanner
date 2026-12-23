@@ -189,7 +189,7 @@ fun FilterStudioScreen(
     onMergeIdCards: () -> Unit,
     onSplitCurrentPage: () -> Unit,
     onExtractOcrText: () -> Unit,
-    onOpenWordView: () -> Unit,
+
     onOpenSignatureTool: () -> Unit,
     onOpenRedactTool: () -> Unit,
     onApplyFilter: (FilterMode, Float, Float, Float, Boolean, Float) -> Unit,
@@ -1135,7 +1135,7 @@ fun FilterStudioScreen(
                                     OverlayToolTile(Icons.Default.CameraAlt, "Retake") { onRetakeCurrentPage(activeIndex) }
                                     OverlayToolTile(Icons.AutoMirrored.Filled.RotateLeft, "Rotate L") { onRotatePageLeft(activeIndex) }
                                     OverlayToolTile(Icons.AutoMirrored.Filled.RotateRight, "Rotate R") { onRotatePage(activeIndex) }
-                                    OverlayToolTile(Icons.Default.Description, "Word View") { onOpenWordView() }
+                                    
                                     OverlayToolTile(Icons.Default.TextFields, "OCR Text") { onExtractOcrText() }
                                     OverlayToolTile(Icons.Default.Draw, "Sign") { onOpenSignatureTool() }
                                     OverlayToolTile(Icons.Default.Brush, "Erase/Mask") { onOpenRedactTool() }
