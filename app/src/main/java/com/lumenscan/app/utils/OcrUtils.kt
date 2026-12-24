@@ -58,30 +58,26 @@ object OcrUtils {
         }
     }
 
-    // Executes a single ML Kit Latin text-recognition pass and returns reading-order formatted text.
+    //eng Reuse a single thread-safe ML Kit recognizer across OCR calls to eliminate repeated client init/close overhead.
+    private val sharedRecognizer by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+
+    //eng Executes a single ML Kit Latin text-recognition pass and returns reading-order formatted text.
     private suspend fun runMlKitTextPass(bitmap: Bitmap): String {
-        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         val image = InputImage.fromBitmap(bitmap, 0)
-        return try {
-            suspendCancellableCoroutine { cont ->
-                recognizer.process(image)
-                    .addOnSuccessListener { result ->
-                        val formatted = formatReadingOrder(result)
-                        if (cont.isActive) cont.resume(formatted)
-                    }
-                    .addOnFailureListener {
-                        if (cont.isActive) cont.resume("")
-                    }
-                    .addOnCanceledListener {
-                        if (cont.isActive) cont.cancel()
-                    }
-                    .addOnCompleteListener {
-                        runCatching { recognizer.close() }
-                    }
-            }
-        } catch (t: Throwable) {
-            runCatching { recognizer.close() }
-            throw t
+        return suspendCancellableCoroutine { cont ->
+            sharedRecognizer.process(image)
+                .addOnSuccessListener { result ->
+                    val formatted = formatReadingOrder(result)
+                    if (cont.isActive) cont.resume(formatted)
+                }
+                .addOnFailureListener {
+                    if (cont.isActive) cont.resume("")
+                }
+                .addOnCanceledListener {
+                    if (cont.isActive) cont.cancel()
+                }
         }
     }
 
@@ -172,13 +168,15 @@ object OcrUtils {
         return sb.toString().trim()
     }
 
-    // Recognizes individual words with their bounding boxes for embedding an invisible searchable text layer in PDFs
+    //eng Carries source bitmap dimensions alongside each word box so PDFs scale OCR text accurately regardless of decode resolution.
     data class OcrWordBox(
         val text: String,
         val left: Int,
         val top: Int,
         val right: Int,
-        val bottom: Int
+        val bottom: Int,
+        val sourceWidth: Int = 0,
+        val sourceHeight: Int = 0
     )
 
     suspend fun extractWordBoxes(bitmap: Bitmap): List<OcrWordBox> = withContext(Dispatchers.Default) {
@@ -197,87 +195,70 @@ object OcrUtils {
         }.getOrDefault(emptyList())
     }
 
-    // Runs a single word bounding-box extraction pass at exact bitmap pixel dimensions.
+    //eng Runs a single word bounding-box extraction pass using the shared recognizer and stores source image size.
     private suspend fun runMlKitWordBoxPass(bitmap: Bitmap): List<OcrWordBox> {
-        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        val srcW = bitmap.width
+        val srcH = bitmap.height
         val image = InputImage.fromBitmap(bitmap, 0)
-        return try {
-            suspendCancellableCoroutine { cont ->
-                recognizer.process(image)
+        return suspendCancellableCoroutine { cont ->
+            sharedRecognizer.process(image)
+                .addOnSuccessListener { result ->
+                    val out = mutableListOf<OcrWordBox>()
+                    for (block in result.textBlocks) {
+                        for (line in block.lines) {
+                            for (el in line.elements) {
+                                val box = el.boundingBox ?: continue
+                                val word = el.text.trim()
+                                if (word.isNotEmpty()) {
+                                    out.add(OcrWordBox(word, box.left, box.top, box.right, box.bottom, srcW, srcH))
+                                }
+                            }
+                        }
+                    }
+                    if (cont.isActive) cont.resume(out)
+                }
+                .addOnFailureListener {
+                    if (cont.isActive) cont.resume(emptyList())
+                }
+                .addOnCanceledListener {
+                    if (cont.isActive) cont.cancel()
+                }
+        }
+    }
+
+    //eng Estimates the median horizontal clockwise skew angle (in degrees) of printed text lines using the shared recognizer.
+    suspend fun estimateSkewAngleDegrees(bitmap: Bitmap): Float = withContext(Dispatchers.Default) {
+        runCatching {
+            val image = InputImage.fromBitmap(bitmap, 0)
+            suspendCancellableCoroutine<Float> { cont ->
+                sharedRecognizer.process(image)
                     .addOnSuccessListener { result ->
-                        val out = mutableListOf<OcrWordBox>()
+                        val angles = mutableListOf<Float>()
                         for (block in result.textBlocks) {
                             for (line in block.lines) {
-                                for (el in line.elements) {
-                                    val box = el.boundingBox ?: continue
-                                    val word = el.text.trim()
-                                    if (word.isNotEmpty()) {
-                                        out.add(OcrWordBox(word, box.left, box.top, box.right, box.bottom))
+                                // Filter out short fragments; keep confident multi-character printed lines
+                                if (line.text.length >= 8) {
+                                    val a = line.angle
+                                    if (abs(a) <= 6.5f) {
+                                        angles.add(a)
                                     }
                                 }
                             }
                         }
-                        if (cont.isActive) cont.resume(out)
+                        val median = if (angles.size >= 3) {
+                            angles.sort()
+                            angles[angles.size / 2]
+                        } else {
+                            0f
+                        }
+                        if (cont.isActive) cont.resume(median)
                     }
                     .addOnFailureListener {
-                        if (cont.isActive) cont.resume(emptyList())
+                        if (cont.isActive) cont.resume(0f)
                     }
                     .addOnCanceledListener {
                         if (cont.isActive) cont.cancel()
                     }
-                    .addOnCompleteListener {
-                        runCatching { recognizer.close() }
-                    }
-            }
-        } catch (t: Throwable) {
-            runCatching { recognizer.close() }
-            throw t
-        }
-    }
-
-    // Estimates the median horizontal clockwise skew angle (in degrees) of printed text lines.
-    // Returns 0f if no confident small-angle slant is detected.
-    suspend fun estimateSkewAngleDegrees(bitmap: Bitmap): Float = withContext(Dispatchers.Default) {
-        runCatching {
-            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            val image = InputImage.fromBitmap(bitmap, 0)
-            try {
-                suspendCancellableCoroutine<Float> { cont ->
-                    recognizer.process(image)
-                        .addOnSuccessListener { result ->
-                            val angles = mutableListOf<Float>()
-                            for (block in result.textBlocks) {
-                                for (line in block.lines) {
-                                    // Filter out short fragments; keep confident multi-character printed lines
-                                    if (line.text.length >= 8) {
-                                        val a = line.angle
-                                        if (abs(a) <= 6.5f) {
-                                            angles.add(a)
-                                        }
-                                    }
-                                }
-                            }
-                            val median = if (angles.size >= 3) {
-                                angles.sort()
-                                angles[angles.size / 2]
-                            } else {
-                                0f
-                            }
-                            if (cont.isActive) cont.resume(median)
-                        }
-                        .addOnFailureListener {
-                            if (cont.isActive) cont.resume(0f)
-                        }
-                        .addOnCanceledListener {
-                            if (cont.isActive) cont.cancel()
-                        }
-                        .addOnCompleteListener {
-                            runCatching { recognizer.close() }
-                        }
-                }
-            } catch (t: Throwable) {
-                runCatching { recognizer.close() }
-                throw t
             }
         }.getOrDefault(0f)
     }

@@ -98,30 +98,26 @@ object OcrHelper {
             }
         }
 
-    // Executes one ML Kit OCR pass and converts recognized blocks into structured layout output.
+    //eng Lazily initialized shared ML Kit TextRecognizer avoids repeated native model teardown overhead.
+    private val sharedRecognizer by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+
+    //eng Executes one ML Kit OCR pass using the shared recognizer and converts blocks into structured layout output.
     private suspend fun runLayoutPass(ocrBmp: Bitmap): OcrLayoutResult {
-        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         val image = InputImage.fromBitmap(ocrBmp, 0)
-        return try {
-            suspendCancellableCoroutine { cont ->
-                recognizer.process(image)
-                    .addOnSuccessListener { result ->
-                        val structured = buildLayoutResult(result)
-                        if (cont.isActive) cont.resume(structured)
-                    }
-                    .addOnFailureListener {
-                        if (cont.isActive) cont.resume(emptyResult())
-                    }
-                    .addOnCanceledListener {
-                        if (cont.isActive) cont.cancel()
-                    }
-                    .addOnCompleteListener {
-                        runCatching { recognizer.close() }
-                    }
-            }
-        } catch (t: Throwable) {
-            runCatching { recognizer.close() }
-            throw t
+        return suspendCancellableCoroutine { cont ->
+            sharedRecognizer.process(image)
+                .addOnSuccessListener { result ->
+                    val structured = buildLayoutResult(result)
+                    if (cont.isActive) cont.resume(structured)
+                }
+                .addOnFailureListener {
+                    if (cont.isActive) cont.resume(emptyResult())
+                }
+                .addOnCanceledListener {
+                    if (cont.isActive) cont.cancel()
+                }
         }
     }
 

@@ -22,7 +22,12 @@ val escapedBuildChangelog = rawBuildChangelog
     .replace("\r\n", "\n")
     .replace("\n", "\\n")
 
-// Parse root app_defaults.txt so user-edited key=value defaults compile directly into BuildConfig
+//eng Parse root app_defaults.txt using normalized keys so both friendly interactive names
+//eng (e.g. "Dark Mode = 2") and legacy camelCase keys (e.g. "darkTheme=true") work seamlessly.
+fun normalizeDefaultKey(rawKey: String): String {
+    return rawKey.trim().lowercase().replace(Regex("[\\s_-]+"), "")
+}
+
 val appDefaultsMap: Map<String, String> = run {
     val file = rootProject.file("app_defaults.txt")
     val parsed = linkedMapOf<String, String>()
@@ -32,32 +37,78 @@ val appDefaultsMap: Map<String, String> = run {
             if (trimmed.isEmpty() || trimmed.startsWith("#")) return@forEach
             val eqIdx = trimmed.indexOf('=')
             if (eqIdx > 0) {
-                val k = trimmed.substring(0, eqIdx).trim()
-                val v = trimmed.substring(eqIdx + 1).trim()
-                if (k.isNotEmpty()) parsed[k] = v
+                val rawKey = trimmed.substring(0, eqIdx).trim()
+                val rawValue = trimmed.substring(eqIdx + 1).trim()
+                val normalized = normalizeDefaultKey(rawKey)
+                if (normalized.isNotEmpty()) parsed[normalized] = rawValue
             }
         }
     }
     parsed
 }
 
-fun defaultString(key: String, fallback: String): String {
-    val raw = appDefaultsMap[key]
+//eng Look up the first matching key alias from app_defaults.txt.
+fun rawDefault(vararg keys: String): String? {
+    for (key in keys) {
+        val normalized = normalizeDefaultKey(key)
+        if (appDefaultsMap.containsKey(normalized)) {
+            return appDefaultsMap[normalized]
+        }
+    }
+    return null
+}
+
+//eng Read a string setting across one or more key aliases with safe blank fallback.
+fun defaultString(fallback: String, vararg keys: String): String {
+    val raw = rawDefault(*keys)
     return if (raw != null && (raw.isNotEmpty() || fallback.isEmpty())) raw else fallback
 }
 
-fun defaultBool(key: String, fallback: Boolean): Boolean {
-    return when (appDefaultsMap[key]?.lowercase()) {
-        "true", "1", "yes", "on" -> true
-        "false", "0", "no", "off" -> false
+//eng Read an interactive boolean setting where 1 = OFF (false) and 2 = ON (true).
+//eng Also accepts true/false/yes/no/on/off for backward compatibility with older configs.
+fun defaultBool(fallback: Boolean, vararg keys: String): Boolean {
+    return when (rawDefault(*keys)?.trim()?.lowercase()) {
+        "2", "true", "yes", "on" -> true
+        "1", "0", "false", "no", "off" -> false
         else -> fallback
     }
 }
 
-fun defaultInt(key: String, fallback: Int): Int {
-    return appDefaultsMap[key]?.toIntOrNull() ?: fallback
+//eng Read an integer setting across one or more key aliases.
+fun defaultInt(fallback: Int, vararg keys: String): Int {
+    return rawDefault(*keys)?.trim()?.toIntOrNull() ?: fallback
 }
 
+//eng Map a numbered interactive choice (e.g. "1".."8") or raw enum name (e.g. "PRINTER")
+//eng to the exact uppercase BuildConfig enum identifier expected by AppDefaults.kt.
+fun defaultChoice(
+    fallback: String,
+    options: Map<String, String>,
+    vararg keys: String
+): String {
+    val raw = rawDefault(*keys)?.trim()?.takeIf { it.isNotEmpty() } ?: return fallback
+    options[raw]?.let { return it }
+    val upper = raw.uppercase()
+    if (options.values.contains(upper)) return upper
+    return fallback
+}
+
+//eng Parse active custom theme slot: friendly "Active Custom Theme" uses 0 = Built-in (-1),
+//eng 1..4 = Custom Theme 1..4 (slots 0..3). Legacy "activeCustomThemeSlot" keeps -1..3 directly.
+fun defaultActiveCustomThemeSlot(): Int {
+    rawDefault("Active Custom Theme", "activeCustomTheme")?.trim()?.toIntOrNull()?.let { n ->
+        return when (n) {
+            in 1..4 -> n - 1
+            else -> -1
+        }
+    }
+    rawDefault("activeCustomThemeSlot")?.trim()?.toIntOrNull()?.let { n ->
+        return if (n in 0..3) n else -1
+    }
+    return -1
+}
+
+//eng Escape strings safely before embedding them into generated Kotlin/Java BuildConfig constants.
 fun escapeKotlinString(value: String): String {
     return value
         .replace("\\", "\\\\")
@@ -66,11 +117,62 @@ fun escapeKotlinString(value: String): String {
         .replace("\n", "\\n")
 }
 
+val themeStyleOptions = mapOf(
+    "1" to "ROYAL_AMETHYST",
+    "2" to "LIQUID_GLASS",
+    "3" to "NEON_CYBER",
+    "4" to "AURORA_EMERALD",
+    "5" to "SAND_LINEN",
+    "6" to "LAVENDER_MIST",
+    "7" to "SUNSET_APRICOT",
+    "8" to "MATCHA_STONE"
+)
+
+val filterModeOptions = mapOf(
+    "1" to "PRINTER",
+    "2" to "MAGIC",
+    "3" to "BW",
+    "4" to "GRAYSCALE",
+    "5" to "ECO",
+    "6" to "ORIGINAL"
+)
+
+val pdfQualityOptions = mapOf(
+    "1" to "HIGH",
+    "2" to "MEDIUM",
+    "3" to "COMPACT"
+)
+
+val pageSizeOptions = mapOf(
+    "1" to "AUTO",
+    "2" to "A4",
+    "3" to "LETTER",
+    "4" to "LEGAL"
+)
+
+val pageOrientationOptions = mapOf(
+    "1" to "AUTO",
+    "2" to "PORTRAIT",
+    "3" to "LANDSCAPE"
+)
+
+val pageMarginOptions = mapOf(
+    "1" to "BORDERLESS",
+    "2" to "NARROW",
+    "3" to "STANDARD"
+)
+
+val updateChannelOptions = mapOf(
+    "1" to "STABLE",
+    "2" to "BETA",
+    "3" to "OFF"
+)
+
 val defaultCustomThemesPacked = listOf(
-    appDefaultsMap["customTheme0"].orEmpty(),
-    appDefaultsMap["customTheme1"].orEmpty(),
-    appDefaultsMap["customTheme2"].orEmpty(),
-    appDefaultsMap["customTheme3"].orEmpty()
+    rawDefault("Custom Theme 1", "customTheme0").orEmpty(),
+    rawDefault("Custom Theme 2", "customTheme1").orEmpty(),
+    rawDefault("Custom Theme 3", "customTheme2").orEmpty(),
+    rawDefault("Custom Theme 4", "customTheme3").orEmpty()
 ).joinToString(";;")
 
 val releaseKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH")
@@ -83,6 +185,23 @@ val hasCustomReleaseKeystore = !releaseKeystorePath.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 val buildAllAbis = System.getenv("BUILD_ALL_ABIS")?.equals("true", ignoreCase = true) == true
+
+//eng Detect NDK and CMake dynamically so GitHub Actions / Android Studio compile the C++ engine while containers without NDK skip it cleanly.
+val sdkRootDir: File? = listOfNotNull(
+    System.getenv("ANDROID_SDK_ROOT"),
+    System.getenv("ANDROID_HOME")
+).firstOrNull { it.isNotBlank() }?.let { file(it) }?.takeIf { it.isDirectory }
+val installedNdkVersion: String? = sdkRootDir?.resolve("ndk")?.listFiles()
+    ?.filter { it.isDirectory && it.resolve("source.properties").exists() }
+    ?.map { it.name }
+    ?.sorted()
+    ?.lastOrNull()
+val installedCmakeVersion: String? = sdkRootDir?.resolve("cmake")?.listFiles()
+    ?.filter { it.isDirectory && it.resolve("bin/cmake").exists() }
+    ?.map { it.name }
+    ?.sorted()
+    ?.lastOrNull()
+val enableNativeBuild = installedNdkVersion != null && installedCmakeVersion != null
 
 android {
     namespace = "com.lumenscan.app"
@@ -99,29 +218,47 @@ android {
         resValue("string", "report_webhook_url", reportWebhookUrl)
         resValue("string", "build_changelog", escapedBuildChangelog)
 
-        buildConfigField("boolean", "DEFAULT_DARK_THEME", defaultBool("darkTheme", false).toString())
-        buildConfigField("boolean", "DEFAULT_GRADIENT_THEMES", defaultBool("gradientThemesEnabled", true).toString())
-        buildConfigField("String", "DEFAULT_GLOSS_THEME_STYLE", "\"${escapeKotlinString(defaultString("glossThemeStyle", "ROYAL_AMETHYST"))}\"")
-        buildConfigField("int", "DEFAULT_ACTIVE_CUSTOM_THEME_SLOT", defaultInt("activeCustomThemeSlot", -1).toString())
+        //eng Configure CMake/ABI flags only when NDK and CMake are installed on the build machine.
+        if (enableNativeBuild) {
+            externalNativeBuild {
+                cmake {
+                    arguments += listOf("-DOFFICIAL_CERT_SHA256=$officialCertSha256")
+                    cppFlags += listOf("-std=c++17", "-O3")
+                }
+            }
+            ndk {
+                abiFilters += if (buildAllAbis) {
+                    listOf("arm64-v8a", "armeabi-v7a")
+                } else {
+                    listOf("arm64-v8a")
+                }
+            }
+        }
+
+        //eng Compile interactive app_defaults.txt options into BuildConfig constants with identical field names and types.
+        buildConfigField("boolean", "DEFAULT_DARK_THEME", defaultBool(false, "Dark Mode", "darkTheme").toString())
+        buildConfigField("boolean", "DEFAULT_GRADIENT_THEMES", defaultBool(true, "Gradient Themes", "gradientThemesEnabled").toString())
+        buildConfigField("String", "DEFAULT_GLOSS_THEME_STYLE", "\"${escapeKotlinString(defaultChoice("ROYAL_AMETHYST", themeStyleOptions, "Theme Style", "glossThemeStyle"))}\"")
+        buildConfigField("int", "DEFAULT_ACTIVE_CUSTOM_THEME_SLOT", defaultActiveCustomThemeSlot().toString())
         buildConfigField("String", "DEFAULT_CUSTOM_THEMES_PACKED", "\"${escapeKotlinString(defaultCustomThemesPacked)}\"")
-        buildConfigField("String", "DEFAULT_FILTER_MODE", "\"${escapeKotlinString(defaultString("defaultFilter", "PRINTER"))}\"")
-        buildConfigField("String", "DEFAULT_PDF_QUALITY", "\"${escapeKotlinString(defaultString("defaultQuality", "HIGH"))}\"")
-        buildConfigField("boolean", "DEFAULT_FLATBED_DEWARP", defaultBool("flatbedDewarp", true).toString())
-        buildConfigField("boolean", "DEFAULT_AUTO_DETECT_EDGES", defaultBool("autoDetectEdges", false).toString())
-        buildConfigField("boolean", "DEFAULT_MAGNET_SNAP", defaultBool("magnetSnapEnabled", true).toString())
-        buildConfigField("String", "DEFAULT_DOC_PREFIX", "\"${escapeKotlinString(defaultString("defaultDocPrefix", "Scanned Document"))}\"")
-        buildConfigField("String", "DEFAULT_WATERMARK", "\"${escapeKotlinString(appDefaultsMap["defaultWatermark"].orEmpty())}\"")
-        buildConfigField("String", "DEFAULT_PAGE_SIZE", "\"${escapeKotlinString(defaultString("pageSize", "A4"))}\"")
-        buildConfigField("String", "DEFAULT_PAGE_ORIENTATION", "\"${escapeKotlinString(defaultString("pageOrientation", "AUTO"))}\"")
-        buildConfigField("String", "DEFAULT_PAGE_MARGIN", "\"${escapeKotlinString(defaultString("pageMargin", "NARROW"))}\"")
-        buildConfigField("String", "DEFAULT_CUSTOM_FOLDERS", "\"${escapeKotlinString(appDefaultsMap["customFolders"] ?: "Imports")}\"")
-        buildConfigField("int", "DEFAULT_BIN_VALIDITY_DAYS", defaultInt("binValidityDays", 30).coerceIn(0, 365).toString())
-        buildConfigField("boolean", "DEFAULT_LIBRARY_GRID_VIEW", defaultBool("libraryGridView", false).toString())
-        buildConfigField("boolean", "DEFAULT_IMPORTANT_LOCK", defaultBool("importantLockEnabled", false).toString())
-        buildConfigField("String", "DEFAULT_CAPTURE_RESOLUTION_ID", "\"${escapeKotlinString(appDefaultsMap["captureResolutionId"].orEmpty())}\"")
-        buildConfigField("boolean", "DEFAULT_EXPIRY_REMINDERS", defaultBool("expiryRemindersEnabled", false).toString())
-        buildConfigField("String", "DEFAULT_UPDATE_CHANNEL", "\"${escapeKotlinString(defaultString("updateChannel", "STABLE"))}\"")
-        buildConfigField("String", "DEFAULT_UPDATE_REPO_SLUG", "\"${escapeKotlinString(appDefaultsMap["updateRepoSlug"].orEmpty())}\"")
+        buildConfigField("String", "DEFAULT_FILTER_MODE", "\"${escapeKotlinString(defaultChoice("PRINTER", filterModeOptions, "Default Filter", "defaultFilter"))}\"")
+        buildConfigField("String", "DEFAULT_PDF_QUALITY", "\"${escapeKotlinString(defaultChoice("HIGH", pdfQualityOptions, "PDF Quality", "defaultQuality"))}\"")
+        buildConfigField("boolean", "DEFAULT_FLATBED_DEWARP", defaultBool(true, "Flatbed Dewarp", "flatbedDewarp").toString())
+        buildConfigField("boolean", "DEFAULT_AUTO_DETECT_EDGES", defaultBool(false, "Auto Detect Edges", "autoDetectEdges").toString())
+        buildConfigField("boolean", "DEFAULT_MAGNET_SNAP", defaultBool(true, "Magnet Snap", "magnetSnapEnabled").toString())
+        buildConfigField("String", "DEFAULT_DOC_PREFIX", "\"${escapeKotlinString(defaultString("Scanned Document", "Document Prefix", "defaultDocPrefix"))}\"")
+        buildConfigField("String", "DEFAULT_WATERMARK", "\"${escapeKotlinString(rawDefault("Default Watermark", "defaultWatermark").orEmpty())}\"")
+        buildConfigField("String", "DEFAULT_PAGE_SIZE", "\"${escapeKotlinString(defaultChoice("A4", pageSizeOptions, "Page Size", "pageSize"))}\"")
+        buildConfigField("String", "DEFAULT_PAGE_ORIENTATION", "\"${escapeKotlinString(defaultChoice("AUTO", pageOrientationOptions, "Page Orientation", "pageOrientation"))}\"")
+        buildConfigField("String", "DEFAULT_PAGE_MARGIN", "\"${escapeKotlinString(defaultChoice("NARROW", pageMarginOptions, "Page Margin", "pageMargin"))}\"")
+        buildConfigField("String", "DEFAULT_CUSTOM_FOLDERS", "\"${escapeKotlinString(rawDefault("Custom Folders", "customFolders") ?: "Imports")}\"")
+        buildConfigField("int", "DEFAULT_BIN_VALIDITY_DAYS", defaultInt(30, "Bin Validity Days", "binValidityDays").coerceIn(0, 365).toString())
+        buildConfigField("boolean", "DEFAULT_LIBRARY_GRID_VIEW", defaultBool(false, "Library Layout", "libraryGridView").toString())
+        buildConfigField("boolean", "DEFAULT_IMPORTANT_LOCK", defaultBool(false, "Important Vault Lock", "importantLockEnabled").toString())
+        buildConfigField("String", "DEFAULT_CAPTURE_RESOLUTION_ID", "\"${escapeKotlinString(rawDefault("Capture Resolution", "captureResolutionId").orEmpty())}\"")
+        buildConfigField("boolean", "DEFAULT_EXPIRY_REMINDERS", defaultBool(false, "Expiry Reminders", "expiryRemindersEnabled").toString())
+        buildConfigField("String", "DEFAULT_UPDATE_CHANNEL", "\"${escapeKotlinString(defaultChoice("STABLE", updateChannelOptions, "Update Channel", "updateChannel"))}\"")
+        buildConfigField("String", "DEFAULT_UPDATE_REPO_SLUG", "\"${escapeKotlinString(rawDefault("Update Repo Slug", "updateRepoSlug").orEmpty())}\"")
     }
 
     signingConfigs {
@@ -185,6 +322,17 @@ android {
         compose = true
         resValues = true
         buildConfig = true
+    }
+
+    //eng Attach CMakeLists.txt only when both NDK and CMake exist in the Android SDK directory.
+    if (enableNativeBuild && installedNdkVersion != null && installedCmakeVersion != null) {
+        ndkVersion = installedNdkVersion
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = installedCmakeVersion
+            }
+        }
     }
 
     packaging {

@@ -33,7 +33,9 @@ data class DocumentEditSnapshot(
  */
 @Stable
 class DocumentEditStateManager(
-    private val maxHistory: Int = 40
+    private val maxHistory: Int = 40,
+    //eng Optional callback invoked with processed JPEG paths that are no longer referenced by current pages or undo/redo stacks.
+    private val onEvictPaths: ((Set<String>) -> Unit)? = null
 ) {
     var pages by mutableStateOf<List<ScanPage>>(emptyList())
         private set
@@ -65,11 +67,14 @@ class DocumentEditStateManager(
     /**
      * Starts or switches to a fresh document editing session, clearing any prior document's history.
      */
+    //eng Resets editing session and notifies listener about any orphaned undo/redo processed files.
     fun resetSession(initialPages: List<ScanPage>, initialIndex: Int = 0) {
+        val candidateEvictions = collectProcessedPaths(undoStack) + collectProcessedPaths(redoStack)
         pages = initialPages
         activePageIndex = clampIndex(initialIndex, initialPages.size)
         undoStack.clear()
         redoStack.clear()
+        emitEvictions(candidateEvictions)
     }
 
     /**
@@ -91,7 +96,7 @@ class DocumentEditStateManager(
                 )
             )
         }
-        redoStack.clear()
+        clearRedoAndEvict()
     }
 
     /**
@@ -124,9 +129,9 @@ class DocumentEditStateManager(
                 )
             )
         }
-        redoStack.clear()
         pages = nextPages
         activePageIndex = clampedNext
+        clearRedoAndEvict()
     }
 
     /**
@@ -150,11 +155,13 @@ class DocumentEditStateManager(
                 actionLabel = prev.actionLabel
             )
         )
+        var evicted: Set<String> = emptySet()
         if (redoStack.size > maxHistory) {
-            redoStack.removeAt(0)
+            evicted = extractProcessedPaths(redoStack.removeAt(0).pages)
         }
         pages = prev.pages
         activePageIndex = clampIndex(prev.activePageIndex, prev.pages.size)
+        emitEvictions(evicted)
         return prev.actionLabel
     }
 
@@ -180,8 +187,50 @@ class DocumentEditStateManager(
     private fun pushUndo(snapshot: DocumentEditSnapshot) {
         undoStack.add(snapshot)
         if (undoStack.size > maxHistory) {
-            undoStack.removeAt(0)
+            val evicted = extractProcessedPaths(undoStack.removeAt(0).pages)
+            emitEvictions(evicted)
         }
+    }
+
+    //eng Clears the redo stack and reports any processed paths no longer referenced anywhere in this manager.
+    private fun clearRedoAndEvict() {
+        if (redoStack.isEmpty()) return
+        val candidates = collectProcessedPaths(redoStack)
+        redoStack.clear()
+        emitEvictions(candidates)
+    }
+
+    //eng Filters candidate paths against currently active pages and both stacks before firing the cleanup callback.
+    private fun emitEvictions(candidates: Set<String>) {
+        val callback = onEvictPaths ?: return
+        if (candidates.isEmpty()) return
+        val retained = extractProcessedPaths(pages) +
+            collectProcessedPaths(undoStack) +
+            collectProcessedPaths(redoStack)
+        val trulyOrphaned = candidates - retained
+        if (trulyOrphaned.isNotEmpty()) {
+            callback(trulyOrphaned)
+        }
+    }
+
+    private fun collectProcessedPaths(stack: List<DocumentEditSnapshot>): Set<String> {
+        if (stack.isEmpty()) return emptySet()
+        val result = HashSet<String>()
+        stack.forEach { snap ->
+            snap.pages.forEach { page ->
+                if (page.processedPath.isNotBlank()) result.add(page.processedPath)
+            }
+        }
+        return result
+    }
+
+    private fun extractProcessedPaths(list: List<ScanPage>): Set<String> {
+        if (list.isEmpty()) return emptySet()
+        val result = HashSet<String>()
+        list.forEach { page ->
+            if (page.processedPath.isNotBlank()) result.add(page.processedPath)
+        }
+        return result
     }
 
     private fun clampIndex(index: Int, size: Int): Int =
@@ -189,5 +238,10 @@ class DocumentEditStateManager(
 }
 
 @Composable
-fun rememberDocumentEditStateManager(maxHistory: Int = 40): DocumentEditStateManager =
-    remember(maxHistory) { DocumentEditStateManager(maxHistory = maxHistory) }
+fun rememberDocumentEditStateManager(
+    maxHistory: Int = 40,
+    onEvictPaths: ((Set<String>) -> Unit)? = null
+): DocumentEditStateManager =
+    remember(maxHistory, onEvictPaths) {
+        DocumentEditStateManager(maxHistory = maxHistory, onEvictPaths = onEvictPaths)
+    }

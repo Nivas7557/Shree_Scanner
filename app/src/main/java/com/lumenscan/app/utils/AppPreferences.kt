@@ -289,6 +289,18 @@ object AppPreferences {
         editor.apply()
     }
 
+    //eng Privacy-first opt-in toggle for optional automated webhook crash reporting (OFF by default).
+    fun isAutoCrashWebhookEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean("autoCrashWebhookEnabled", false)
+    }
+
+    fun setAutoCrashWebhookEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean("autoCrashWebhookEnabled", enabled)
+            .apply()
+    }
+
     /** Resets visual/scan/export preferences to APK defaults (from app_defaults.txt) while preserving saved documents & groups. */
     fun resetPreferencesPreservingLibrary(current: AppSettings): AppSettings =
         AppDefaults.createDefaultSettings().copy(

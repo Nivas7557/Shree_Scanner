@@ -884,8 +884,8 @@ class MainActivity : ComponentActivity() {
                 fineStraightenDeg: Float = 0f
             ): Bitmap = withContext(Dispatchers.Default) {
                 var ocrSkewHint = 0f
-                if (filter == FilterMode.PRINTER && flatbedDewarp && kotlin.math.abs(fineStraightenDeg) < 0.05f) {
-                    // Run a fast clean grayscale warp so on-device OCR measures printed line slant accurately
+                //eng Skip OCR skew pre-pass when running in pure-Kotlin fallback mode (saves 1.5-2.5s per Printer Pro scan).
+                if (NativeScannerEngine.isLoaded && filter == FilterMode.PRINTER && flatbedDewarp && kotlin.math.abs(fineStraightenDeg) < 0.05f) {
                     val probeBmp = NativeScannerEngine.renderForOcr(
                         source = source,
                         mesh = mesh,

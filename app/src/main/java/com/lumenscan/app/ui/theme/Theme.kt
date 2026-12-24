@@ -941,54 +941,50 @@ fun LumenGlossBackdrop(
                     )
                 )
                 val maxDim = size.maxDimension
-                // 1. Primary aurora orb (top-right)
+                //eng Soften ambient aurora orbs (~72%) so scanned paper previews remain crisp and distraction-free.
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(palette.ambientPrimary, Color.Transparent),
+                        colors = listOf(palette.ambientPrimary.copy(alpha = palette.ambientPrimary.alpha * 0.72f), Color.Transparent),
                         center = Offset(size.width * 0.88f, size.height * 0.08f),
-                        radius = maxDim * 0.68f
+                        radius = maxDim * 0.64f
                     ),
-                    radius = maxDim * 0.68f,
+                    radius = maxDim * 0.64f,
                     center = Offset(size.width * 0.88f, size.height * 0.08f)
                 )
-                // 2. Secondary velvet orb (bottom-left)
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(palette.ambientSecondary, Color.Transparent),
+                        colors = listOf(palette.ambientSecondary.copy(alpha = palette.ambientSecondary.alpha * 0.70f), Color.Transparent),
                         center = Offset(size.width * 0.12f, size.height * 0.86f),
-                        radius = maxDim * 0.66f
+                        radius = maxDim * 0.62f
                     ),
-                    radius = maxDim * 0.66f,
+                    radius = maxDim * 0.62f,
                     center = Offset(size.width * 0.12f, size.height * 0.86f)
                 )
-                // 3. Tertiary harmonic shimmer orb (upper-left)
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(palette.ambientTertiary, Color.Transparent),
+                        colors = listOf(palette.ambientTertiary.copy(alpha = palette.ambientTertiary.alpha * 0.68f), Color.Transparent),
                         center = Offset(size.width * 0.18f, size.height * 0.24f),
-                        radius = maxDim * 0.56f
+                        radius = maxDim * 0.52f
                     ),
-                    radius = maxDim * 0.56f,
+                    radius = maxDim * 0.52f,
                     center = Offset(size.width * 0.18f, size.height * 0.24f)
                 )
-                // 4. Quaternary counter-glow orb (lower-right)
                 if (palette.ambientQuaternary.alpha > 0.01f) {
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(palette.ambientQuaternary, Color.Transparent),
+                            colors = listOf(palette.ambientQuaternary.copy(alpha = palette.ambientQuaternary.alpha * 0.68f), Color.Transparent),
                             center = Offset(size.width * 0.84f, size.height * 0.72f),
-                            radius = maxDim * 0.58f
+                            radius = maxDim * 0.54f
                         ),
-                        radius = maxDim * 0.58f,
+                        radius = maxDim * 0.54f,
                         center = Offset(size.width * 0.84f, size.height * 0.72f)
                     )
                 }
-                // 5. Delicate diagonal silk sheen for multi-layered liquid depth
                 drawRect(
                     brush = Brush.linearGradient(
                         colors = listOf(
                             Color.Transparent,
-                            palette.specularTop.copy(alpha = palette.specularTop.alpha * 0.22f),
+                            palette.specularTop.copy(alpha = palette.specularTop.alpha * 0.14f),
                             Color.Transparent
                         ),
                         start = Offset(0f, size.height * 0.20f),
@@ -1023,22 +1019,23 @@ fun GlossPanel(
     val gradientEnabled = LocalGradientThemesEnabled.current
     val panelShape = RoundedCornerShape(cornerRadius)
     val panelModifier = if (gradientEnabled) {
+        //eng Higher panel opacity and crisp subtle accent border eliminate muddy translucency behind cards & controls.
         modifier.raisedBevel(
             darkTheme = darkTheme,
             cornerRadius = cornerRadius,
-            topColor = palette.panelTop.copy(alpha = if (darkTheme) 0.78f else 0.86f),
-            bottomColor = palette.panelBottom.copy(alpha = if (darkTheme) 0.70f else 0.76f),
-            accentRim = palette.rimTop.copy(alpha = if (darkTheme) 0.26f else 0.45f),
-            borderWidth = 0.5.dp,
+            topColor = palette.panelTop.copy(alpha = if (darkTheme) 0.93f else 0.97f),
+            bottomColor = palette.panelBottom.copy(alpha = if (darkTheme) 0.88f else 0.93f),
+            accentRim = if (darkTheme) palette.rimTop.copy(alpha = 0.34f) else palette.accent.copy(alpha = 0.18f),
+            borderWidth = 0.8.dp,
             lipDepth = 0.dp
         )
     } else {
         modifier
             .clip(panelShape)
-            .background(palette.surfaceBase.copy(alpha = 0.96f))
+            .background(palette.surfaceBase.copy(alpha = 0.99f))
             .border(
-                width = 0.5.dp,
-                color = palette.rimTop.copy(alpha = 0.35f),
+                width = 0.8.dp,
+                color = if (darkTheme) palette.rimTop.copy(alpha = 0.30f) else palette.accent.copy(alpha = 0.16f),
                 shape = panelShape
             )
     }

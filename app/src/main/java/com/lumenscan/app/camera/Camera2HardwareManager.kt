@@ -13,6 +13,7 @@ import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraFilter
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Hardware capabilities detected via Camera2 HAL2/HAL3 characteristics for the chosen optical sensor.
@@ -134,10 +135,11 @@ object Camera2HardwareManager {
 
         val hwLevel = chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)
             ?: CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
+        //eng Report actual Android Camera2 hardware level accurately ("LIMITED" instead of misleading "HAL2").
         val halBadge = when (hwLevel) {
             CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3 -> "HAL3"
             CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL -> "HAL3"
-            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> "HAL2"
+            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> "LIMITED"
             else -> "LEGACY"
         }
 
@@ -228,22 +230,26 @@ object Camera2HardwareManager {
         }
 
         if (isStillCapture) {
-            // Avoid ISP NOISE_REDUCTION_MODE_HIGH_QUALITY (causes watercolor ink smudge)
+            //eng Apply noise reduction only if explicitly advertised as supported by the camera sensor.
             val nrMode = when {
                 profile.supportsMinimalNoiseReduction -> CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL
                 profile.supportsZslNoiseReduction -> CaptureRequest.NOISE_REDUCTION_MODE_ZERO_SHUTTER_LAG
                 profile.supportsFastNoiseReduction -> CaptureRequest.NOISE_REDUCTION_MODE_FAST
-                else -> CaptureRequest.NOISE_REDUCTION_MODE_FAST
+                else -> null
             }
-            extender.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, nrMode)
+            if (nrMode != null) {
+                extender.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, nrMode)
+            }
 
-            // Disable or minimize ISP edge sharpening so C++ handles single-pass unsharp cleanly without halos
+            //eng Apply edge mode only if supported to avoid invalid capture request warnings on legacy HALs.
             val edgeMode = when {
                 profile.supportsEdgeOff -> CaptureRequest.EDGE_MODE_OFF
                 profile.supportsEdgeFast -> CaptureRequest.EDGE_MODE_FAST
-                else -> CaptureRequest.EDGE_MODE_FAST
+                else -> null
             }
-            extender.setCaptureRequestOption(CaptureRequest.EDGE_MODE, edgeMode)
+            if (edgeMode != null) {
+                extender.setCaptureRequestOption(CaptureRequest.EDGE_MODE, edgeMode)
+            }
 
             if (profile.supportsHighQualityShading) {
                 extender.setCaptureRequestOption(
@@ -276,7 +282,8 @@ object Camera2HardwareManager {
     fun createCaptureCallback(
         onTelemetry: (LiveCameraTelemetry) -> Unit
     ): CameraCaptureSession.CaptureCallback {
-        var lastEmitMs = 0L
+        //eng Use AtomicLong so CameraX background capture threads throttle telemetry cleanly without races.
+        val lastEmitMs = AtomicLong(0L)
         return object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(
                 session: CameraCaptureSession,
@@ -284,8 +291,8 @@ object Camera2HardwareManager {
                 result: TotalCaptureResult
             ) {
                 val now = System.currentTimeMillis()
-                if (now - lastEmitMs < 130L) return
-                lastEmitMs = now
+                val prev = lastEmitMs.get()
+                if (now - prev < 130L || !lastEmitMs.compareAndSet(prev, now)) return
 
                 val iso = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 100
                 val exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 16_000_000L
@@ -312,7 +319,7 @@ object Camera2HardwareManager {
     private fun defaultProfile(id: String?): Camera2HardwareProfile = Camera2HardwareProfile(
         cameraId = id,
         hardwareLevel = CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED,
-        halBadgeLabel = "HAL2",
+        halBadgeLabel = "LIMITED",
         oisSupported = false,
         supportsMinimalNoiseReduction = false,
         supportsZslNoiseReduction = false,

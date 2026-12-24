@@ -19,19 +19,25 @@ data class FilterIntensityParams(
  */
 object RealtimeFilterMatrices {
 
-    // Returns true when the given filter mode supports a continuous realtime intensity slider.
+    //eng Returns true when the given filter mode supports a continuous realtime intensity slider (including Printer Pro & Ink Saver).
     fun supportsIntensity(mode: FilterMode): Boolean =
-        mode == FilterMode.MAGIC || mode == FilterMode.BW || mode == FilterMode.GRAYSCALE
+        mode == FilterMode.PRINTER ||
+            mode == FilterMode.MAGIC ||
+            mode == FilterMode.BW ||
+            mode == FilterMode.GRAYSCALE ||
+            mode == FilterMode.ECO
 
-    // Returns a user-facing label tailored to the active filter mode.
+    //eng Returns a user-facing label tailored to the active filter mode.
     fun sliderLabelFor(mode: FilterMode): String = when (mode) {
+        FilterMode.PRINTER -> "Printer Pro Crispness"
         FilterMode.MAGIC -> "Magic Color Intensity"
         FilterMode.BW -> "B&W Crisp Intensity"
         FilterMode.GRAYSCALE -> "Grayscale Intensity"
+        FilterMode.ECO -> "Ink Saver Darkness"
         else -> "Filter Intensity"
     }
 
-    // Derives the normalized slider value (0..1) from an existing page's saved contrast adjustment.
+    //eng Derives the normalized slider value (0..1) from an existing page's saved contrast adjustment.
     fun initialIntensityFor(mode: FilterMode, savedContrast: Float): Float =
         if (supportsIntensity(mode)) {
             ((savedContrast + 20f) / 48f).coerceIn(0.1f, 1f)
@@ -39,12 +45,21 @@ object RealtimeFilterMatrices {
             0.65f
         }
 
-    // Builds an instant GPU ColorFilter matching the active filter and intensity (0f..1f).
+    //eng Builds an instant GPU ColorFilter matching the active filter and intensity (0f..1f).
     fun buildColorFilter(mode: FilterMode, intensity: Float): ColorFilter? {
         if (!supportsIntensity(mode)) return null
         val clamped = intensity.coerceIn(0f, 1f)
         val delta = clamped - 0.5f // -0.5..+0.5 centered around balanced midpoint
         return when (mode) {
+            FilterMode.PRINTER -> {
+                val c = (1f + delta * 0.62f).coerceIn(0.76f, 1.48f)
+                val t = (-0.5f * c + 0.5f) * 255f + delta * 22f
+                val matrix = ColorMatrix().apply {
+                    setToSaturation(1.04f)
+                    timesAssign(contrastTranslateMatrix(c, t))
+                }
+                ColorFilter.colorMatrix(matrix)
+            }
             FilterMode.MAGIC -> {
                 val sat = (1f + delta * 0.9f).coerceIn(0.55f, 1.55f)
                 val c = (1f + delta * 0.44f).coerceIn(0.78f, 1.32f)
@@ -65,8 +80,18 @@ object RealtimeFilterMatrices {
             FilterMode.GRAYSCALE -> {
                 val c = (1f + delta * 0.65f).coerceIn(0.72f, 1.4f)
                 val t = (-0.5f * c + 0.5f) * 255f + delta * 14f
+                //eng Keep saturation locked at 0f so grayscale stays strictly neutral with zero color tint.
                 val matrix = ColorMatrix().apply {
-                    setToSaturation((1f - clamped).coerceIn(0f, 0.35f))
+                    setToSaturation(0f)
+                    timesAssign(contrastTranslateMatrix(c, t))
+                }
+                ColorFilter.colorMatrix(matrix)
+            }
+            FilterMode.ECO -> {
+                val c = (1f + delta * 0.85f).coerceIn(0.68f, 1.5f)
+                val t = (-0.5f * c + 0.5f) * 255f + (0.5f - clamped) * 32f
+                val matrix = ColorMatrix().apply {
+                    setToSaturation(0f)
                     timesAssign(contrastTranslateMatrix(c, t))
                 }
                 ColorFilter.colorMatrix(matrix)
@@ -75,7 +100,7 @@ object RealtimeFilterMatrices {
         }
     }
 
-    // Converts a slider intensity (0..1) into native scanner brightness, contrast, and sharpness values.
+    //eng Converts a slider intensity (0..1) into native scanner brightness, contrast, and sharpness values.
     fun toNativeParams(
         mode: FilterMode,
         intensity: Float,
@@ -85,15 +110,19 @@ object RealtimeFilterMatrices {
         val clamped = intensity.coerceIn(0f, 1f)
         val delta = clamped - 0.5f
         val nextContrast = when (mode) {
+            FilterMode.PRINTER -> (delta * 46f).coerceIn(-30f, 35f)
             FilterMode.MAGIC -> (delta * 38f).coerceIn(-30f, 35f)
             FilterMode.BW -> (delta * 56f).coerceIn(-30f, 35f)
             FilterMode.GRAYSCALE -> (delta * 42f).coerceIn(-30f, 35f)
+            FilterMode.ECO -> (delta * 44f).coerceIn(-30f, 35f)
             else -> fallbackContrast
         }
         val nextBrightness = when (mode) {
+            FilterMode.PRINTER -> (delta * 14f).coerceIn(-25f, 25f)
             FilterMode.MAGIC -> (delta * 16f).coerceIn(-25f, 25f)
             FilterMode.BW -> (delta * 20f).coerceIn(-25f, 25f)
             FilterMode.GRAYSCALE -> (delta * 10f).coerceIn(-25f, 25f)
+            FilterMode.ECO -> ((0.5f - clamped) * 24f).coerceIn(-25f, 25f)
             else -> fallbackBrightness
         }
         val nextSharpness = (15f + clamped * 65f).coerceIn(0f, 100f)

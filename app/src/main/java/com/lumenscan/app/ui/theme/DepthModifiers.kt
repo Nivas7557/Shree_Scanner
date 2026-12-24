@@ -44,22 +44,23 @@ fun Modifier.embeddedWell(
             val r = cornerRadius.toPx()
             val cr = CornerRadius(r, r)
 
-            val fillTop = tint?.copy(alpha = if (darkTheme) 0.18f else 0.12f)
+            val fillTop = tint?.copy(alpha = if (darkTheme) 0.22f else 0.14f)
                 ?: if (gradientEnabled) {
-                    palette.surfaceVariant.copy(alpha = if (darkTheme) 0.56f else 0.58f)
-                } else {
                     palette.surfaceVariant.copy(alpha = if (darkTheme) 0.72f else 0.76f)
+                } else {
+                    palette.surfaceVariant.copy(alpha = if (darkTheme) 0.84f else 0.88f)
                 }
-            val fillBottom = tint?.copy(alpha = if (darkTheme) 0.10f else 0.06f)
+            val fillBottom = tint?.copy(alpha = if (darkTheme) 0.14f else 0.08f)
                 ?: if (gradientEnabled) {
-                    palette.surfaceBase.copy(alpha = if (darkTheme) 0.42f else 0.44f)
+                    palette.surfaceBase.copy(alpha = if (darkTheme) 0.62f else 0.68f)
                 } else {
-                    palette.surfaceVariant.copy(alpha = if (darkTheme) 0.72f else 0.76f)
+                    palette.surfaceVariant.copy(alpha = if (darkTheme) 0.84f else 0.88f)
                 }
 
             val fillBrush = Brush.verticalGradient(listOf(fillTop, fillBottom))
-            val borderColor = accentBorder?.copy(alpha = if (darkTheme) 0.42f else 0.34f)
-                ?: palette.rimTop.copy(alpha = if (darkTheme) 0.16f else 0.32f)
+            //eng Use subtle accent-tinted hairline border on light themes so inset inputs read cleanly.
+            val borderColor = accentBorder?.copy(alpha = if (darkTheme) 0.46f else 0.38f)
+                ?: if (darkTheme) palette.rimTop.copy(alpha = 0.22f) else palette.accent.copy(alpha = 0.16f)
             val strokePx = strokeWidth.toPx()
 
             onDrawBehind {
@@ -102,25 +103,26 @@ fun Modifier.raisedBevel(
             val cr = CornerRadius(r, r)
             val strokePx = borderWidth.toPx()
 
-            val bodyTop = topColor?.copy(alpha = topColor.alpha.coerceAtMost(if (darkTheme) 0.88f else 0.90f))
+            //eng Higher surface opacity and sharper hairline border give cards crisp flatbed-studio definition.
+            val bodyTop = topColor?.copy(alpha = topColor.alpha.coerceAtMost(if (darkTheme) 0.94f else 0.97f))
                 ?: if (gradientEnabled) {
-                    palette.panelTop.copy(alpha = if (darkTheme) 0.76f else 0.82f)
+                    palette.panelTop.copy(alpha = if (darkTheme) 0.92f else 0.96f)
                 } else {
-                    palette.surfaceBase.copy(alpha = 0.94f)
+                    palette.surfaceBase.copy(alpha = 0.98f)
                 }
-            val bodyBottom = bottomColor?.copy(alpha = bottomColor.alpha.coerceAtMost(if (darkTheme) 0.82f else 0.80f))
+            val bodyBottom = bottomColor?.copy(alpha = bottomColor.alpha.coerceAtMost(if (darkTheme) 0.90f else 0.94f))
                 ?: if (gradientEnabled) {
-                    palette.panelBottom.copy(alpha = if (darkTheme) 0.68f else 0.70f)
+                    palette.panelBottom.copy(alpha = if (darkTheme) 0.87f else 0.91f)
                 } else {
-                    palette.surfaceBase.copy(alpha = 0.94f)
+                    palette.surfaceBase.copy(alpha = 0.98f)
                 }
 
             val bodyBrush = Brush.verticalGradient(listOf(bodyTop, bodyBottom))
 
-            val rimTopColor = accentRim?.copy(alpha = if (darkTheme) 0.36f else 0.48f)
-                ?: palette.rimTop.copy(alpha = if (darkTheme) 0.20f else 0.50f)
-            val rimBottomColor = accentRim?.copy(alpha = if (darkTheme) 0.12f else 0.16f)
-                ?: palette.rimBottom.copy(alpha = if (darkTheme) 0.10f else 0.18f)
+            val rimTopColor = accentRim?.copy(alpha = if (darkTheme) 0.38f else 0.24f)
+                ?: if (darkTheme) palette.rimTop.copy(alpha = 0.28f) else palette.accent.copy(alpha = 0.16f)
+            val rimBottomColor = accentRim?.copy(alpha = if (darkTheme) 0.16f else 0.14f)
+                ?: if (darkTheme) palette.rimBottom.copy(alpha = 0.16f) else palette.accent.copy(alpha = 0.12f)
             val rimBrush = Brush.verticalGradient(listOf(rimTopColor, rimBottomColor))
 
             onDrawBehind {
@@ -212,23 +214,23 @@ fun Modifier.floatingGlassDock(
             val r = cornerRadius.toPx()
             val cr = CornerRadius(r, r)
             val top = fillTop ?: if (gradientEnabled) {
-                palette.panelTop.copy(alpha = if (darkTheme) 0.90f else 0.93f)
+                palette.panelTop.copy(alpha = if (darkTheme) 0.94f else 0.97f)
             } else {
-                palette.surfaceBase.copy(alpha = 0.96f)
+                palette.surfaceBase.copy(alpha = 0.99f)
             }
             val bottom = fillBottom ?: if (gradientEnabled) {
-                palette.panelBottom.copy(alpha = if (darkTheme) 0.94f else 0.88f)
+                palette.panelBottom.copy(alpha = if (darkTheme) 0.96f else 0.94f)
             } else {
-                palette.surfaceBase.copy(alpha = 0.96f)
+                palette.surfaceBase.copy(alpha = 0.99f)
             }
             val fillBrush = Brush.verticalGradient(listOf(top, bottom))
             val rimBrush = Brush.verticalGradient(
                 listOf(
-                    if (darkTheme) palette.rimTop.copy(alpha = 0.36f) else Color.White.copy(alpha = 0.78f),
-                    resolvedAccent.copy(alpha = if (darkTheme) 0.20f else 0.16f)
+                    if (darkTheme) palette.rimTop.copy(alpha = 0.42f) else resolvedAccent.copy(alpha = 0.22f),
+                    resolvedAccent.copy(alpha = if (darkTheme) 0.24f else 0.18f)
                 )
             )
-            val strokePx = 0.6.dp.toPx()
+            val strokePx = 0.75.dp.toPx()
             onDrawBehind {
                 drawRoundRect(brush = fillBrush, cornerRadius = cr)
                 drawRoundRect(
@@ -257,9 +259,9 @@ fun EmbeddedGrooveDivider(
     Spacer(
         modifier = modifier
             .fillMaxWidth()
-            .height(0.65.dp)
+            .height(0.75.dp)
             .drawWithCache {
-                val color = palette.accent.copy(alpha = if (darkTheme) 0.16f else 0.14f)
+                val color = palette.accent.copy(alpha = if (darkTheme) 0.22f else 0.18f)
                 val fadeBrush = Brush.horizontalGradient(
                     colors = listOf(Color.Transparent, color, color, Color.Transparent)
                 )

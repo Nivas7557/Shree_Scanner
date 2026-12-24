@@ -118,13 +118,30 @@ object ScanStorage {
         }
     }
 
+    @Volatile
+    private var cachedPublicStorageWritable: Boolean = false
+
+    @Volatile
+    private var lastPublicStorageCheckMs: Long = 0L
+
+    //eng Cache public storage writability for 2 seconds to avoid repeated mkdirs/canWrite disk I/O during listing or saves.
     fun isUsingPublicStorage(context: Context): Boolean {
-        if (!canUsePublicStorage(context)) return false
+        if (!canUsePublicStorage(context)) {
+            cachedPublicStorageWritable = false
+            return false
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastPublicStorageCheckMs < 2000L) {
+            return cachedPublicStorageWritable
+        }
         val root = publicStorageRoot(context)
-        return runCatching {
+        val writable = runCatching {
             if (!root.exists()) root.mkdirs()
             root.exists() && root.isDirectory && root.canWrite()
         }.getOrDefault(false)
+        cachedPublicStorageWritable = writable
+        lastPublicStorageCheckMs = now
+        return writable
     }
 
     private fun indexRoot(context: Context): File =
@@ -209,13 +226,20 @@ object ScanStorage {
      * when visible public storage is active, otherwise falls back to app-internal storage.
      * Final exports/shares encode to optimized JPEG on demand via PdfUtils so intermediate edits never suffer JPEG loss.
      */
+    //eng Save raw captures or quality>=100 as lossless PNG; honor quality<100 for processed pages as compact high-clarity JPEG.
     fun saveBitmapFile(context: Context, prefix: String, bitmap: Bitmap, quality: Int = 100): String {
-        // Defensive check: prevent crash if bitmap was recycled on a background thread
         if (bitmap.isRecycled) return ""
-        val dir = if (isRawFileName(prefix)) rawImagesDir(context) else processedImagesDir(context)
-        val file = File(dir, "${prefix}_${System.currentTimeMillis()}_${(1000..9999).random()}.png")
+        val isRaw = isRawFileName(prefix)
+        val usePng = isRaw || quality >= 100
+        val ext = if (usePng) "png" else "jpg"
+        val dir = if (isRaw) rawImagesDir(context) else processedImagesDir(context)
+        val file = File(dir, "${prefix}_${System.currentTimeMillis()}_${(1000..9999).random()}.$ext")
         FileOutputStream(file).use { fos ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+            if (usePng) {
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+            } else {
+                bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(70, 99), fos)
+            }
         }
         if (isUsingPublicStorage(context)) {
             notifyMediaScanner(context, listOf(file.absolutePath))
@@ -256,12 +280,21 @@ object ScanStorage {
             )
         }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
         val matrix = Matrix()
+        //eng Support all 8 EXIF orientations including transpose and transverse.
         when (orientation) {
             ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
             ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
             ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
             ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
             else -> return decoded
         }
         val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
@@ -273,6 +306,12 @@ object ScanStorage {
     fun cleanupOrphanedImages(context: Context): Int =
         cleanupOrphanedImagesWithBytes(context).first
 
+    //eng Normalize file paths for reliable reference matching across Raw/, Scans/, and sandbox directories.
+    private fun normalizedPathKey(path: String): String {
+        if (path.isBlank()) return ""
+        return runCatching { File(path).canonicalPath }.getOrElse { File(path).absolutePath }
+    }
+
     fun cleanupOrphanedImagesWithBytes(context: Context): Pair<Int, Long> {
         val candidateDirs = if (isUsingPublicStorage(context)) {
             listOf(rawImagesDir(context), processedImagesDir(context))
@@ -282,13 +321,13 @@ object ScanStorage {
         val referenced = HashSet<String>()
         loadLibrary(context).forEach { doc ->
             doc.pages.forEach { p ->
-                referenced.add(File(p.sourcePath).name)
-                referenced.add(File(p.processedPath).name)
+                normalizedPathKey(p.sourcePath).takeIf { it.isNotEmpty() }?.let(referenced::add)
+                normalizedPathKey(p.processedPath).takeIf { it.isNotEmpty() }?.let(referenced::add)
             }
         }
         loadDraft(context)?.pages?.forEach { p ->
-            referenced.add(File(p.sourcePath).name)
-            referenced.add(File(p.processedPath).name)
+            normalizedPathKey(p.sourcePath).takeIf { it.isNotEmpty() }?.let(referenced::add)
+            normalizedPathKey(p.processedPath).takeIf { it.isNotEmpty() }?.let(referenced::add)
         }
         val safeCutoffMs = System.currentTimeMillis() - 10L * 60L * 1000L
         var deleted = 0
@@ -296,7 +335,8 @@ object ScanStorage {
         candidateDirs.forEach { imgDir ->
             if (!imgDir.exists() || !imgDir.isDirectory) return@forEach
             imgDir.listFiles()?.forEach { file ->
-                if (file.isFile && file.lastModified() < safeCutoffMs && file.name !in referenced) {
+                val key = normalizedPathKey(file.absolutePath)
+                if (file.isFile && file.lastModified() < safeCutoffMs && key !in referenced) {
                     val size = file.length()
                     if (file.delete()) {
                         deleted++
@@ -552,23 +592,24 @@ object ScanStorage {
         remainingDocs: List<SavedDocument>
     ) {
         if (removedDocs.isEmpty()) return
+        //eng Compare full canonical paths rather than bare filenames to avoid false matches across folders.
         val stillReferenced = HashSet<String>()
         remainingDocs.forEach { doc ->
             doc.pages.forEach { p ->
-                stillReferenced.add(File(p.sourcePath).name)
-                stillReferenced.add(File(p.processedPath).name)
+                normalizedPathKey(p.sourcePath).takeIf { it.isNotEmpty() }?.let(stillReferenced::add)
+                normalizedPathKey(p.processedPath).takeIf { it.isNotEmpty() }?.let(stillReferenced::add)
             }
         }
         loadDraft(context)?.pages?.forEach { p ->
-            stillReferenced.add(File(p.sourcePath).name)
-            stillReferenced.add(File(p.processedPath).name)
+            normalizedPathKey(p.sourcePath).takeIf { it.isNotEmpty() }?.let(stillReferenced::add)
+            normalizedPathKey(p.processedPath).takeIf { it.isNotEmpty() }?.let(stillReferenced::add)
         }
         removedDocs.forEach { removed ->
             removed.pages.forEach { page ->
                 val src = File(page.sourcePath)
                 val proc = File(page.processedPath)
-                if (src.name !in stillReferenced) runCatching { src.delete() }
-                if (proc.name !in stillReferenced) runCatching { proc.delete() }
+                if (normalizedPathKey(src.absolutePath) !in stillReferenced) runCatching { src.delete() }
+                if (normalizedPathKey(proc.absolutePath) !in stillReferenced) runCatching { proc.delete() }
             }
         }
     }

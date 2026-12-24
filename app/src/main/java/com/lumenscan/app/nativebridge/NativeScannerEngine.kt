@@ -177,10 +177,13 @@ object NativeScannerEngine {
         packageName: String
     ): Boolean
 
-    // Scores a single bitmap using C++ native optical quality metrics
+    //eng Scores a single bitmap using C++ native optical quality metrics, or pure-Kotlin fallback when .so is unavailable.
     fun assessFrameQuality(bitmap: Bitmap): FrameQualityMetrics {
-        if (!isLoaded || bitmap.isRecycled) {
+        if (bitmap.isRecycled) {
             return FrameQualityMetrics(0.45f, 0.12f, 0.60f, 0f, 0.50f)
+        }
+        if (!isLoaded) {
+            return FlatbedFallbackEngine.assessFrameQuality(bitmap)
         }
         val rgba = ensureArgb8888(bitmap)
         val raw = try {
@@ -229,13 +232,15 @@ object NativeScannerEngine {
         return bestBmp to bestMetrics
     }
 
-    // Runs multi-threaded C++ denoising & stroke crispness polish without changing geometry
+    //eng Runs multi-threaded C++ denoising & stroke crispness polish (or pure-Kotlin unsharp fallback when .so is absent).
     fun enhanceCapturedBitmap(source: Bitmap, sharpness: Float = 24f): Bitmap {
         if (source.isRecycled) return source
+        //eng Preserve release integrity seal check even in pure-Kotlin fallback mode.
+        if (isSealBroken) return source.copy(Bitmap.Config.ARGB_8888, false)
         val rgba = ensureArgb8888(source)
         return try {
             if (!isLoaded) {
-                return rgba.copy(Bitmap.Config.ARGB_8888, false)
+                return FlatbedFallbackEngine.enhanceCapturedBitmap(rgba, sharpness)
             }
             val out = Bitmap.createBitmap(rgba.width, rgba.height, Bitmap.Config.ARGB_8888)
             nativeEnhanceCapturedBitmap(rgba, sharpness, out)
@@ -329,10 +334,10 @@ object NativeScannerEngine {
         return mesh
     }
 
-    // Runs fast native visual document analysis (ruled grid tables, official stamps/seals, document class)
+    //eng Runs fast native visual document analysis (or pure-Kotlin paper/ink classifier when .so is absent).
     fun analyzeDocumentVisuals(bitmap: Bitmap): DocumentVisualAnalysis {
         if (!isLoaded) {
-            return DocumentVisualAnalysis(0, FilterMode.PRINTER, 0.78f, 0f, emptyList(), emptyList())
+            return FlatbedFallbackEngine.analyzeDocumentVisuals(bitmap)
         }
         val rgba = ensureArgb8888(bitmap)
         val raw = try {
@@ -486,9 +491,9 @@ object NativeScannerEngine {
         )
     }
 
-    // Runs C++ hybrid AI paper detection + per-side straight-vs-curve classifier -> Smart Adaptive EdgeMesh
+    //eng Runs C++ hybrid AI paper detection (or pure-Kotlin bright-sheet edge fallback when .so is absent).
     fun detectEdges(bitmap: Bitmap, neuralMask: NeuralMaskResult? = null): EdgeMesh {
-        if (!isLoaded) return EdgeMesh.default8Point()
+        if (!isLoaded) return FlatbedFallbackEngine.detectEdges(bitmap)
         val rgba = ensureArgb8888(bitmap)
         val raw = try {
             nativeDetectEdges(
@@ -656,8 +661,12 @@ object NativeScannerEngine {
         edgeDirX: Float = 0f,
         edgeDirY: Float = 0f
     ): MagnetSnapResult {
-        if (!isLoaded || normX < 0.01f || normX > 0.99f || normY < 0.01f || normY > 0.99f) {
+        if (normX < 0.01f || normX > 0.99f || normY < 0.01f || normY > 0.99f) {
             return MagnetSnapResult(normX, normY, 0f, 0f)
+        }
+        //eng Use pure-Kotlin gradient peak snapping when the native .so library is not loaded.
+        if (!isLoaded) {
+            return FlatbedFallbackEngine.snapPointToEdge(bitmap, normX, normY, radiusNorm, handleType)
         }
         val rgba = ensureArgb8888(bitmap)
         try {
@@ -830,8 +839,20 @@ object NativeScannerEngine {
         val safeMesh = if (mesh.corners.size == 4) mesh else EdgeMesh.default8Point()
         val rgba = ensureArgb8888(source)
         return try {
-            if (!isLoaded || isSealBroken) {
+            //eng Keep tamper-proof seal enforcement active for both native C++ and Kotlin fallback pipelines.
+            if (isSealBroken) {
                 return rgba.copy(Bitmap.Config.ARGB_8888, false)
+            }
+            if (!isLoaded) {
+                return FlatbedFallbackEngine.warpAndFilter(
+                    source = rgba,
+                    mesh = safeMesh,
+                    filterCode = filterCode,
+                    brightness = brightness,
+                    contrast = contrast,
+                    sharpness = sharpness,
+                    maxOutputDim = maxOutputDim
+                )
             }
             val sw = rgba.width.toFloat()
             val sh = rgba.height.toFloat()

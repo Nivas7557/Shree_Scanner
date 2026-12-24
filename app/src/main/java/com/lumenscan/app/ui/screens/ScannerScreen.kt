@@ -384,21 +384,37 @@ fun ScannerScreen(
             return@LaunchedEffect
         }
         while (true) {
-            delay(750L)
-            if (isCapturing || mlKitBusy) continue
+            //eng Use a gentler polling cadence when running without native .so to avoid main-thread PreviewView.bitmap stalls.
+            delay(if (NativeScannerEngine.isLoaded) 1100L else 1500L)
+            if (isCapturing || mlKitBusy || isScreenDisposed) continue
             val frameBmp = runCatching { previewView.bitmap }.getOrNull() ?: continue
             mlKitBusy = true
             val (refinedCorners, metrics) = withContext(Dispatchers.Default) {
                 try {
-                    val qMetrics = NativeScannerEngine.assessFrameQuality(frameBmp)
-                    val mask = NeuralDocumentSegmenter.segmentDocumentMask(frameBmp)
-                    val corners = if (mask != null) {
-                        val mesh = NativeScannerEngine.detectEdges(frameBmp, mask)
-                        if (mesh.corners.size == 4) mesh.corners else emptyList()
-                    } else {
-                        emptyList()
+                    //eng Downscale PreviewView snapshot immediately so quality + ML Kit checks finish quickly without memory spikes.
+                    val maxSide = max(frameBmp.width, frameBmp.height)
+                    val workBmp = if (maxSide > 480) {
+                        val s = 480f / maxSide.toFloat()
+                        Bitmap.createScaledBitmap(
+                            frameBmp,
+                            max(64, (frameBmp.width * s).roundToInt()),
+                            max(64, (frameBmp.height * s).roundToInt()),
+                            true
+                        )
+                    } else frameBmp
+                    try {
+                        val qMetrics = NativeScannerEngine.assessFrameQuality(workBmp)
+                        val mask = NeuralDocumentSegmenter.segmentDocumentMask(workBmp)
+                        val corners = if (mask != null) {
+                            val mesh = NativeScannerEngine.detectEdges(workBmp, mask)
+                            if (mesh.corners.size == 4) mesh.corners else emptyList()
+                        } else {
+                            emptyList()
+                        }
+                        corners to qMetrics
+                    } finally {
+                        if (workBmp !== frameBmp && !workBmp.isRecycled) workBmp.recycle()
                     }
-                    corners to qMetrics
                 } catch (_: Exception) {
                     emptyList<NormPoint>() to null
                 } finally {
@@ -467,7 +483,15 @@ fun ScannerScreen(
                             } else {
                                 val bytes = ByteArray(buffer.remaining())
                                 buffer.get(bytes)
+                                //eng Read JPEG bounds first and apply inSampleSize so 50MP+ sensors never spike RAM or trigger GC freezes.
+                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                                var sample = 1
+                                while (bounds.outWidth / sample > safetyMaxDim || bounds.outHeight / sample > safetyMaxDim) {
+                                    sample *= 2
+                                }
                                 val decodeOpts = BitmapFactory.Options().apply {
+                                    inSampleSize = sample
                                     inPreferredConfig = Bitmap.Config.ARGB_8888
                                 }
                                 val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
@@ -566,10 +590,12 @@ fun ScannerScreen(
                     }
                 }
 
-                // Multi-frame AI HQ+ burst for Single mode: snaps 2 frames and keeps the sharpest, lowest-noise winner in C++
+                //eng Only run 2-frame burst when native engine is active and light/sharpness warrants it, keeping shutter fast.
                 val useBurst = aiHqBurstEnabled &&
+                    NativeScannerEngine.isLoaded &&
                     currentMode == UnifiedCaptureMode.SINGLE &&
-                    lensFacing == CameraSelector.LENS_FACING_BACK
+                    lensFacing == CameraSelector.LENS_FACING_BACK &&
+                    (liveTelemetry.isLowLight || currentSharpness < 0.42f)
                 val finalBmp: Bitmap? = if (useBurst) {
                     val frame1 = captureSingleDecodedBitmap(cap, safetyCap)
                     val frame2 = if (frame1 != null) {
@@ -688,7 +714,15 @@ fun ScannerScreen(
                 .build()
 
             val telemetryCallback = Camera2HardwareManager.createCaptureCallback { telemetry ->
-                mainExecutor.execute { liveTelemetry = telemetry }
+                //eng Skip main-thread recomposition when AF state, OIS, and ISO range haven't meaningfully changed.
+                val prev = liveTelemetry
+                val changed = prev.afState != telemetry.afState ||
+                    prev.oisActive != telemetry.oisActive ||
+                    prev.isLowLight != telemetry.isLowLight ||
+                    abs(prev.iso - telemetry.iso) >= 50
+                if (changed && !isScreenDisposed) {
+                    mainExecutor.execute { if (!isScreenDisposed) liveTelemetry = telemetry }
+                }
             }
             val previewBuilder = Preview.Builder()
                 .setResolutionSelector(previewResolutionSelector)
@@ -702,10 +736,10 @@ fun ScannerScreen(
                 it.surfaceProvider = previewView.surfaceProvider
             }
 
-            // Max-quality still capture fed directly into lossless PNG internal storage & C++ pipeline
+            //eng Minimize shutter latency while maintaining crisp 96-quality JPEG capture for smooth fast scanning.
             val captureBuilder = ImageCapture.Builder()
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                .setJpegQuality(100)
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .setJpegQuality(96)
                 .setResolutionSelector(resolutionSelector)
             Camera2HardwareManager.applyHalCaptureOptions(
                 extender = Camera2Interop.Extender(captureBuilder),
@@ -731,6 +765,8 @@ fun ScannerScreen(
                         }
                         return@setAnalyzer
                     }
+                    //eng Skip Y-plane memory copy completely when native analyzer library is absent (eliminates wasted 1-2MB/frame churn).
+                    if (!NativeScannerEngine.isLoaded) return@setAnalyzer
                     lastFrameMs = now
                     val yPlane = proxy.planes.firstOrNull() ?: return@setAnalyzer
                     val buf = yPlane.buffer
@@ -746,7 +782,8 @@ fun ScannerScreen(
                         rowStride = yPlane.rowStride,
                         rotationDeg = proxy.imageInfo.rotationDegrees
                     )
-                    mainExecutor.execute { liveAnalysis = result }
+                    //eng Guard main-thread state update against updates arriving after composable disposal.
+                    mainExecutor.execute { if (!isScreenDisposed) liveAnalysis = result }
                 } finally {
                     proxy.close()
                 }
@@ -843,7 +880,8 @@ fun ScannerScreen(
                 analysisExecutor.shutdown()
                 captureExecutor.shutdown()
             }
-            idFrontBitmap?.let { if (!it.isRecycled) it.recycle() }
+            //eng Clear reference cleanly without prematurely recycling a bitmap Compose may still draw during exit transition.
+            idFrontBitmap = null
             batchQueue.forEach { item ->
                 if (!item.thumbnail.isRecycled) item.thumbnail.recycle()
                 runCatching { File(item.filePath).delete() }
@@ -987,6 +1025,12 @@ fun ScannerScreen(
             )
 
             // Smooth animated polygon edge overlay, ML Kit 850ms corner ripple, edge-aligned braces & alignment grid.
+            //eng Reuse Path and PathEffect instances across 60fps overlay frames to avoid continuous GC allocations & jitter.
+            val reusableQuadPath = remember { Path() }
+            val reusableBracePath = remember { Path() }
+            val roundedCornerPx = with(density) { 14.dp.toPx() }
+            val reusableRoundedEffect = remember(roundedCornerPx) { PathEffect.cornerPathEffect(roundedCornerPx) }
+
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1014,19 +1058,16 @@ fun ScannerScreen(
                 val p3 = Offset(animC3.x * size.width, animC3.y * size.height)
                 val corners = listOf(p0, p1, p2, p3)
 
-                val quadPath = Path().apply {
-                    moveTo(p0.x, p0.y)
-                    lineTo(p1.x, p1.y)
-                    lineTo(p2.x, p2.y)
-                    lineTo(p3.x, p3.y)
-                    close()
-                }
-                val roundedEffect = PathEffect.cornerPathEffect(14.dp.toPx())
+                reusableQuadPath.reset()
+                reusableQuadPath.moveTo(p0.x, p0.y)
+                reusableQuadPath.lineTo(p1.x, p1.y)
+                reusableQuadPath.lineTo(p2.x, p2.y)
+                reusableQuadPath.lineTo(p3.x, p3.y)
+                reusableQuadPath.close()
 
                 if (hasDoc) {
-                    drawPath(quadPath, color = edgeColor.copy(alpha = overlayFillAlpha))
+                    drawPath(reusableQuadPath, color = edgeColor.copy(alpha = overlayFillAlpha))
 
-                    // Subtle bilinear perspective guide inside the detected quad when locked.
                     if (isLocked || mlKitConfidenceActive) {
                         val sheenColor = edgeColor.copy(alpha = if (isLocked) 0.28f else 0.16f)
                         val strokeW = 1.dp.toPx()
@@ -1040,29 +1081,27 @@ fun ScannerScreen(
                         }
                     }
 
-                    // Soft outer glow + crisp corner-smoothed polygon stroke.
                     drawPath(
-                        quadPath,
+                        reusableQuadPath,
                         color = edgeColor.copy(alpha = 0.26f),
                         style = Stroke(
                             width = 7.5.dp.toPx(),
                             cap = StrokeCap.Round,
                             join = StrokeJoin.Round,
-                            pathEffect = roundedEffect
+                            pathEffect = reusableRoundedEffect
                         )
                     )
                     drawPath(
-                        quadPath,
+                        reusableQuadPath,
                         color = edgeColor,
                         style = Stroke(
                             width = 2.6.dp.toPx(),
                             cap = StrokeCap.Round,
                             join = StrokeJoin.Round,
-                            pathEffect = roundedEffect
+                            pathEffect = reusableRoundedEffect
                         )
                     )
 
-                    // Edge-aligned corner L-braces that follow the true perspective tilt of the document.
                     val braceLen = 22.dp.toPx()
                     val braceStroke = Stroke(width = 3.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                     fun drawEdgeBrace(origin: Offset, prev: Offset, next: Offset) {
@@ -1070,14 +1109,12 @@ fun ScannerScreen(
                         val dNext = hypot(next.x - origin.x, next.y - origin.y).coerceAtLeast(1f)
                         val lenPrev = min(braceLen, dPrev * 0.30f)
                         val lenNext = min(braceLen, dNext * 0.30f)
-                        val armA = Offset(origin.x + (prev.x - origin.x) / dPrev * lenPrev, origin.y + (prev.y - origin.y) / dPrev * lenPrev)
-                        val armB = Offset(origin.x + (next.x - origin.x) / dNext * lenNext, origin.y + (next.y - origin.y) / dNext * lenNext)
+                        reusableBracePath.reset()
+                        reusableBracePath.moveTo(origin.x + (prev.x - origin.x) / dPrev * lenPrev, origin.y + (prev.y - origin.y) / dPrev * lenPrev)
+                        reusableBracePath.lineTo(origin.x, origin.y)
+                        reusableBracePath.lineTo(origin.x + (next.x - origin.x) / dNext * lenNext, origin.y + (next.y - origin.y) / dNext * lenNext)
                         drawPath(
-                            Path().apply {
-                                moveTo(armA.x, armA.y)
-                                lineTo(origin.x, origin.y)
-                                lineTo(armB.x, armB.y)
-                            },
+                            reusableBracePath,
                             color = Color.White.copy(alpha = 0.92f),
                             style = braceStroke
                         )
@@ -1178,7 +1215,7 @@ fun ScannerScreen(
                         }
                         IconButton(
                             onClick = {
-                                if (!capturedFront.isRecycled) capturedFront.recycle()
+                                //eng Clear state first so Compose drops the ImageBitmap reference cleanly instead of throwing recycled-bitmap crash.
                                 idFrontBitmap = null
                             },
                             modifier = Modifier.minimumInteractiveComponentSize()

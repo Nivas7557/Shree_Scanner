@@ -1,73 +1,117 @@
 # ==============================================================================
-# LumenScan Build-Time Default Settings (app_defaults.txt)
+# LumenScan Interactive Build Defaults (app_defaults.txt)
 # ------------------------------------------------------------------------------
-# Edit any value below and rebuild the APK to change fresh-install defaults
-# and "Reset Preferences" factory defaults. Lines starting with '#' are ignored.
-# Blank values fall back safely to built-in defaults.
+# Change the value after '=' for any setting below and rebuild the APK.
+# These values become the fresh-install defaults and "Reset Preferences" defaults.
+#
+# HOW TO USE:
+#   - Read the numbered options shown in the '#' line above each setting.
+#   - Type your chosen option number after '=' on the next line.
+#   - Example:
+#       # Default Dark mode setting (1. OFF, 2. ON)
+#       Dark Mode = 2      <-- Turns Dark Mode ON
+#
+# Lines starting with '#' are comments and ignored during build.
+# Blank or invalid values safely fall back to the built-in defaults.
+# (Legacy keys like darkTheme=true / defaultFilter=PRINTER also remain supported.)
 # ==============================================================================
 
-# --- Theme & Appearance ---
-# false = Soft Light (zero eye strain), true = Studio Dark
-darkTheme=false
-# true = Multi-gradient ambient glass, false = Solid matte
-gradientThemesEnabled=true
-# Built-in theme ID (first 6 = Row 1, last 2 = Row 2):
-#   ROYAL_AMETHYST (Rose Velvet)
-#   LIQUID_GLASS   (Glacier Sky)
-#   NEON_CYBER     (Ocean Pulse)
-#   AURORA_EMERALD (Aurora Mint)
-#   SAND_LINEN     (Warm Linen)
-#   LAVENDER_MIST  (Lavender Mist)
-#   SUNSET_APRICOT (Sunset Apricot)
-#   MATCHA_STONE   (Matcha Stone)
-glossThemeStyle=ROYAL_AMETHYST
-# -1 = Use glossThemeStyle above, or 0..3 to launch directly with a customTheme slot
-activeCustomThemeSlot=-1
 
-# Optional pre-baked Custom DIY Theme slots (0..3)
+# ======================= THEME & APPEARANCE =======================
+
+# Default Dark mode setting (1. OFF - Soft Light, 2. ON - Studio Dark)
+# Example: Dark Mode = 2  (turns Dark Mode ON)
+Dark Mode = 1
+
+# Multi-gradient ambient glass themes (1. OFF - Solid Matte, 2. ON - Multi-Gradient Glass)
+Gradient Themes = 2
+
+# Built-in Theme Style (Row 1: 1..6, Row 2: 7..8):
+# (1. Rose Velvet / ROYAL_AMETHYST, 2. Glacier Sky / LIQUID_GLASS, 3. Ocean Pulse / NEON_CYBER,
+#  4. Aurora Mint / AURORA_EMERALD, 5. Warm Linen / SAND_LINEN, 6. Lavender Mist / LAVENDER_MIST,
+#  7. Sunset Apricot / SUNSET_APRICOT, 8. Matcha Stone / MATCHA_STONE)
+Theme Style = 1
+
+# Startup Custom DIY Theme Slot (0. Use Theme Style above, 1. Custom Theme 1, 2. Custom Theme 2, 3. Custom Theme 3, 4. Custom Theme 4)
+Active Custom Theme = 0
+
+# Optional pre-baked Custom DIY Themes (1..4)
 # Format: Name|#PRIMARY|#SECONDARY|#TERTIARY|softness(0.0..1.0)
-# Example: Ocean Peach|#0D9488|#F59E0B|#EC4899|0.55
-customTheme0=
-customTheme1=
-customTheme2=
-customTheme3=
+# Example: Custom Theme 1 = Ocean Peach|#0D9488|#F59E0B|#EC4899|0.55
+Custom Theme 1 =
+Custom Theme 2 =
+Custom Theme 3 =
+Custom Theme 4 =
 
-# --- Capture & Scan Engine ---
-# Filter options: PRINTER, MAGIC, BW, GRAYSCALE, ECO, ORIGINAL
-defaultFilter=PRINTER
-flatbedDewarp=true
-autoDetectEdges=false
-magnetSnapEnabled=true
-# Leave empty to automatically pick the device's crisp 2nd-highest rear camera MP
-captureResolutionId=
 
-# --- Page Setup & Export ---
-# PDF quality options: HIGH, MEDIUM, COMPACT
-defaultQuality=HIGH
-# Page size options: AUTO, A4, LETTER, LEGAL
-pageSize=A4
-# Orientation options: AUTO, PORTRAIT, LANDSCAPE
-pageOrientation=AUTO
-# Margin options: BORDERLESS, NARROW, STANDARD
-pageMargin=NARROW
+# ======================= CAPTURE & SCAN ENGINE =======================
 
-# --- Naming & Watermark ---
-defaultDocPrefix=Scanned Document
-defaultWatermark=
+# Default scan filter:
+# (1. Printer Pro / PRINTER, 2. Magic Color / MAGIC, 3. B&W Crisp / BW, 4. Grayscale / GRAYSCALE, 5. Ink Saver / ECO, 6. Original / ORIGINAL)
+Default Filter = 1
 
-# --- Library, Groups & Storage ---
-# Comma-separated initial custom groups (system tabs Important/All/Short-Term are automatic)
-customFolders=Imports
-# Days before Expiry Bin permanently deletes trashed scans (0 = Manual / Never auto-delete)
-binValidityDays=30
-libraryGridView=false
-expiryRemindersEnabled=false
+# Flatbed book/page curve flattening & dewarp (1. OFF, 2. ON)
+Flatbed Dewarp = 2
 
-# --- Vault & Security ---
-importantLockEnabled=false
+# Auto-detect document edges in live camera view (1. OFF, 2. ON)
+Auto Detect Edges = 1
 
-# --- App Updates ---
-# Options: STABLE, BETA, OFF
-updateChannel=STABLE
-# Optional GitHub repository slug (e.g. owner/repo)
-updateRepoSlug=
+# Magnetic corner snap while adjusting crop handles (1. OFF, 2. ON)
+Magnet Snap = 2
+
+# Default camera resolution ID (leave empty for Auto crisp 2nd-highest rear camera MP)
+Capture Resolution =
+
+
+# ======================= PAGE SETUP & EXPORT =======================
+
+# Default PDF export quality (1. HIGH, 2. MEDIUM, 3. COMPACT)
+PDF Quality = 1
+
+# Default PDF page size (1. AUTO, 2. A4, 3. LETTER, 4. LEGAL)
+Page Size = 2
+
+# Default PDF page orientation (1. AUTO, 2. PORTRAIT, 3. LANDSCAPE)
+Page Orientation = 1
+
+# Default PDF page margin (1. BORDERLESS, 2. NARROW, 3. STANDARD)
+Page Margin = 2
+
+
+# ======================= NAMING & WATERMARK =======================
+
+# Default filename prefix for newly saved scans
+Document Prefix = Scanned Document
+
+# Default watermark text (leave empty for no watermark)
+Default Watermark =
+
+
+# ======================= LIBRARY, GROUPS & STORAGE =======================
+
+# Comma-separated initial custom folders (Important / All / Short-Term tabs are automatic)
+Custom Folders = Imports
+
+# Days before Expiry Bin permanently deletes trashed scans (0 = Never auto-delete, or enter 1..365)
+Bin Validity Days = 30
+
+# Default Library layout (1. List View, 2. Grid View)
+Library Layout = 1
+
+# Expiry reminder notifications for Short-Term scans (1. OFF, 2. ON)
+Expiry Reminders = 1
+
+
+# ======================= VAULT & SECURITY =======================
+
+# Biometric/PIN lock for Important Vault tab (1. OFF, 2. ON)
+Important Vault Lock = 1
+
+
+# ======================= APP UPDATES =======================
+
+# Default update channel (1. STABLE, 2. BETA, 3. OFF)
+Update Channel = 1
+
+# Optional GitHub repository slug for update checks (example: owner/repo, leave empty to disable)
+Update Repo Slug =

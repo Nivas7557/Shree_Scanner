@@ -100,12 +100,21 @@ object PdfUtils {
         } ?: return null
 
         val matrix = Matrix()
+        //eng Handle all 8 EXIF orientations including transpose and transverse so scans never import sideways or mirrored.
         when (orientation) {
             ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
             ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
             ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
             ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
             else -> return decoded
         }
 
@@ -343,20 +352,31 @@ object PdfUtils {
         var appliedQ = options.qualityPercent
         var longEdge = 0
 
+        //eng Decode at 1400px for responsive real-time slider size estimates and extrapolate up to full resolution.
         pages.forEachIndexed { idx, page ->
-            val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 3200) ?: return@forEachIndexed
+            val raw = ScanStorage.decodeSampledBitmap(page.processedPath, 1400) ?: return@forEachIndexed
             try {
+                val origOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(page.processedPath, origOpts)
+                val fullLong = max(origOpts.outWidth, origOpts.outHeight).coerceAtLeast(max(raw.width, raw.height))
+                val sampleLong = max(raw.width, raw.height).coerceAtLeast(1)
+                val areaFactor = if (options.targetMaxBytes > 0L) 1.0f else {
+                    val ratio = (fullLong.toFloat() / sampleLong.toFloat()).coerceIn(1f, 2.3f)
+                    (ratio * ratio).coerceAtMost(3.2f)
+                }
+
                 val optPdf = optimizeBitmapMaxClarity(raw, options.qualityPercent, pdfBudgetPerPage, options.watermarkText)
-                totalPdfJpegBytes += optPdf.bytes.size
+                val scaledPdfSize = if (options.targetMaxBytes > 0L) optPdf.bytes.size.toLong() else (optPdf.bytes.size * areaFactor).toLong()
+                totalPdfJpegBytes += scaledPdfSize
                 if (idx == 0) {
                     appliedQ = optPdf.appliedQuality
-                    longEdge = max(optPdf.width, optPdf.height)
+                    longEdge = if (options.targetMaxBytes > 0L) max(optPdf.width, optPdf.height) else fullLong
                 }
-                if (pdfBudgetPerPage == jpgBudgetPerPage) {
-                    totalJpgBytes += optPdf.bytes.size
+                totalJpgBytes += if (pdfBudgetPerPage == jpgBudgetPerPage) {
+                    scaledPdfSize
                 } else {
                     val optJpg = optimizeBitmapMaxClarity(raw, options.qualityPercent, jpgBudgetPerPage, options.watermarkText)
-                    totalJpgBytes += optJpg.bytes.size
+                    if (options.targetMaxBytes > 0L) optJpg.bytes.size.toLong() else (optJpg.bytes.size * areaFactor).toLong()
                 }
             } finally {
                 raw.recycle()
@@ -404,16 +424,23 @@ object PdfUtils {
             onProgress = onProgress
         )
 
-        // Exact verification pass: if PDF container wrapper pushed slightly over targetMaxBytes, tighten 12% and rebuild
-        if (options.targetMaxBytes > 0L && file.length() > options.targetMaxBytes && initialBudgetPerPage > 14_000L) {
-            val ratio = (options.targetMaxBytes.toFloat() / max(1L, file.length()).toFloat()) * 0.90f
-            val tightenedBudget = max(10_000L, (initialBudgetPerPage * ratio).toLong())
+        //eng Run up to 3 adaptive budget-tightening passes (accounting for optional PDF encryption overhead) to hit targetMaxBytes reliably.
+        var currentBudget = initialBudgetPerPage
+        val encryptOverhead = if (options.pdfPassword.isNotBlank()) 1024L else 0L
+        val effectiveTarget = if (options.targetMaxBytes > 0L) (options.targetMaxBytes - encryptOverhead).coerceAtLeast(12_000L) else 0L
+        var pass = 0
+        while (effectiveTarget > 0L && file.length() > effectiveTarget && currentBudget > 10_000L && pass < 3) {
+            pass++
+            val ratio = (effectiveTarget.toFloat() / max(1L, file.length()).toFloat()) * 0.90f
+            val nextBudget = max(10_000L, (currentBudget * ratio).toLong())
+            if (nextBudget >= currentBudget) break
+            currentBudget = nextBudget
             file = buildPdfWithOptimizer(
                 context = context,
                 pages = pages,
                 title = title,
                 qualityPercent = options.qualityPercent,
-                budgetPerPage = tightenedBudget,
+                budgetPerPage = currentBudget,
                 pageSetup = pageSetup,
                 watermarkText = options.watermarkText,
                 searchablePdf = options.searchablePdf,
@@ -422,7 +449,7 @@ object PdfUtils {
             )
         }
 
-        // Export-time Standard PDF 1.4 RC4-128 password encryption (zero external libraries)
+        //eng Apply optional Standard PDF 1.4 password encryption after size optimization.
         if (options.pdfPassword.isNotBlank()) {
             PdfEncryptor.encryptPdfFile(file, options.pdfPassword)
         }
@@ -536,7 +563,8 @@ object PdfUtils {
         includePageNumbers: Boolean = false,
         onProgress: ((current: Int, total: Int) -> Unit)? = null
     ): File {
-        val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
+        //eng Always route PDF exports through ScanStorage.exportCacheDir so public/sandbox storage rules stay consistent.
+        val outDir = ScanStorage.exportCacheDir(context).apply { mkdirs() }
         val appFolder = AppConstants.folderName(context)
         val safeName = sanitizeFilename(title, "$appFolder-Document")
         val outFile = File(outDir, "$safeName.pdf")
@@ -641,15 +669,17 @@ object PdfUtils {
                 val contentBuilder = StringBuilder(256)
                 contentBuilder.append("1 1 1 rg 0 0 $pageW $pageH re f\n")
 
-                // Invisible selectable/searchable OCR text layer using PDF Text Rendering Mode 3 (3 Tr)
+                //eng Map invisible OCR text boxes using each word's OCR source image dimensions so 2400px OCR aligns cleanly over 3200px PDF pages.
                 val words = ocrBoxesPerPage.getOrNull(index).orEmpty()
                 if (words.isNotEmpty() && rawW > 0f && rawH > 0f) {
-                    val sx = destRect.width() / rawW
-                    val sy = destRect.height() / rawH
                     contentBuilder.append("BT 3 Tr\n")
                     for (w in words) {
                         val safeText = escapePdfAscii(w.text).trim()
                         if (safeText.isEmpty()) continue
+                        val coordW = if (w.sourceWidth > 0) w.sourceWidth.toFloat() else rawW
+                        val coordH = if (w.sourceHeight > 0) w.sourceHeight.toFloat() else rawH
+                        val sx = destRect.width() / coordW
+                        val sy = destRect.height() / coordH
                         val hPts = max(5.5f, (w.bottom - w.top) * sy * 0.86f)
                         val targetW = max(2f, (w.right - w.left) * sx)
                         val approxWidth = max(1f, safeText.length * hPts * 0.52f)
@@ -753,7 +783,8 @@ object PdfUtils {
         options: ExportOptions,
         onProgress: ((current: Int, total: Int) -> Unit)? = null
     ): List<File> {
-        val outDir = File(context.cacheDir, "exports/jpg").apply { mkdirs() }
+        //eng Route exported JPGs through ScanStorage.exportCacheDir for unified cleanup and storage behavior.
+        val outDir = File(ScanStorage.exportCacheDir(context), "jpg").apply { mkdirs() }
         val safeName = sanitizeFilename(title, AppConstants.folderName(context))
         val files = mutableListOf<File>()
         val targetBytes = if (options.targetMaxBytes > 0L) (options.targetMaxBytes * 97L) / 100L else 0L
@@ -783,7 +814,8 @@ object PdfUtils {
         options: ExportOptions,
         onProgress: ((current: Int, total: Int) -> Unit)? = null
     ): File {
-        val outDir = File(context.cacheDir, "exports/zip").apply { mkdirs() }
+        //eng Route exported ZIP archives through ScanStorage.exportCacheDir for unified cleanup and storage behavior.
+        val outDir = File(ScanStorage.exportCacheDir(context), "zip").apply { mkdirs() }
         val safeName = sanitizeFilename(title, AppConstants.folderName(context))
         val zipFile = File(outDir, "${safeName}_JPGs.zip")
         val targetBytes = if (options.targetMaxBytes > 0L) (options.targetMaxBytes * 97L) / 100L else 0L
@@ -944,8 +976,9 @@ object PdfUtils {
                 raw.recycle()
             }
 
-            val suffix = if (pages.size > 1) "_P${idx + 1}" else ""
-            val displayName = "${safeName}${suffix}_${System.currentTimeMillis() % 10000}.jpg"
+            //eng Use full epoch timestamp + zero-padded page number to prevent filename collisions and keep gallery sorting stable.
+            val pageTag = if (pages.size > 1) "_P${String.format(Locale.US, "%02d", idx + 1)}" else ""
+            val displayName = "${safeName}${pageTag}_${System.currentTimeMillis()}.jpg"
 
             val written = runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

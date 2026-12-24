@@ -820,7 +820,11 @@ object MegaCloudService {
      * Challenge header: "1:<easiness>:<timestamp>:<token>"
      * Returns: "1:<token>:<cash>"
      */
-    internal fun solveHashcashChallenge(challengeHeader: String): String? {
+    //eng Checks optional cancellation predicate and thread interrupt every 256 iterations so login cancellation stops hashing immediately.
+    internal fun solveHashcashChallenge(
+        challengeHeader: String,
+        isCancelled: () -> Boolean = { false }
+    ): String? {
         return runCatching {
             val parts = challengeHeader.trim().split(":")
             if (parts.size < 4) return null
@@ -850,6 +854,9 @@ object MegaCloudService {
             val md = MessageDigest.getInstance("SHA-256")
             val maxIterations = 2_000_000
             for (counter in 0 until maxIterations) {
+                if ((counter and 0xFF) == 0 && (isCancelled() || Thread.currentThread().isInterrupted)) {
+                    return null
+                }
                 buf[0] = (counter ushr 24).toByte()
                 buf[1] = (counter ushr 16).toByte()
                 buf[2] = (counter ushr 8).toByte()

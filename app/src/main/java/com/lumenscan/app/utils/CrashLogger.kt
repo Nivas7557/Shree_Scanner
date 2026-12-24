@@ -427,12 +427,14 @@ object CrashLogger {
      * Optional serverless webhook delivery for builds compiled with REPORT_WEBHOOK_URL CI secret
      * (e.g., Cloudflare Worker / Pipedream forwarding crash or tamper alerts to GitHub Issues).
      */
+    //eng Respect user privacy: auto-webhook sends diagnostics only when explicitly opted in via AppPreferences.
     fun sendWebhookReportAsync(
         context: Context,
         eventType: String,
         title: String,
         details: String
     ) {
+        if (!AppPreferences.isAutoCrashWebhookEnabled(context)) return
         val webhookUrl = runCatching {
             context.getString(R.string.report_webhook_url).trim()
         }.getOrDefault("")
@@ -482,12 +484,14 @@ object CrashLogger {
             stat.availableBytes to stat.totalBytes
         }.getOrDefault(0L to 0L)
 
+        //eng Report actual device RAM usage from ActivityManager.MemoryInfo when available; fall back to JVM heap metrics.
         val memInfo = runCatching {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             ActivityManager.MemoryInfo().also { am?.getMemoryInfo(it) }
         }.getOrNull()
         val sysSummary = if (memInfo != null && memInfo.totalMem > 0L) {
-            heapUsed to heapMax
+            val used = (memInfo.totalMem - memInfo.availMem).coerceAtLeast(0L)
+            used to memInfo.totalMem
         } else {
             heapUsed to heapMax
         }

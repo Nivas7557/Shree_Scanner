@@ -458,9 +458,13 @@ object AppUpdateManager {
 
         try {
             while (redirects < 5) {
+                //eng Refuse non-HTTPS URLs and redirects to prevent downgrade or MITM APK substitution.
+                if (!currentUrl.startsWith("https://", ignoreCase = true)) {
+                    throw RuntimeException("Refused insecure non-HTTPS update URL.")
+                }
                 val url = URL(currentUrl)
                 val opened = (url.openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = true
+                    instanceFollowRedirects = false
                     connectTimeout = 15_000
                     readTimeout = 30_000
                     setRequestProperty("User-Agent", AppConstants.userAgent(context))
@@ -469,7 +473,9 @@ object AppUpdateManager {
                 if (code in 300..399) {
                     val loc = opened.getHeaderField("Location")
                     opened.disconnect()
-                    if (loc.isNullOrBlank()) throw RuntimeException("Invalid redirect while downloading update.")
+                    if (loc.isNullOrBlank() || !loc.startsWith("https://", ignoreCase = true)) {
+                        throw RuntimeException("Invalid or insecure redirect while downloading update.")
+                    }
                     currentUrl = loc
                     redirects++
                     continue
@@ -582,8 +588,46 @@ object AppUpdateManager {
         }
     }
 
+    //eng Verifies that the downloaded update APK matches the installed package name and signing certificate SHA-256.
+    @Suppress("DEPRECATION")
+    private fun verifyDownloadedApkMatchesInstalled(context: Context, apkFile: File): Boolean {
+        return runCatching {
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                PackageManager.GET_SIGNATURES
+            }
+            val installedInfo = pm.getPackageInfo(context.packageName, flags)
+            val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return false
+            if (archiveInfo.packageName != context.packageName) return false
+
+            fun certSha256Set(info: android.content.pm.PackageInfo): Set<String> {
+                val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    info.signingInfo?.apkContentsSigners ?: info.signingInfo?.signingCertificateHistory
+                } else {
+                    info.signatures
+                } ?: return emptySet()
+                val md = java.security.MessageDigest.getInstance("SHA-256")
+                return sigs.map { sig ->
+                    md.reset()
+                    md.digest(sig.toByteArray()).joinToString("") { "%02X".format(it) }
+                }.toSet()
+            }
+
+            val installedCerts = certSha256Set(installedInfo)
+            val archiveCerts = certSha256Set(archiveInfo)
+            installedCerts.isNotEmpty() && installedCerts.intersect(archiveCerts).isNotEmpty()
+        }.getOrDefault(false)
+    }
+
     fun launchApkInstaller(context: Context, apkFile: File): Boolean {
         if (!apkFile.exists() || apkFile.length() < 100_000L) return false
+        //eng Block launching installer if package identity or signing certificate does not match the running app.
+        if (!verifyDownloadedApkMatchesInstalled(context, apkFile)) {
+            runCatching { apkFile.delete() }
+            return false
+        }
         return runCatching {
             val uri = FileProvider.getUriForFile(
                 context,

@@ -146,3 +146,15 @@ class ExpiryReminderReceiver : BroadcastReceiver() {
         }
     }
 }
+
+//eng Restores scheduled Short-Term document expiry reminders automatically after a device reboot.
+class ExpiryReminderBootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val action = intent.action
+        if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        val settings = AppPreferences.load(context)
+        if (!settings.expiryRemindersEnabled) return
+        val docs = runCatching { ScanStorage.loadLibrary(context) }.getOrDefault(emptyList())
+        ExpiryReminderScheduler.syncReminders(context, docs, enabled = true)
+    }
+}
