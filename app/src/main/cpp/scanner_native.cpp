@@ -1599,7 +1599,7 @@ std::vector<int> unpackIntArray(JNIEnv* env, jintArray arr) {
 // Returns packed FloatArray:
 //   [4 corners (8 floats), topCnt, topPts..., rightCnt, rightPts..., botCnt, botPts..., leftCnt, leftPts...]
 extern "C" JNIEXPORT jfloatArray JNICALL
-Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
+Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeDetectEdges(
     JNIEnv* env,
     jobject /* thiz */,
     jobject bitmap,
@@ -2468,7 +2468,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeDetectEdges(
 // and verifies signed Inside-Paper vs Outside-Desk contrast so drop shadows & interior text lines are rejected!
 // Returns 4 floats: [snappedX, snappedY, edgeConfidence (0..1), directAlignmentScore (0..1)]
 extern "C" JNIEXPORT jfloatArray JNICALL
-Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeSnapPointToEdge(
+Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeSnapPointToEdge(
     JNIEnv* env,
     jobject /* thiz */,
     jobject bitmap,
@@ -2732,7 +2732,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeSnapPointToEdge(
 //   0 = ORIGINAL, 1 = MAGIC COLOR, 2 = B&W CRISP, 3 = GRAYSCALE,
 //   4 = INK SAVER (ECO), 5 = PRINTER PRO v3, 6 = OCR CLEAN (natural anti-aliased strokes)
 extern "C" JNIEXPORT void JNICALL
-Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
+Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
     JNIEnv* env,
     jobject /* thiz */,
     jobject srcBitmap,
@@ -3512,7 +3512,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
 // Processes raw CameraX Y-plane bytes directly in C++ without Bitmap allocation (< 4ms per frame).
 // Returns 10 floats: [x0, y0, x1, y1, x2, y2, x3, y3, confidence (0..1), sharpness (0..1)]
 extern "C" JNIEXPORT jfloatArray JNICALL
-Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeAnalyzeLiveYuv(
+Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeAnalyzeLiveYuv(
     JNIEnv* env,
     jobject /* thiz */,
     jbyteArray yPlaneArr,
@@ -3789,7 +3789,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeAnalyzeLiveYuv(
 //  tableCount, (l, t, r, b) * tableCount,
 //  graphicCount, (l, t, r, b) * graphicCount]
 extern "C" JNIEXPORT jfloatArray JNICALL
-Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeAnalyzeDocumentVisuals(
+Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeAnalyzeDocumentVisuals(
     JNIEnv* env,
     jobject /* thiz */,
     jobject bitmap
@@ -4163,7 +4163,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeAnalyzeDocumentVis
 // where the physical paper curves/deviates most from the current curve!
 // Returns 4 floats: [sideIdx (0..3), insertIdx (0..interiorCount), normX, normY]
 extern "C" JNIEXPORT jfloatArray JNICALL
-Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeFindBestNextEdgePoint(
+Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeFindBestNextEdgePoint(
     JNIEnv* env,
     jobject /* thiz */,
     jobject bitmap,
@@ -4358,7 +4358,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeFindBestNextEdgePo
 // over signed paper-vs-background contrast!
 // Returns packed variable-length mesh array: [8 locked corner floats, topCount, topXY..., rightCount, ..., bottomCount, ..., leftCount, ...]
 extern "C" JNIEXPORT jfloatArray JNICALL
-Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeTraceEdgeCurvesFromCorners(
+Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeTraceEdgeCurvesFromCorners(
     JNIEnv* env,
     jobject /* thiz */,
     jobject bitmap,
@@ -4635,7 +4635,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeTraceEdgeCurvesFro
 // Scores captured frames for burst selection and live viewfinder quality telemetry.
 // Returns 5 floats: [sharpness (0..1), noiseScore (0..1, higher=noisier), brightness (0..1), glareFraction (0..1), contrast (0..1)]
 extern "C" JNIEXPORT jfloatArray JNICALL
-Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeAssessFrameQuality(
+Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeAssessFrameQuality(
     JNIEnv* env,
     jobject /* thiz */,
     jobject bitmap
@@ -4737,7 +4737,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeAssessFrameQuality
 // Multi-Threaded Direct Anti-Noise & Edge-Crispness Enhancer for Pre-Cropped / AI-Scanned Bitmaps:
 // Eliminates JPEG/sensor noise and micro-smudge without re-warping geometry.
 extern "C" JNIEXPORT void JNICALL
-Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeEnhanceCapturedBitmap(
+Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeEnhanceCapturedBitmap(
     JNIEnv* env,
     jobject /* thiz */,
     jobject srcBitmap,
@@ -4845,7 +4845,7 @@ Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeEnhanceCapturedBit
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_lumenscan_app_nativebridge_NativeScannerEngine_nativeCheckBuildSeal(
+Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeCheckBuildSeal(
     JNIEnv* env,
     jobject /* this */,
     jstring jCertSha256,

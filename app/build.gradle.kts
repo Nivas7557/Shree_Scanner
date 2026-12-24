@@ -204,7 +204,8 @@ val installedCmakeVersion: String? = sdkRootDir?.resolve("cmake")?.listFiles()
 val enableNativeBuild = installedNdkVersion != null && installedCmakeVersion != null
 
 android {
-    namespace = "com.lumenscan.app"
+    //eng Unified Android namespace and applicationId under shree.lumenscan.
+    namespace = "shree.lumenscan"
     compileSdk = 35
 
     defaultConfig {

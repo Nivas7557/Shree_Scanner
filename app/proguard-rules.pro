@@ -1,5 +1,5 @@
 # Keep native JNI entry points for LumenScan C++ scanner engine
--keepclassmembers class com.lumenscan.app.nativebridge.NativeScannerEngine {
+-keepclassmembers class shree.lumenscan.nativebridge.NativeScannerEngine {
     native <methods>;
 }
 
