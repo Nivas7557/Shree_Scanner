@@ -83,13 +83,10 @@ val hasCustomReleaseKeystore = !releaseKeystorePath.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 val buildAllAbis = System.getenv("BUILD_ALL_ABIS")?.equals("true", ignoreCase = true) == true
-val resolvedNdkVersion = System.getenv("ANDROID_NDK_VERSION")?.takeIf { it.isNotBlank() } ?: "26.3.11579264"
-val resolvedCmakeVersion = System.getenv("ANDROID_CMAKE_VERSION")?.takeIf { it.isNotBlank() } ?: "3.22.1"
 
 android {
     namespace = "com.lumenscan.app"
     compileSdk = 35
-    ndkVersion = resolvedNdkVersion
 
     defaultConfig {
         applicationId = "shree.lumenscan"
@@ -125,21 +122,6 @@ android {
         buildConfigField("boolean", "DEFAULT_EXPIRY_REMINDERS", defaultBool("expiryRemindersEnabled", false).toString())
         buildConfigField("String", "DEFAULT_UPDATE_CHANNEL", "\"${escapeKotlinString(defaultString("updateChannel", "STABLE"))}\"")
         buildConfigField("String", "DEFAULT_UPDATE_REPO_SLUG", "\"${escapeKotlinString(appDefaultsMap["updateRepoSlug"].orEmpty())}\"")
-
-        externalNativeBuild {
-            cmake {
-                cppFlags += listOf("-std=c++17", "-O3", "-ffast-math")
-                arguments += listOf("-DOFFICIAL_CERT_SHA256=$officialCertSha256")
-            }
-        }
-
-        ndk {
-            if (buildAllAbis) {
-                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
-            } else {
-                abiFilters += listOf("arm64-v8a")
-            }
-        }
     }
 
     signingConfigs {
@@ -203,13 +185,6 @@ android {
         compose = true
         resValues = true
         buildConfig = true
-    }
-
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = resolvedCmakeVersion
-        }
     }
 
     packaging {
