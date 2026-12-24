@@ -201,24 +201,127 @@ object ScanStorage {
         }
     }
 
-    /**
-     * Builds an Intent that opens the visible DCIM/Camera/LumenScan folder in the user's File Manager.
-     */
+    //eng Describes how the visible LumenScan folder launch completed so the UI can show accurate feedback.
+    enum class FolderOpenResult {
+        OPENED_EXACT,
+        OPENED_FILE_MANAGER_FALLBACK,
+        FAILED
+    }
+
+    //eng Known system DocumentsUI and OEM File Manager packages (declared in AndroidManifest <queries>).
+    private val knownFileManagerPackages = listOf(
+        "com.google.android.documentsui",
+        "com.android.documentsui",
+        "com.google.android.apps.nbu.files",
+        "com.coloros.filemanager",
+        "com.oplus.filemanager",
+        "com.oneplus.filemanager",
+        "com.sec.android.app.myfiles",
+        "com.mi.android.globalFileexplorer",
+        "com.android.fileexplorer",
+        "com.vivo.filemanager",
+        "com.huawei.filemanager"
+    )
+
+    //eng Builds the primary Intent to open DCIM/Camera/LumenScan using DocumentsContract (without
+    //eng attaching FLAG_GRANT_READ_URI_PERMISSION to a provider this app does not own).
     fun buildOpenStorageFolderIntent(context: Context): Intent? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val encoded = Uri.encode("primary:${publicRelativePath(context)}")
-            val docUri = Uri.parse("content://com.android.externalstorage.documents/document/$encoded")
-            return Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-        }
         return runCatching {
+            val docUri = DocumentsContract.buildDocumentUri(
+                "com.android.externalstorage.documents",
+                "primary:${publicRelativePath(context)}"
+            )
             Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(Uri.fromFile(publicStorageRoot(context)), "resource/folder")
+                setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         }.getOrNull()
+    }
+
+    //eng Opens DCIM/Camera/LumenScan using a multi-step safe cascade that works across Pixel/AOSP,
+    //eng ColorOS/OxygenOS, Samsung One UI, Xiaomi MIUI/HyperOS, and Files by Google.
+    fun openStorageFolder(context: Context): FolderOpenResult {
+        val dir = publicStorageRoot(context)
+        runCatching { if (!dir.exists()) dir.mkdirs() }
+
+        val relPath = publicRelativePath(context)
+        val displayPath = publicDisplayPath(context)
+        val docId = "primary:$relPath"
+        val docUri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", docId)
+        val treeUri = DocumentsContract.buildTreeDocumentUri("com.android.externalstorage.documents", docId)
+        val treeDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+        val rootUri = DocumentsContract.buildRootUri("com.android.externalstorage.documents", "primary")
+        val dirMime = DocumentsContract.Document.MIME_TYPE_DIR
+        val browseAction = "android.provider.action.BROWSE"
+
+        fun tryStart(intent: Intent): Boolean {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return runCatching {
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+        }
+
+        //eng 1) Standard ACTION_VIEW and official DocumentsUI BROWSE action with the folder document URI.
+        val primaryCandidates = mutableListOf(
+            Intent(Intent.ACTION_VIEW).setDataAndType(docUri, dirMime),
+            Intent(browseAction).setDataAndType(docUri, dirMime),
+            Intent(Intent.ACTION_VIEW).setDataAndType(treeDocUri, dirMime),
+            Intent(browseAction).setDataAndType(treeDocUri, dirMime),
+            Intent(Intent.ACTION_VIEW).setDataAndType(treeUri, dirMime)
+        )
+
+        //eng 2) Explicitly target known system Files/DocumentsUI packages in case implicit lookup is blocked.
+        knownFileManagerPackages.forEach { pkg ->
+            primaryCandidates += Intent(browseAction).setDataAndType(docUri, dirMime).setPackage(pkg)
+            primaryCandidates += Intent(Intent.ACTION_VIEW).setDataAndType(docUri, dirMime).setPackage(pkg)
+        }
+
+        //eng 3) Samsung My Files supports jumping straight to a directory path via its START_PATH extra.
+        primaryCandidates += Intent("samsung.myfiles.intent.action.LAUNCH_MY_FILES").apply {
+            putExtra("samsung.myfiles.intent.extra.START_PATH", dir.absolutePath)
+            setPackage("com.sec.android.app.myfiles")
+        }
+
+        //eng 4) Fallback to primary storage root with EXTRA_INITIAL_URI pointing at our folder.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            primaryCandidates += Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(rootUri, dirMime)
+                putExtra(DocumentsContract.EXTRA_INITIAL_URI, docUri)
+            }
+        }
+
+        for (candidate in primaryCandidates) {
+            if (tryStart(candidate)) return FolderOpenResult.OPENED_EXACT
+        }
+
+        //eng 5) Copy the visible folder path to clipboard so the user can jump straight there if OEM ROM blocks deep-links.
+        runCatching {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("LumenScan Folder", displayPath))
+        }
+
+        //eng 6) Launch the user's installed File Manager app directly instead of doing nothing.
+        val pm = context.packageManager
+        val fallbackPackages = listOf(
+            "com.coloros.filemanager",
+            "com.oplus.filemanager",
+            "com.oneplus.filemanager",
+            "com.sec.android.app.myfiles",
+            "com.google.android.apps.nbu.files",
+            "com.mi.android.globalFileexplorer",
+            "com.android.fileexplorer",
+            "com.vivo.filemanager",
+            "com.huawei.filemanager",
+            "com.google.android.documentsui",
+            "com.android.documentsui"
+        )
+        for (pkg in fallbackPackages) {
+            val launchIntent = runCatching { pm.getLaunchIntentForPackage(pkg) }.getOrNull() ?: continue
+            if (tryStart(launchIntent)) return FolderOpenResult.OPENED_FILE_MANAGER_FALLBACK
+        }
+
+        return FolderOpenResult.FAILED
     }
 
     /**
@@ -226,11 +329,11 @@ object ScanStorage {
      * when visible public storage is active, otherwise falls back to app-internal storage.
      * Final exports/shares encode to optimized JPEG on demand via PdfUtils so intermediate edits never suffer JPEG loss.
      */
-    //eng Save raw captures or quality>=100 as lossless PNG; honor quality<100 for processed pages as compact high-clarity JPEG.
+    //eng Save as lossless PNG only when quality >= 100; honor quality < 100 as fast high-clarity JPEG for snappy captures.
     fun saveBitmapFile(context: Context, prefix: String, bitmap: Bitmap, quality: Int = 100): String {
         if (bitmap.isRecycled) return ""
         val isRaw = isRawFileName(prefix)
-        val usePng = isRaw || quality >= 100
+        val usePng = quality >= 100
         val ext = if (usePng) "png" else "jpg"
         val dir = if (isRaw) rawImagesDir(context) else processedImagesDir(context)
         val file = File(dir, "${prefix}_${System.currentTimeMillis()}_${(1000..9999).random()}.$ext")

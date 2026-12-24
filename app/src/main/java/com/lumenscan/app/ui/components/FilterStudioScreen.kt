@@ -138,10 +138,12 @@ import com.lumenscan.app.ui.theme.LumenSky
 import com.lumenscan.app.ui.theme.LumenSkyDeep
 import com.lumenscan.app.ui.theme.floatingGlassDock
 import com.lumenscan.app.ui.theme.raisedAccentButton
+import com.lumenscan.app.utils.BitmapPreviewCache
 import com.lumenscan.app.utils.DocumentAutoProfile
 import com.lumenscan.app.utils.RealtimeFilterMatrices
 import com.lumenscan.app.utils.ScanStorage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -169,6 +171,7 @@ fun FilterStudioScreen(
     processingFilter: Boolean,
     hasActiveBatchOverlay: Boolean = false,
     isBatchMinimized: Boolean = false,
+    enableSharedTransition: Boolean = true,
     canUndo: Boolean = false,
     canRedo: Boolean = false,
     onUndo: () -> Unit = {},
@@ -213,16 +216,27 @@ fun FilterStudioScreen(
     var shreddingPage by remember { mutableStateOf<Pair<Int, Bitmap>?>(null) }
     val scope = rememberCoroutineScope()
 
-    // Async background bitmap decoding eliminates UI frame drops when swiping between pages!
-    var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    //eng Initialize synchronously from BitmapPreviewCache so Frame 1 of Filter Studio never flashes empty.
+    var previewBitmap by remember(activePage.processedPath) {
+        mutableStateOf(BitmapPreviewCache.get(activePage.processedPath, 0))
+    }
     LaunchedEffect(activePage.processedPath) {
+        val cached = BitmapPreviewCache.get(activePage.processedPath, 0)
+        if (cached != null) {
+            previewBitmap = cached
+            return@LaunchedEffect
+        }
         val decoded = withContext(Dispatchers.IO) {
-            ScanStorage.decodeSampledBitmap(activePage.processedPath, 2600)
+            ScanStorage.decodeSampledBitmap(activePage.processedPath, 2400)?.also {
+                BitmapPreviewCache.putDisplayBitmap(activePage.processedPath, 0, it)
+            }
         }
         previewBitmap = decoded
     }
     var originalBitmap by remember(activePage.id) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(activePage.sourcePath, activePage.rotation) {
+        //eng Defer secondary split-compare source decode slightly so Studio entrance animation runs at full frame rate.
+        delay(140L)
         val decoded = withContext(Dispatchers.IO) {
             ScanStorage.decodeSampledBitmap(activePage.sourcePath, 1400)?.let { raw ->
                 val rot = NativeScannerEngine.rotateBitmap(raw, activePage.rotation)
@@ -261,6 +275,8 @@ fun FilterStudioScreen(
     // Generate compact filter thumbnails off the main thread
     var filterThumbs by remember { mutableStateOf<Map<FilterMode, Bitmap>>(emptyMap()) }
     LaunchedEffect(activePage.id, activePage.sourcePath, activePage.rotation, activePage.mesh, activePage.flatbedDewarp) {
+        //eng Yield 180ms so Studio entrance transition completes cleanly before 6-filter thumbnail rendering begins.
+        delay(180L)
         val thumbs = withContext(Dispatchers.Default) {
             val smallSrc = ScanStorage.decodeSampledBitmap(activePage.sourcePath, 420)
                 ?: return@withContext emptyMap()
@@ -403,7 +419,7 @@ fun FilterStudioScreen(
                     .graphicsLayer(scaleX = previewScale, scaleY = previewScale)
                     .lumenSharedElement(
                         key = "doc-cover-$documentId",
-                        enabled = documentId.isNotEmpty() && activeIndex == 0
+                        enabled = enableSharedTransition && documentId.isNotEmpty() && activeIndex == 0
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -540,13 +556,22 @@ fun FilterStudioScreen(
                         modifier = Modifier.fillMaxSize()
                     ) { pageIdx ->
                         val slotPage = pages.getOrNull(pageIdx)
+                        val slotPath = slotPage?.processedPath.orEmpty()
                         val slotBmp by produceState<Bitmap?>(
-                            initialValue = if (pageIdx == activeIndex) previewBitmap else null,
-                            slotPage?.processedPath
+                            initialValue = BitmapPreviewCache.get(slotPath, 0)
+                                ?: if (pageIdx == activeIndex) previewBitmap else null,
+                            slotPath
                         ) {
-                            val path = slotPage?.processedPath ?: return@produceState
+                            if (slotPath.isBlank()) return@produceState
+                            val cached = BitmapPreviewCache.get(slotPath, 0)
+                            if (cached != null) {
+                                value = cached
+                                return@produceState
+                            }
                             value = withContext(Dispatchers.IO) {
-                                ScanStorage.decodeSampledBitmap(path, 2600)
+                                ScanStorage.decodeSampledBitmap(slotPath, 2400)?.also {
+                                    BitmapPreviewCache.putDisplayBitmap(slotPath, 0, it)
+                                }
                             }
                         }
                         val bmpToDraw = slotBmp ?: if (pageIdx == activeIndex) previewBitmap else null
@@ -1235,7 +1260,7 @@ fun FilterStudioScreen(
                 cursorBrush = SolidColor(LumenSky),
                 modifier = Modifier
                     .weight(1f)
-                    .lumenSharedBounds("doc-title-$documentId", enabled = documentId.isNotEmpty())
+                    .lumenSharedBounds("doc-title-$documentId", enabled = enableSharedTransition && documentId.isNotEmpty())
             )
 
             Box(

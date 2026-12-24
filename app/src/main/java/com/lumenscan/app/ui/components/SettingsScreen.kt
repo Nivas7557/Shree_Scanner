@@ -119,6 +119,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.lumenscan.app.filemanager.LumenFileManagerDialog
 import com.lumenscan.app.model.AppSettings
 import com.lumenscan.app.model.CustomThemePreset
 import com.lumenscan.app.model.FilterMode
@@ -221,6 +222,7 @@ fun SettingsScreen(
     var storageSwapTab by rememberSaveable { mutableStateOf(StorageSwapTab.FOLDER) }
     var diagnosticsSwapTab by rememberSaveable { mutableStateOf(DiagnosticsSwapTab.HEALTH) }
     var editingCustomThemeSlot by remember { mutableStateOf<Int?>(null) }
+    var showInBuiltFileManager by remember { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -857,14 +859,8 @@ fun SettingsScreen(
                             ) {
                                 Button(
                                     onClick = {
-                                        val intent = ScanStorage.buildOpenStorageFolderIntent(context)
-                                        val opened = intent != null && runCatching {
-                                            context.startActivity(intent)
-                                            true
-                                        }.getOrDefault(false)
-                                        if (!opened) {
-                                            onClearCacheFeedback("Open File Manager → Internal Storage/$publicRel")
-                                        }
+                                        //eng Open LumenScan's in-built GDrive-style File Manager pointed right at DCIM/Camera/LumenScan.
+                                        showInBuiltFileManager = true
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = glossPalette.accentDeep),
                                     modifier = Modifier
@@ -2510,6 +2506,20 @@ fun SettingsScreen(
                     onClearCacheFeedback("Cleared DIY theme slot #${slotIdx + 1}")
                 }
             } else null
+        )
+    }
+
+    //eng In-built GDrive/MEGA-style File Manager dialog opened straight from Settings "Open Folder".
+    if (showInBuiltFileManager) {
+        LumenFileManagerDialog(
+            darkTheme = settings.darkTheme,
+            initialDirectory = if (ScanStorage.isUsingPublicStorage(context)) {
+                ScanStorage.publicStorageRoot(context)
+            } else {
+                null
+            },
+            onDismiss = { showInBuiltFileManager = false },
+            onStatusMessage = onClearCacheFeedback
         )
     }
 }

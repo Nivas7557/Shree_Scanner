@@ -171,6 +171,7 @@ import com.lumenscan.app.utils.AppIntegrityGuard
 import com.lumenscan.app.utils.AppPreferences
 import com.lumenscan.app.utils.AppUpdateManager
 import com.lumenscan.app.utils.BiometricVault
+import com.lumenscan.app.utils.BitmapPreviewCache
 import com.lumenscan.app.utils.CameraResolutionCatalog
 import com.lumenscan.app.utils.CrashLogEntry
 import com.lumenscan.app.utils.CrashLogger
@@ -1261,6 +1262,10 @@ class MainActivity : ComponentActivity() {
                                 val outPath = withContext(Dispatchers.IO) {
                                     ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
                                 }
+                                //eng Warm preview cache for first enhanced page so Studio renders Frame 1 with zero pop-in.
+                                if (rendered.isEmpty()) {
+                                    BitmapPreviewCache.putDisplayBitmap(outPath, 0, outBmp)
+                                }
                                 outBmp.recycle()
                                 rendered.add(p.copy(processedPath = outPath))
                             } else {
@@ -1318,8 +1323,9 @@ class MainActivity : ComponentActivity() {
                 processing = true
                 try {
                     val srcPath = withContext(Dispatchers.IO) {
-                        ScanStorage.saveBitmapFile(this@MainActivity, "src", bmp, 96)
+                        ScanStorage.saveBitmapFile(this@MainActivity, "src", bmp, 97)
                     }
+                    BitmapPreviewCache.putDisplayBitmap(srcPath, 0, bmp)
                     val seededMesh = if (initialCorners.size == 4) {
                         EdgeMesh(corners = initialCorners)
                     } else {
@@ -1373,7 +1379,8 @@ class MainActivity : ComponentActivity() {
                 openCrop: Boolean,
                 folderHint: String? = null,
                 isIdCardPair: Boolean = false,
-                initialCorners: List<NormPoint> = emptyList()
+                initialCorners: List<NormPoint> = emptyList(),
+                skipReCropAndFilter: Boolean = false
             ) {
                 if (bitmaps.isEmpty()) return
                 val currentSettings = appSettings
@@ -1397,10 +1404,14 @@ class MainActivity : ComponentActivity() {
                             )
                             yield()
                         }
+                        //eng Save raw capture as fast 97% JPEG (~90ms) instead of 2.5s 12MP PNG.
                         val srcPath = withContext(Dispatchers.IO) {
-                            ScanStorage.saveBitmapFile(this@MainActivity, "src", bmp, 96)
+                            ScanStorage.saveBitmapFile(this@MainActivity, "src", bmp, 97)
                         }
                         if (openCrop) {
+                            if (idx == 0) {
+                                BitmapPreviewCache.putDisplayBitmap(srcPath, 0, bmp)
+                            }
                             val seededMesh = if (idx == 0 && initialCorners.size == 4) {
                                 EdgeMesh(corners = initialCorners)
                             } else {
@@ -1414,6 +1425,24 @@ class MainActivity : ComponentActivity() {
                                     filter = currentSettings.defaultFilter,
                                     sharpness = 26f,
                                     flatbedDewarp = currentSettings.flatbedDewarp
+                                )
+                            )
+                        } else if (skipReCropAndFilter) {
+                            //eng AI Document Scanner already cropped & cleaned shadows; avoid double-cropping/re-compressing.
+                            val outPath = withContext(Dispatchers.IO) {
+                                ScanStorage.saveBitmapFile(this@MainActivity, "out", bmp, 96)
+                            }
+                            if (idx == 0) {
+                                BitmapPreviewCache.putDisplayBitmap(outPath, 0, bmp)
+                            }
+                            created.add(
+                                ScanPage(
+                                    sourcePath = srcPath,
+                                    processedPath = outPath,
+                                    mesh = EdgeMesh.fullFrame(),
+                                    filter = FilterMode.ORIGINAL,
+                                    sharpness = 0f,
+                                    flatbedDewarp = false
                                 )
                             )
                         } else {
@@ -1435,6 +1464,9 @@ class MainActivity : ComponentActivity() {
                             )
                             val outPath = withContext(Dispatchers.IO) {
                                 ScanStorage.saveBitmapFile(this@MainActivity, "out", processedBmp, 96)
+                            }
+                            if (idx == 0) {
+                                BitmapPreviewCache.putDisplayBitmap(outPath, 0, processedBmp)
                             }
                             processedBmp.recycle()
                             created.add(
@@ -1531,6 +1563,16 @@ class MainActivity : ComponentActivity() {
                     }
                     activeTab = AppTab.SCANNER
                     if (openCrop) {
+                        //eng Pre-warm first batch page in memory cache so Crop opens immediately without blank frame.
+                        withContext(Dispatchers.IO) {
+                            val firstSrc = created.first().sourcePath
+                            if (BitmapPreviewCache.get(firstSrc, 0) == null) {
+                                ScanStorage.decodeSampledBitmap(firstSrc, activeMaxDim)?.let { decoded ->
+                                    BitmapPreviewCache.putDisplayBitmap(firstSrc, 0, decoded)
+                                    decoded.recycle()
+                                }
+                            }
+                        }
                         pendingAiScanPageId = if (currentSettings.autoDetectEdges) created.first().id else null
                         scannerStage = ScannerStage.CROP
                     } else {
@@ -1958,10 +2000,12 @@ class MainActivity : ComponentActivity() {
                     val bitmaps = decodeUrisToBitmaps(imageUris)
                     if (bitmaps.isNotEmpty()) {
                         val titleHint = if (bitmaps.size == 1) "AI Scan" else "AI Scan (${bitmaps.size} pages)"
+                        //eng AI Document Scanner already cropped & enhanced; enter Studio directly with zero double-crop lag.
                         ingestBitmaps(
                             bitmaps = bitmaps,
                             titleHint = titleHint,
-                            openCrop = false
+                            openCrop = false,
+                            skipReCropAndFilter = true
                         )
                     } else {
                         showToast("Could not decode AI scanned pages")
@@ -2742,7 +2786,14 @@ class MainActivity : ComponentActivity() {
                                     openingEditorFromLibrary -> LumenMotionSpecs.editorReveal(opening = true)
                                     returningToLibraryFromEditor -> LumenMotionSpecs.editorReveal(opening = false)
                                     fromTab == AppTab.SCANNER && toTab == AppTab.SCANNER -> {
-                                        LumenMotionSpecs.stageTransition(forward = toStage.ordinal >= fromStage.ordinal)
+                                        if (fromStage == ScannerStage.CAPTURE || toStage == ScannerStage.CAPTURE) {
+                                            //eng Use natural optical dissolve for camera enter/exit so live viewfinder glides cleanly.
+                                            LumenMotionSpecs.cameraDissolveTransition(
+                                                enteringCamera = toStage == ScannerStage.CAPTURE
+                                            )
+                                        } else {
+                                            LumenMotionSpecs.stageTransition(forward = toStage.ordinal >= fromStage.ordinal)
+                                        }
                                     }
                                     else -> {
                                         LumenMotionSpecs.tabTransition(forward = toTab.ordinal >= fromTab.ordinal)
@@ -2901,6 +2952,7 @@ class MainActivity : ComponentActivity() {
                                             filePickerLauncher.launch(arrayOf("image/*", "application/pdf"))
                                         },
                                         onLaunchAiQuickScan = { launchAiQuickScan() },
+                                        onCaptureError = { errMsg -> showToast(errMsg) },
                                         onCloseClick = {
                                             startCameraInBatchMode = false
                                             scannerStage = ScannerStage.HUB
@@ -2909,13 +2961,24 @@ class MainActivity : ComponentActivity() {
 
                                     ScannerStage.CROP -> {
                                         val page = pages.getOrNull(activePageIndex)
-                                        var loadedCropBmp by remember { mutableStateOf<Bitmap?>(null) }
+                                        //eng Initialize Crop preview synchronously from BitmapPreviewCache to eliminate blank-screen pop-in.
+                                        var loadedCropBmp by remember(page?.sourcePath, page?.rotation) {
+                                            mutableStateOf(
+                                                page?.let { BitmapPreviewCache.get(it.sourcePath, it.rotation) }
+                                            )
+                                        }
                                         LaunchedEffect(page?.sourcePath, page?.rotation, activeMaxDim) {
                                             val targetPage = page ?: return@LaunchedEffect
+                                            val cached = BitmapPreviewCache.get(targetPage.sourcePath, targetPage.rotation)
+                                            if (cached != null) {
+                                                loadedCropBmp = cached
+                                                return@LaunchedEffect
+                                            }
                                             val decoded = withContext(Dispatchers.IO) {
                                                 ScanStorage.decodeSampledBitmap(targetPage.sourcePath, activeMaxDim)?.let { b ->
                                                     val rot = NativeScannerEngine.rotateBitmap(b, targetPage.rotation)
                                                     if (rot !== b) b.recycle()
+                                                    BitmapPreviewCache.putDisplayBitmap(targetPage.sourcePath, targetPage.rotation, rot)
                                                     rot
                                                 }
                                             }
@@ -2928,12 +2991,10 @@ class MainActivity : ComponentActivity() {
                                                 if (pendingAiScanPageId == page.id) {
                                                     pendingAiScanPageId = null
                                                     scanningCropEdges = true
-                                                    val t0 = System.currentTimeMillis()
                                                     try {
-                                                        val detected = NativeScannerEngine.detect4CornersWithAi(srcBmp)
-                                                        val elapsed = System.currentTimeMillis() - t0
-                                                        if (elapsed < 580L) {
-                                                            kotlinx.coroutines.delay(580L - elapsed)
+                                                        //eng Run fast edge detection without artificial 580ms stall so Crop feels immediate.
+                                                        val detected = withContext(Dispatchers.Default) {
+                                                            NativeScannerEngine.detect4CornersWithAi(srcBmp)
                                                         }
                                                         cornerAdjustedPageIds = cornerAdjustedPageIds + page.id
                                                         editState.updateLivePages(
@@ -3035,12 +3096,9 @@ class MainActivity : ComponentActivity() {
                                                     // Step 1 AI: detect clean 4 corners first
                                                     scope.launch {
                                                         scanningCropEdges = true
-                                                        val t0 = System.currentTimeMillis()
                                                         try {
-                                                            val detected = NativeScannerEngine.detect4CornersWithAi(srcBmp)
-                                                            val elapsed = System.currentTimeMillis() - t0
-                                                            if (elapsed < 560L) {
-                                                                kotlinx.coroutines.delay(560L - elapsed)
+                                                            val detected = withContext(Dispatchers.Default) {
+                                                                NativeScannerEngine.detect4CornersWithAi(srcBmp)
                                                             }
                                                             cornerAdjustedPageIds = cornerAdjustedPageIds + page.id
                                                             editState.commitTransformation(
@@ -3059,14 +3117,9 @@ class MainActivity : ComponentActivity() {
                                                     // Step 2 AI: LOCK all 4 corners 100% and trace intermediate edge curves only!
                                                     scope.launch {
                                                         scanningCropEdges = true
-                                                        val t0 = System.currentTimeMillis()
                                                         try {
                                                             val traced = withContext(Dispatchers.Default) {
                                                                 NativeScannerEngine.traceEdgeCurvesKeepingCorners(srcBmp, page.mesh)
-                                                            }
-                                                            val elapsed = System.currentTimeMillis() - t0
-                                                            if (elapsed < 460L) {
-                                                                kotlinx.coroutines.delay(460L - elapsed)
                                                             }
                                                             cornerAdjustedPageIds = cornerAdjustedPageIds + page.id
                                                             editState.commitTransformation(
@@ -3084,12 +3137,9 @@ class MainActivity : ComponentActivity() {
                                                 onAiRedetectCorners = {
                                                     scope.launch {
                                                         scanningCropEdges = true
-                                                        val t0 = System.currentTimeMillis()
                                                         try {
-                                                            val detected = NativeScannerEngine.detect4CornersWithAi(srcBmp)
-                                                            val elapsed = System.currentTimeMillis() - t0
-                                                            if (elapsed < 560L) {
-                                                                kotlinx.coroutines.delay(560L - elapsed)
+                                                            val detected = withContext(Dispatchers.Default) {
+                                                                NativeScannerEngine.detect4CornersWithAi(srcBmp)
                                                             }
                                                             cornerAdjustedPageIds = cornerAdjustedPageIds + page.id
                                                             editState.commitTransformation(
@@ -3109,8 +3159,19 @@ class MainActivity : ComponentActivity() {
                                                     scope.launch {
                                                         processing = true
                                                         try {
+                                                            //eng Preserve full activeMaxDim detail if Crop preview is display-capped in BitmapPreviewCache.
+                                                            val needFullRes = kotlin.math.max(srcBmp.width, srcBmp.height) < minOf(activeMaxDim, 2400)
+                                                            val fullSource = if (needFullRes) {
+                                                                withContext(Dispatchers.IO) {
+                                                                    ScanStorage.decodeSampledBitmap(page.sourcePath, activeMaxDim)?.let { raw ->
+                                                                        val rot = NativeScannerEngine.rotateBitmap(raw, page.rotation)
+                                                                        if (rot !== raw) raw.recycle()
+                                                                        rot
+                                                                    }
+                                                                }
+                                                            } else null
                                                             val outBmp = processPageBitmap(
-                                                                source = srcBmp,
+                                                                source = fullSource ?: srcBmp,
                                                                 mesh = page.mesh,
                                                                 filter = page.filter,
                                                                 brightness = page.brightness,
@@ -3119,9 +3180,14 @@ class MainActivity : ComponentActivity() {
                                                                 flatbedDewarp = page.flatbedDewarp,
                                                                 fineStraightenDeg = page.fineStraightenDeg
                                                             )
+                                                            if (fullSource != null && fullSource !== srcBmp && !fullSource.isRecycled) {
+                                                                fullSource.recycle()
+                                                            }
                                                             val outPath = withContext(Dispatchers.IO) {
                                                                 ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
                                                             }
+                                                            //eng Cache enhanced bitmap right before Studio transition so FilterStudioScreen draws Frame 1 immediately.
+                                                            BitmapPreviewCache.putDisplayBitmap(outPath, 0, outBmp)
                                                             outBmp.recycle()
                                                             val curIdx = editState.activePageIndex
                                                             val updatedPages = editState.pages.mapIndexed { idx, p ->
@@ -3184,6 +3250,8 @@ class MainActivity : ComponentActivity() {
                                                     val outPath = withContext(Dispatchers.IO) {
                                                         ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
                                                     }
+                                                    //eng Keep rotated preview hot in cache so Studio updates without blank flash.
+                                                    BitmapPreviewCache.putDisplayBitmap(outPath, 0, outBmp)
                                                     outBmp.recycle()
                                                     if (rotated !== raw) rotated.recycle()
                                                     raw.recycle()
@@ -3212,6 +3280,7 @@ class MainActivity : ComponentActivity() {
                                         processingFilter = processing,
                                         hasActiveBatchOverlay = batchController.activeJob != null,
                                         isBatchMinimized = batchController.isMinimizedBubbleVisible,
+                                        enableSharedTransition = openedFromLibrary,
                                         canUndo = editState.canUndo,
                                         canRedo = editState.canRedo,
                                         onUndo = { performEditUndo() },
@@ -3411,6 +3480,8 @@ class MainActivity : ComponentActivity() {
                                                     val outPath = withContext(Dispatchers.IO) {
                                                         ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
                                                     }
+                                                    //eng Keep newly filtered page hot in cache for zero-flicker pager swap.
+                                                    BitmapPreviewCache.putDisplayBitmap(outPath, 0, outBmp)
                                                     outBmp.recycle()
                                                     if (rotated !== raw) rotated.recycle()
                                                     raw.recycle()
@@ -3481,6 +3552,9 @@ class MainActivity : ComponentActivity() {
                                                         )
                                                         val outPath = withContext(Dispatchers.IO) {
                                                             ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
+                                                        }
+                                                        if (idx == editState.activePageIndex) {
+                                                            BitmapPreviewCache.putDisplayBitmap(outPath, 0, outBmp)
                                                         }
                                                         outBmp.recycle()
                                                         if (rotated !== raw) rotated.recycle()
@@ -3558,6 +3632,8 @@ class MainActivity : ComponentActivity() {
                                                     val outPath = withContext(Dispatchers.IO) {
                                                         ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
                                                     }
+                                                    //eng Keep Auto AI filtered page hot in cache for seamless transition.
+                                                    BitmapPreviewCache.putDisplayBitmap(outPath, 0, outBmp)
                                                     outBmp.recycle()
                                                     if (rotated !== raw) rotated.recycle()
                                                     raw.recycle()
@@ -4911,12 +4987,12 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Non-blocking compact floating Snackbar overlaid cleanly above the bottom bar
+                //eng Center the non-interactive glossy pill toast so it never blocks bottom chips or nav controls.
                 LumenFloatingSnackbarOverlay(
                     controller = toastController,
                     darkTheme = appSettings.darkTheme,
-                    bottomPadding = toastBottomOffset,
-                    modifier = Modifier.align(Alignment.BottomCenter)
+                    bottomPadding = 0.dp,
+                    modifier = Modifier.align(Alignment.Center)
                 )
                 }
 

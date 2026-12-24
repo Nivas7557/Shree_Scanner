@@ -505,6 +505,7 @@ fun LibraryDocGridCard(
     darkTheme: Boolean = true,
     onCardClick: () -> Unit,
     onCardLongClick: () -> Unit,
+    onSelectToggle: () -> Unit = onCardLongClick,
     onStarClick: () -> Unit,
     onExpiryBadgeClick: () -> Unit,
     onExportHubClick: () -> Unit,
@@ -618,42 +619,43 @@ fun LibraryDocGridCard(
                 }
             }
 
-            // Top-left: Selection checkbox OR Page count pill
-            if (selectionMode) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(6.dp)
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xCC0B111E)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (isPicked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                        contentDescription = null,
-                        tint = if (isPicked) LumenSky else Color.White,
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(6.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xB8070B14))
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "${doc.pages.size}p",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = Color.White
-                    )
-                }
+            //eng Top-left: Default clickable selection dot (○/✔) so user can tick documents directly without toolbar mode toggles.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .minimumInteractiveComponentSize()
+                    .clickable(onClick = onSelectToggle)
+                    .padding(6.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(if (isPicked) Color(0xCC0B111E) else Color(0x88070B14)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isPicked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                    contentDescription = if (isPicked) "Selected" else "Select document",
+                    tint = if (isPicked) LumenSky else Color.White.copy(alpha = if (selectionMode) 0.95f else 0.72f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            //eng Bottom-right: Page count pill stays crisp and unobstructed.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xB8070B14))
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = "${doc.pages.size}p",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = Color.White
+                )
             }
 
             // Top-right: ⭐ Important spring button with 48dp accessible touch target

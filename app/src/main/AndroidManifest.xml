@@ -24,6 +24,29 @@
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
+    <!--eng Allow Android 11+ package visibility only for folder viewers and major File Manager apps -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="vnd.android.document/directory" />
+        </intent>
+        <intent>
+            <action android:name="android.provider.action.BROWSE" />
+            <data android:mimeType="vnd.android.document/directory" />
+        </intent>
+        <package android:name="com.google.android.documentsui" />
+        <package android:name="com.android.documentsui" />
+        <package android:name="com.google.android.apps.nbu.files" />
+        <package android:name="com.coloros.filemanager" />
+        <package android:name="com.oplus.filemanager" />
+        <package android:name="com.oneplus.filemanager" />
+        <package android:name="com.sec.android.app.myfiles" />
+        <package android:name="com.mi.android.globalFileexplorer" />
+        <package android:name="com.android.fileexplorer" />
+        <package android:name="com.vivo.filemanager" />
+        <package android:name="com.huawei.filemanager" />
+    </queries>
+
     <application
         android:name=".LumenScanApp"
         android:allowBackup="false"

@@ -4,4 +4,6 @@
     <cache-path name="exports" path="exports/" />
     <cache-path name="updates" path="updates/" />
     <external-path name="public_lumenscan" path="DCIM/Camera/LumenScan/" />
+    <!--eng Allows FileProvider to safely grant temporary read URIs when sharing or importing browsed files -->
+    <external-path name="external_all" path="." />
 </paths>

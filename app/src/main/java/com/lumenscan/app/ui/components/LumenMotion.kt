@@ -37,15 +37,15 @@ val LocalAnimatedVisibilityScope = staticCompositionLocalOf<AnimatedVisibilitySc
 object LumenMotionSpecs {
     // Ultra-fluid critically-damped spring for high refresh rate (90Hz / 120Hz) displays
     val fluidOffsetSpring = spring<IntOffset>(
-        dampingRatio = 0.92f,
-        stiffness = 420f
+        dampingRatio = 0.94f,
+        stiffness = 460f
     )
     val fluidScaleSpring = spring<Float>(
-        dampingRatio = 0.88f,
-        stiffness = 380f
+        dampingRatio = 0.92f,
+        stiffness = 400f
     )
     val pillPopSpring = spring<Float>(
-        dampingRatio = 0.76f,
+        dampingRatio = 0.78f,
         stiffness = 450f
     )
     val crispFadeIn = tween<Float>(durationMillis = 220, easing = FastOutSlowInEasing)
@@ -53,40 +53,54 @@ object LumenMotionSpecs {
 
     // Smooth parallax slide + gentle depth scale + crossfade between bottom-nav tabs.
     fun tabTransition(forward: Boolean): ContentTransform {
-        val enterOffset = if (forward) { full: Int -> full / 10 } else { full: Int -> -full / 10 }
-        val exitOffset = if (forward) { full: Int -> -full / 14 } else { full: Int -> full / 14 }
+        val enterOffset = if (forward) { full: Int -> full / 12 } else { full: Int -> -full / 12 }
+        val exitOffset = if (forward) { full: Int -> -full / 16 } else { full: Int -> full / 16 }
         return (fadeIn(crispFadeIn) +
             slideInHorizontally(fluidOffsetSpring, enterOffset) +
-            scaleIn(initialScale = 0.985f, animationSpec = fluidScaleSpring)) togetherWith
+            scaleIn(initialScale = 0.988f, animationSpec = fluidScaleSpring)) togetherWith
             (fadeOut(crispFadeOut) +
                 slideOutHorizontally(fluidOffsetSpring, exitOffset) +
-                scaleOut(targetScale = 0.985f, animationSpec = fluidScaleSpring))
+                scaleOut(targetScale = 0.988f, animationSpec = fluidScaleSpring))
     }
 
-    // Silky slide + subtle scale transition between scanner workflow stages (Camera -> Crop -> Studio -> Export).
+    //eng Natural optical dissolve for transitions involving Camera Capture (avoids forced sideways slide & preview ghosting).
+    fun cameraDissolveTransition(enteringCamera: Boolean): ContentTransform {
+        return if (enteringCamera) {
+            (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                scaleIn(initialScale = 0.985f, animationSpec = fluidScaleSpring)) togetherWith
+                (fadeOut(tween(150, easing = FastOutSlowInEasing)))
+        } else {
+            (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                scaleIn(initialScale = 0.982f, animationSpec = fluidScaleSpring)) togetherWith
+                (fadeOut(tween(160, easing = FastOutSlowInEasing)) +
+                    scaleOut(targetScale = 1.012f, animationSpec = fluidScaleSpring))
+        }
+    }
+
+    //eng Silky low-displacement glide between editing stages (Crop -> Filter Studio -> Export).
     fun stageTransition(forward: Boolean): ContentTransform {
-        val enterOffset = if (forward) { full: Int -> full / 8 } else { full: Int -> -full / 8 }
-        val exitOffset = if (forward) { full: Int -> -full / 14 } else { full: Int -> full / 14 }
-        return (fadeIn(crispFadeIn) +
+        val enterOffset = if (forward) { full: Int -> full / 16 } else { full: Int -> -full / 16 }
+        val exitOffset = if (forward) { full: Int -> -full / 20 } else { full: Int -> full / 20 }
+        return (fadeIn(tween(230, easing = FastOutSlowInEasing)) +
             slideInHorizontally(fluidOffsetSpring, enterOffset) +
-            scaleIn(initialScale = 0.975f, animationSpec = fluidScaleSpring)) togetherWith
-            (fadeOut(crispFadeOut) +
+            scaleIn(initialScale = 0.988f, animationSpec = fluidScaleSpring)) togetherWith
+            (fadeOut(tween(150, easing = FastOutSlowInEasing)) +
                 slideOutHorizontally(fluidOffsetSpring, exitOffset) +
-                scaleOut(targetScale = 0.98f, animationSpec = fluidScaleSpring))
+                scaleOut(targetScale = 0.99f, animationSpec = fluidScaleSpring))
     }
 
     // Soft depth reveal when opening or closing the editor from the library.
     fun editorReveal(opening: Boolean): ContentTransform {
         return if (opening) {
             (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
-                scaleIn(initialScale = 0.955f, animationSpec = fluidScaleSpring)) togetherWith
+                scaleIn(initialScale = 0.965f, animationSpec = fluidScaleSpring)) togetherWith
                 (fadeOut(tween(150, easing = FastOutSlowInEasing)) +
-                    scaleOut(targetScale = 0.985f, animationSpec = fluidScaleSpring))
+                    scaleOut(targetScale = 0.988f, animationSpec = fluidScaleSpring))
         } else {
             (fadeIn(tween(210, easing = FastOutSlowInEasing)) +
-                scaleIn(initialScale = 0.985f, animationSpec = fluidScaleSpring)) togetherWith
+                scaleIn(initialScale = 0.988f, animationSpec = fluidScaleSpring)) togetherWith
                 (fadeOut(tween(140, easing = FastOutSlowInEasing)) +
-                    scaleOut(targetScale = 0.955f, animationSpec = fluidScaleSpring))
+                    scaleOut(targetScale = 0.965f, animationSpec = fluidScaleSpring))
         }
     }
 }

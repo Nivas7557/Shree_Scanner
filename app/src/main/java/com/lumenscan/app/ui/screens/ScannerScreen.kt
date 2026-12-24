@@ -9,6 +9,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.camera2.CaptureResult
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.camera2.interop.Camera2Interop
@@ -122,6 +123,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -164,6 +166,8 @@ import com.lumenscan.app.ui.theme.LumenRose
 import com.lumenscan.app.utils.CameraResolutionCatalog
 import com.lumenscan.app.utils.ScanStorage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -173,6 +177,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -214,6 +219,7 @@ fun ScannerScreen(
     onBookSpreadCaptured: (List<Bitmap>) -> Unit = {},
     onImportGalleryClick: () -> Unit = {},
     onLaunchAiQuickScan: (() -> Unit)? = null,
+    onCaptureError: (String) -> Unit = {},
     onCloseClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -265,9 +271,20 @@ fun ScannerScreen(
     var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     var isScreenDisposed by remember { mutableStateOf(false) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
-    val previewView = remember { PreviewView(context) }
+    //eng Use TextureView (COMPATIBLE) so Compose AnimatedContent slides/fades cleanly without SurfaceView ghosting.
+    val previewView = remember {
+        PreviewView(context).apply {
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+        }
+    }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
     val captureExecutor = remember { Executors.newSingleThreadExecutor() }
+    val capturingAtomic = remember { AtomicBoolean(false) }
+    val mlKitBusyAtomic = remember { AtomicBoolean(false) }
+    val neuralFrameChannel = remember {
+        Channel<Pair<Bitmap, Float>>(capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    }
 
     // Inspects Camera2 HAL2/HAL3 characteristics, OIS availability, and picks the sharpest main optical lens.
     val hardwareProfile = remember(context, lensFacing) {
@@ -285,11 +302,12 @@ fun ScannerScreen(
     var previewingBatchIndex by remember { mutableStateOf<Int?>(null) }
     var idFrontBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
-    // Live contour state from native YUV detector refined by balanced 750ms ML Kit passes.
+    // Live contour state from native YUV detector refined by background neural segmentation passes.
     var liveAnalysis by remember { mutableStateOf<LiveFrameAnalysis?>(null) }
     var mlKitCorners by remember { mutableStateOf<List<NormPoint>>(emptyList()) }
     var mlKitConfidenceActive by remember { mutableStateOf(false) }
-    var mlKitBusy by remember { mutableStateOf(false) }
+    var mlKitMissStreak by remember { mutableIntStateOf(0) }
+    var neuralFrameAspect by remember { mutableFloatStateOf(0.75f) }
     var mlKitPulseNonce by remember { mutableIntStateOf(0) }
     var overlaySize by remember { mutableStateOf(IntSize.Zero) }
     val mlKitRippleProgress = remember { Animatable(1f) }
@@ -375,63 +393,77 @@ fun ScannerScreen(
         }
     }
 
-    // Balanced ML Kit Subject Segmentation + C++ frame quality assessment every 750ms without heavy battery drain.
-    LaunchedEffect(hasCameraPermission, lensFacing, isCapturing) {
+    //eng Consume downscaled background frames from ImageAnalysis so ML Kit runs 100% off the main thread without UI jitter.
+    LaunchedEffect(hasCameraPermission, lensFacing) {
         if (!hasCameraPermission || lensFacing != CameraSelector.LENS_FACING_BACK) {
             mlKitCorners = emptyList()
             mlKitConfidenceActive = false
+            mlKitMissStreak = 0
             liveFrameMetrics = null
             return@LaunchedEffect
         }
-        while (true) {
-            //eng Use a gentler polling cadence when running without native .so to avoid main-thread PreviewView.bitmap stalls.
-            delay(if (NativeScannerEngine.isLoaded) 1100L else 1500L)
-            if (isCapturing || mlKitBusy || isScreenDisposed) continue
-            val frameBmp = runCatching { previewView.bitmap }.getOrNull() ?: continue
-            mlKitBusy = true
+        for ((workBmp, aspect) in neuralFrameChannel) {
+            if (isScreenDisposed || capturingAtomic.get()) {
+                if (!workBmp.isRecycled) workBmp.recycle()
+                continue
+            }
+            mlKitBusyAtomic.set(true)
             val (refinedCorners, metrics) = withContext(Dispatchers.Default) {
                 try {
-                    //eng Downscale PreviewView snapshot immediately so quality + ML Kit checks finish quickly without memory spikes.
-                    val maxSide = max(frameBmp.width, frameBmp.height)
-                    val workBmp = if (maxSide > 480) {
-                        val s = 480f / maxSide.toFloat()
-                        Bitmap.createScaledBitmap(
-                            frameBmp,
-                            max(64, (frameBmp.width * s).roundToInt()),
-                            max(64, (frameBmp.height * s).roundToInt()),
-                            true
-                        )
-                    } else frameBmp
-                    try {
-                        val qMetrics = NativeScannerEngine.assessFrameQuality(workBmp)
-                        val mask = NeuralDocumentSegmenter.segmentDocumentMask(workBmp)
-                        val corners = if (mask != null) {
-                            val mesh = NativeScannerEngine.detectEdges(workBmp, mask)
-                            if (mesh.corners.size == 4) mesh.corners else emptyList()
-                        } else {
-                            emptyList()
-                        }
-                        corners to qMetrics
-                    } finally {
-                        if (workBmp !== frameBmp && !workBmp.isRecycled) workBmp.recycle()
+                    val qMetrics = NativeScannerEngine.assessFrameQuality(workBmp)
+                    val mask = NeuralDocumentSegmenter.segmentDocumentMask(workBmp)
+                    val corners = if (mask != null) {
+                        val mesh = NativeScannerEngine.detectEdges(workBmp, mask)
+                        if (mesh.corners.size == 4) mesh.corners else emptyList()
+                    } else {
+                        emptyList()
                     }
+                    corners to qMetrics
                 } catch (_: Exception) {
                     emptyList<NormPoint>() to null
                 } finally {
-                    if (!frameBmp.isRecycled) frameBmp.recycle()
+                    if (!workBmp.isRecycled) workBmp.recycle()
                 }
             }
+            mlKitBusyAtomic.set(false)
+            if (capturingAtomic.get() || isScreenDisposed) continue
             if (metrics != null) {
                 liveFrameMetrics = metrics
             }
             if (refinedCorners.size == 4) {
-                mlKitCorners = refinedCorners
+                //eng Smooth polygon corners with deadband + EMA so the contour guide glides without jitter.
+                val prev = mlKitCorners
+                val smoothed = if (mlKitConfidenceActive && prev.size == 4) {
+                    val maxDelta = (0 until 4).maxOf { i ->
+                        max(abs(refinedCorners[i].x - prev[i].x), abs(refinedCorners[i].y - prev[i].y))
+                    }
+                    if (maxDelta < 0.009f) {
+                        prev
+                    } else if (maxDelta < 0.16f) {
+                        (0 until 4).map { i ->
+                            NormPoint(
+                                x = prev[i].x * 0.52f + refinedCorners[i].x * 0.48f,
+                                y = prev[i].y * 0.52f + refinedCorners[i].y * 0.48f
+                            )
+                        }
+                    } else {
+                        refinedCorners
+                    }
+                } else {
+                    refinedCorners
+                }
+                mlKitCorners = smoothed
+                neuralFrameAspect = aspect
                 mlKitConfidenceActive = true
+                mlKitMissStreak = 0
                 mlKitPulseNonce++
             } else {
-                mlKitConfidenceActive = false
+                //eng Hold active contour across 1 missed neural frame to prevent snapping back to resting brackets.
+                mlKitMissStreak++
+                if (mlKitMissStreak >= 2) {
+                    mlKitConfidenceActive = false
+                }
             }
-            mlKitBusy = false
         }
     }
 
@@ -543,74 +575,71 @@ fun ScannerScreen(
         }
     }
 
-    // Waits for AF/AE convergence and hand steadiness, then captures HQ burst or full-res optical frame.
+    //eng Capture crisp optical frame quickly without forcing AF re-hunt or unbounded burst stalls.
     fun captureFrame() {
         val cap = imageCapture ?: return
         if (isCapturing) return
         isCapturing = true
+        capturingAtomic.set(true)
         val lockedCorners = activeDetectedCorners
         val safetyCap = max(4600, activeResolution.maxProcessingDim).coerceAtMost(4800)
         val currentMode = captureMode
-        val mainExecutor = ContextCompat.getMainExecutor(context)
 
         scope.launch {
             try {
-                // Pre-capture AF/AE lock: await genuine lens focus convergence instead of guessing a short delay
-                val currentSharpness = liveAnalysis?.sharpness ?: 0.35f
-                val needsFocusSettle = lensFacing == CameraSelector.LENS_FACING_BACK &&
-                    (!liveTelemetry.isAfSettled || !isHandSteady || currentSharpness < 0.24f)
-                if (needsFocusSettle) {
-                    val cam = cameraRef
-                    if (cam != null && overlaySize.width > 0 && overlaySize.height > 0) {
-                        val cx = if (lockedCorners.size == 4) lockedCorners.map { it.x }.average().toFloat() else 0.5f
-                        val cy = if (lockedCorners.size == 4) lockedCorners.map { it.y }.average().toFloat() else 0.5f
-                        val pt = previewView.meteringPointFactory.createPoint(
-                            cx * overlaySize.width,
-                            cy * overlaySize.height
-                        )
-                        val action = FocusMeteringAction.Builder(
-                            pt,
-                            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
-                        ).setAutoCancelDuration(2, TimeUnit.SECONDS).build()
-                        val future = runCatching { cam.cameraControl.startFocusAndMetering(action) }.getOrNull()
-                        if (future != null) {
-                            withTimeoutOrNull(520L) {
-                                suspendCancellableCoroutine { afCont ->
-                                    future.addListener({
-                                        if (afCont.isActive) afCont.resume(Unit)
-                                    }, mainExecutor)
-                                }
-                            }
+                //eng Continuous AF stays locked; only wait briefly if AF is actively scanning or hand shake is high.
+                if (lensFacing == CameraSelector.LENS_FACING_BACK) {
+                    val afActiveScan = liveTelemetry.afState == CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN ||
+                        liveTelemetry.afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_SCAN
+                    if (afActiveScan) {
+                        var afWaited = 0L
+                        while (afWaited < 140L && !liveTelemetry.isAfSettled) {
+                            delay(35L)
+                            afWaited += 35L
                         }
                     }
-                    var waitedMs = 0L
-                    while (waitedMs < 220L && gyroMotionLevel >= 0.26f) {
-                        delay(40L)
-                        waitedMs += 40L
+                    var shakeWaited = 0L
+                    while (shakeWaited < 90L && gyroMotionLevel >= 0.45f) {
+                        delay(30L)
+                        shakeWaited += 30L
                     }
                 }
 
-                //eng Only run 2-frame burst when native engine is active and light/sharpness warrants it, keeping shutter fast.
+                //eng Only take 2-frame burst in genuine low light with bounded timeout so daylight captures fire instantaneously.
                 val useBurst = aiHqBurstEnabled &&
                     NativeScannerEngine.isLoaded &&
                     currentMode == UnifiedCaptureMode.SINGLE &&
                     lensFacing == CameraSelector.LENS_FACING_BACK &&
-                    (liveTelemetry.isLowLight || currentSharpness < 0.42f)
+                    liveTelemetry.isLowLight
                 val finalBmp: Bitmap? = if (useBurst) {
-                    val frame1 = captureSingleDecodedBitmap(cap, safetyCap)
-                    val frame2 = if (frame1 != null) {
-                        delay(55L)
+                    val frame1 = withTimeoutOrNull(4200L) {
                         captureSingleDecodedBitmap(cap, safetyCap)
-                    } else null
-                    val candidates = listOfNotNull(frame1, frame2)
-                    withContext(Dispatchers.Default) {
-                        NativeScannerEngine.selectBestBurstFrame(candidates)?.first
+                    }
+                    if (frame1 == null) {
+                        null
+                    } else {
+                        val frame2 = withTimeoutOrNull(1400L) {
+                            delay(45L)
+                            captureSingleDecodedBitmap(cap, safetyCap)
+                        }
+                        if (frame2 != null) {
+                            withContext(Dispatchers.Default) {
+                                NativeScannerEngine.selectBestBurstFrame(listOf(frame1, frame2))?.first
+                            }
+                        } else {
+                            frame1
+                        }
                     }
                 } else {
-                    captureSingleDecodedBitmap(cap, safetyCap)
+                    withTimeoutOrNull(4500L) {
+                        captureSingleDecodedBitmap(cap, safetyCap)
+                    }
                 }
 
-                if (finalBmp == null) return@launch
+                if (finalBmp == null) {
+                    onCaptureError("Camera capture timed out — please tap shutter again")
+                    return@launch
+                }
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 shutterNonce++
 
@@ -618,7 +647,8 @@ fun ScannerScreen(
                     UnifiedCaptureMode.SINGLE -> onDocumentCaptured(finalBmp, lockedCorners)
                     UnifiedCaptureMode.BATCH -> {
                         val queued = withContext(Dispatchers.IO) {
-                            val savedPath = ScanStorage.saveBitmapFile(context, "src", finalBmp, 96)
+                            //eng Save raw batch page as fast 97% JPEG so batch shutter resets smoothly in ~90ms.
+                            val savedPath = ScanStorage.saveBitmapFile(context, "src", finalBmp, 97)
                             val scale = 160f / max(1, max(finalBmp.width, finalBmp.height)).toFloat()
                             val thumb = Bitmap.createScaledBitmap(
                                 finalBmp,
@@ -654,6 +684,7 @@ fun ScannerScreen(
                     }
                 }
             } finally {
+                capturingAtomic.set(false)
                 isCapturing = false
             }
         }
@@ -754,17 +785,56 @@ fun ScannerScreen(
                 .build()
 
             var lastFrameMs = 0L
+            var lastNeuralSampleMs = 0L
             // Single reusable byte buffer eliminates per-frame GC churn on low-RAM devices.
             var reusableYBuf = ByteArray(0)
             analyzer.setAnalyzer(analysisExecutor) { proxy ->
                 try {
+                    //eng Yield all analysis CPU/ISP cycles immediately while a capture is in flight.
+                    if (capturingAtomic.get() || isScreenDisposed) return@setAnalyzer
                     val now = System.currentTimeMillis()
-                    if (lensFacing != CameraSelector.LENS_FACING_BACK || now - lastFrameMs < 95L) {
-                        if (lensFacing != CameraSelector.LENS_FACING_BACK) {
-                            mainExecutor.execute { liveAnalysis = null }
+                    if (lensFacing != CameraSelector.LENS_FACING_BACK) {
+                        if (now - lastFrameMs >= 200L) {
+                            lastFrameMs = now
+                            mainExecutor.execute { if (!isScreenDisposed) liveAnalysis = null }
                         }
                         return@setAnalyzer
                     }
+
+                    //eng Periodically convert & downscale one background frame for ML Kit segmentation without blocking main thread.
+                    val neuralIntervalMs = if (NativeScannerEngine.isLoaded) 900L else 1200L
+                    if (!mlKitBusyAtomic.get() && now - lastNeuralSampleMs >= neuralIntervalMs) {
+                        lastNeuralSampleMs = now
+                        runCatching {
+                            val rawBmp = proxy.toBitmap()
+                            val rotDeg = proxy.imageInfo.rotationDegrees
+                            val oriented = if (rotDeg != 0) {
+                                NativeScannerEngine.rotateBitmap(rawBmp, rotDeg).also {
+                                    if (it !== rawBmp && !rawBmp.isRecycled) rawBmp.recycle()
+                                }
+                            } else {
+                                rawBmp
+                            }
+                            val maxSide = max(oriented.width, oriented.height)
+                            val workBmp = if (maxSide > 420) {
+                                val s = 420f / maxSide.toFloat()
+                                Bitmap.createScaledBitmap(
+                                    oriented,
+                                    max(64, (oriented.width * s).roundToInt()),
+                                    max(64, (oriented.height * s).roundToInt()),
+                                    true
+                                ).also { if (!oriented.isRecycled) oriented.recycle() }
+                            } else {
+                                oriented
+                            }
+                            val aspect = workBmp.width.toFloat() / workBmp.height.toFloat().coerceAtLeast(1f)
+                            if (neuralFrameChannel.trySend(workBmp to aspect).isFailure) {
+                                if (!workBmp.isRecycled) workBmp.recycle()
+                            }
+                        }
+                    }
+
+                    if (now - lastFrameMs < 95L) return@setAnalyzer
                     //eng Skip Y-plane memory copy completely when native analyzer library is absent (eliminates wasted 1-2MB/frame churn).
                     if (!NativeScannerEngine.isLoaded) return@setAnalyzer
                     lastFrameMs = now
@@ -886,6 +956,7 @@ fun ScannerScreen(
                 if (!item.thumbnail.isRecycled) item.thumbnail.recycle()
                 runCatching { File(item.filePath).delete() }
             }
+            neuralFrameChannel.close()
             batchQueue.clear()
         }
     }
@@ -895,8 +966,8 @@ fun ScannerScreen(
     val isLocked = hasDoc && isSharp && isHandSteady && stabilityCount >= 2
 
     // Pre-projects raw contour corners into unified view-space normalized coords (0..1)
-    // before animating, eliminating jumps between resting brackets, YUV frames, and 850ms ML Kit passes.
-    val targetViewCorners = remember(hasDoc, activeDetectedCorners, mlKitConfidenceActive, liveAnalysis, overlaySize) {
+    // before animating, eliminating jumps between resting brackets, YUV frames, and neural passes.
+    val targetViewCorners = remember(hasDoc, activeDetectedCorners, mlKitConfidenceActive, neuralFrameAspect, liveAnalysis, overlaySize) {
         val defaultRect = listOf(
             Offset(0.12f, 0.14f),
             Offset(0.88f, 0.14f),
@@ -910,7 +981,7 @@ fun ScannerScreen(
         val boxH = overlaySize.height.toFloat()
         val boxAspect = boxW / boxH
         val camAspect = if (mlKitConfidenceActive) {
-            boxAspect
+            neuralFrameAspect.coerceIn(0.4f, 2.2f)
         } else {
             (liveAnalysis?.frameAspect ?: boxAspect).coerceIn(0.4f, 2.2f)
         }
@@ -932,9 +1003,9 @@ fun ScannerScreen(
         }
     }
 
-    // Damped spring tuned to glide smoothly across the 850ms ML Kit contour cadence without jitter.
+    //eng Critically-damped spring tuned for smooth contour gliding without overshoot or micro-jitter.
     val cornerSpring = remember {
-        spring<Offset>(dampingRatio = 0.78f, stiffness = 175f)
+        spring<Offset>(dampingRatio = 0.90f, stiffness = 210f)
     }
     val animC0 by animateOffsetAsState(targetViewCorners[0], cornerSpring, label = "polyC0")
     val animC1 by animateOffsetAsState(targetViewCorners[1], cornerSpring, label = "polyC1")
@@ -985,6 +1056,7 @@ fun ScannerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .clipToBounds()
             .background(Color.Black)
             .testTag("scanner_viewfinder_screen")
     ) {
@@ -1312,7 +1384,7 @@ fun ScannerScreen(
             }
             val glareWarning = (liveFrameMetrics?.glareFraction ?: 0f) > 0.14f
             val statusLabel = when {
-                isCapturing -> if (aiHqBurstEnabled && captureMode == UnifiedCaptureMode.SINGLE) {
+                isCapturing -> if (aiHqBurstEnabled && captureMode == UnifiedCaptureMode.SINGLE && liveTelemetry.isLowLight) {
                     "AI HQ+ Burst ${activeResolution.mpShortLabel}…"
                 } else {
                     "Capturing ${activeResolution.mpShortLabel}…"

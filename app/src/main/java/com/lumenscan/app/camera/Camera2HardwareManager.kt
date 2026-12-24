@@ -230,44 +230,46 @@ object Camera2HardwareManager {
         }
 
         if (isStillCapture) {
-            //eng Apply noise reduction only if explicitly advertised as supported by the camera sensor.
+            //eng Prefer ZSL/FAST noise reduction and FAST edge mode so HAL3 ZSL capture stays instant without shutter stalls.
             val nrMode = when {
-                profile.supportsMinimalNoiseReduction -> CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL
                 profile.supportsZslNoiseReduction -> CaptureRequest.NOISE_REDUCTION_MODE_ZERO_SHUTTER_LAG
                 profile.supportsFastNoiseReduction -> CaptureRequest.NOISE_REDUCTION_MODE_FAST
+                profile.supportsMinimalNoiseReduction -> CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL
                 else -> null
             }
             if (nrMode != null) {
                 extender.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, nrMode)
             }
 
-            //eng Apply edge mode only if supported to avoid invalid capture request warnings on legacy HALs.
+            //eng Prefer FAST edge mode on still captures; avoid EDGE_OFF/HIGH_QUALITY stalls on non-LEVEL_3 HALs.
             val edgeMode = when {
-                profile.supportsEdgeOff -> CaptureRequest.EDGE_MODE_OFF
                 profile.supportsEdgeFast -> CaptureRequest.EDGE_MODE_FAST
+                profile.supportsEdgeOff -> CaptureRequest.EDGE_MODE_OFF
                 else -> null
             }
             if (edgeMode != null) {
                 extender.setCaptureRequestOption(CaptureRequest.EDGE_MODE, edgeMode)
             }
 
-            if (profile.supportsHighQualityShading) {
-                extender.setCaptureRequestOption(
-                    CaptureRequest.SHADING_MODE,
-                    CaptureRequest.SHADING_MODE_HIGH_QUALITY
-                )
-            }
-            if (profile.supportsHighQualityHotPixel) {
-                extender.setCaptureRequestOption(
-                    CaptureRequest.HOT_PIXEL_MODE,
-                    CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY
-                )
-            }
-            if (profile.supportsHighQualityAberration) {
-                extender.setCaptureRequestOption(
-                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
-                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
-                )
+            if (profile.hardwareLevel == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3) {
+                if (profile.supportsHighQualityShading) {
+                    extender.setCaptureRequestOption(
+                        CaptureRequest.SHADING_MODE,
+                        CaptureRequest.SHADING_MODE_HIGH_QUALITY
+                    )
+                }
+                if (profile.supportsHighQualityHotPixel) {
+                    extender.setCaptureRequestOption(
+                        CaptureRequest.HOT_PIXEL_MODE,
+                        CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY
+                    )
+                }
+                if (profile.supportsHighQualityAberration) {
+                    extender.setCaptureRequestOption(
+                        CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                        CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+                    )
+                }
             }
         }
 
