@@ -19,6 +19,7 @@ import shree.lumenscan.model.BackupCompressionMode
 import shree.lumenscan.model.BackupDatePreset
 import shree.lumenscan.model.BackupOptions
 import shree.lumenscan.model.BackupScope
+import shree.lumenscan.model.DewarpMode
 import shree.lumenscan.model.DocumentFolders
 import shree.lumenscan.model.EdgeMesh
 import shree.lumenscan.model.FilterMode
@@ -1150,6 +1151,7 @@ object ScanStorage {
                     put("defaultFilter", settings.defaultFilter.name)
                     put("defaultQuality", settings.defaultQuality.name)
                     put("flatbedDewarp", settings.flatbedDewarp)
+                    put("dewarpMode", settings.dewarpMode.name)
                     put("autoDetectEdges", settings.autoDetectEdges)
                     put("magnetSnapEnabled", settings.magnetSnapEnabled)
                     put("defaultDocPrefix", settings.defaultDocPrefix)
@@ -1325,6 +1327,9 @@ object ScanStorage {
                             PdfQuality.valueOf(o.optString("defaultQuality", currentSettings.defaultQuality.name))
                         }.getOrDefault(currentSettings.defaultQuality),
                         flatbedDewarp = o.optBoolean("flatbedDewarp", currentSettings.flatbedDewarp),
+                        dewarpMode = runCatching {
+                            DewarpMode.valueOf(o.optString("dewarpMode", currentSettings.dewarpMode.name))
+                        }.getOrDefault(currentSettings.dewarpMode),
                         autoDetectEdges = o.optBoolean("autoDetectEdges", currentSettings.autoDetectEdges),
                         magnetSnapEnabled = o.optBoolean("magnetSnapEnabled", currentSettings.magnetSnapEnabled),
                         defaultDocPrefix = o.optString("defaultDocPrefix", currentSettings.defaultDocPrefix),
@@ -1448,6 +1453,7 @@ object ScanStorage {
                     put("contrast", p.contrast.toDouble())
                     put("sharpness", p.sharpness.toDouble())
                     put("flatbedDewarp", p.flatbedDewarp)
+                    put("dewarpMode", p.dewarpMode.name)
                     put("fineStraightenDeg", p.fineStraightenDeg.toDouble())
                     put("mesh", JSONObject().apply {
                         put("corners", serializePoints(p.mesh.corners))
@@ -1496,6 +1502,9 @@ object ScanStorage {
                 contrast = p.optDouble("contrast", 0.0).toFloat(),
                 sharpness = p.optDouble("sharpness", 28.0).toFloat(),
                 flatbedDewarp = p.optBoolean("flatbedDewarp", true),
+                dewarpMode = runCatching {
+                    DewarpMode.valueOf(p.optString("dewarpMode", DewarpMode.AUTO.name))
+                }.getOrDefault(DewarpMode.AUTO),
                 fineStraightenDeg = p.optDouble("fineStraightenDeg", 0.0).toFloat(),
                 mesh = EdgeMesh(
                     corners = parsePoints(m.getJSONArray("corners")),

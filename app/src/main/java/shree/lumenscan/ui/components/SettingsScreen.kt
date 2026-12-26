@@ -122,6 +122,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import shree.lumenscan.filemanager.LumenFileManagerDialog
 import shree.lumenscan.model.AppSettings
 import shree.lumenscan.model.CustomThemePreset
+import shree.lumenscan.model.DewarpMode
 import shree.lumenscan.model.FilterMode
 import shree.lumenscan.model.GlossThemeStyle
 import shree.lumenscan.model.PageMarginOption
@@ -659,6 +660,46 @@ fun SettingsScreen(
                 icon = Icons.Default.Straighten,
                 testTag = "settings_toggle_flatbed"
             )
+            if (settings.flatbedDewarp) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    DewarpMode.entries.forEach { mode ->
+                        val isSel = settings.dewarpMode == mode
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (isSel) glossPalette.accent.copy(alpha = if (settings.darkTheme) 0.30f else 0.16f)
+                                    else glossPalette.surfaceVariant.copy(alpha = 0.50f)
+                                )
+                                .border(
+                                    0.8.dp,
+                                    if (isSel) glossPalette.accent.copy(alpha = 0.85f)
+                                    else glossPalette.rimTop.copy(alpha = if (settings.darkTheme) 0.35f else 0.72f),
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .clickable { onSettingsChange(settings.copy(dewarpMode = mode)) }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = mode.shortLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 10.sp
+                                ),
+                                color = if (isSel) glossPalette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
             SettingsToggleRow(
                 title = "Magnetic Edge Snap",
                 description = "Locks crop handles onto detected paper edges.",

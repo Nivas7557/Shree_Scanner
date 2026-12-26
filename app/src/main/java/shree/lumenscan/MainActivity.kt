@@ -98,6 +98,7 @@ import shree.lumenscan.model.AppSettings
 import shree.lumenscan.model.BackupCompressionMode
 import shree.lumenscan.model.BackupOptions
 import shree.lumenscan.model.BackupScope
+import shree.lumenscan.model.DewarpMode
 import shree.lumenscan.model.DocumentFolders
 import shree.lumenscan.model.EdgeMesh
 import shree.lumenscan.model.ExportOptions
@@ -882,7 +883,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Core HD optical pipeline: combines Printed-Line Lock OCR assist + Fine Straighten + Laser Stroke Polish
+            // Core HD optical pipeline: combines Printed-Line Lock OCR assist + Fine Straighten + Laser Stroke Polish + 3D Flatbed Dewarp
             suspend fun processPageBitmap(
                 source: Bitmap,
                 mesh: EdgeMesh,
@@ -891,7 +892,8 @@ class MainActivity : ComponentActivity() {
                 contrast: Float,
                 sharpness: Float,
                 flatbedDewarp: Boolean,
-                fineStraightenDeg: Float = 0f
+                fineStraightenDeg: Float = 0f,
+                dewarpMode: DewarpMode = DewarpMode.AUTO
             ): Bitmap = withContext(Dispatchers.Default) {
                 var ocrSkewHint = 0f
                 //eng Skip OCR skew pre-pass when running in pure-Kotlin fallback mode (saves 1.5-2.5s per Printer Pro scan).
@@ -900,6 +902,7 @@ class MainActivity : ComponentActivity() {
                         source = source,
                         mesh = mesh,
                         flatbedDewarp = false,
+                        dewarpMode = dewarpMode,
                         maxOutputDim = 1100
                     )
                     ocrSkewHint = OcrUtils.estimateSkewAngleDegrees(probeBmp)
@@ -913,6 +916,7 @@ class MainActivity : ComponentActivity() {
                     contrast = contrast,
                     sharpness = sharpness,
                     flatbedDewarp = flatbedDewarp,
+                    dewarpMode = dewarpMode,
                     maxOutputDim = activeMaxDim,
                     ocrSkewHintDeg = ocrSkewHint,
                     manualSkewDeg = fineStraightenDeg
@@ -1265,7 +1269,8 @@ class MainActivity : ComponentActivity() {
                                     contrast = p.contrast,
                                     sharpness = p.sharpness,
                                     flatbedDewarp = p.flatbedDewarp,
-                                    fineStraightenDeg = p.fineStraightenDeg
+                                    fineStraightenDeg = p.fineStraightenDeg,
+                                    dewarpMode = p.dewarpMode
                                 )
                                 oriented.recycle()
                                 val outPath = withContext(Dispatchers.IO) {
@@ -1351,6 +1356,7 @@ class MainActivity : ComponentActivity() {
                         contrast = existing?.contrast ?: 0f,
                         sharpness = existing?.sharpness ?: 26f,
                         flatbedDewarp = existing?.flatbedDewarp ?: curSettings.flatbedDewarp,
+                        dewarpMode = existing?.dewarpMode ?: curSettings.dewarpMode,
                         rotation = 0
                     )
                     if (pageIndex in curPages.indices) {
@@ -1433,7 +1439,8 @@ class MainActivity : ComponentActivity() {
                                     mesh = seededMesh,
                                     filter = currentSettings.defaultFilter,
                                     sharpness = 26f,
-                                    flatbedDewarp = currentSettings.flatbedDewarp
+                                    flatbedDewarp = currentSettings.flatbedDewarp,
+                                    dewarpMode = currentSettings.dewarpMode
                                 )
                             )
                         } else if (skipReCropAndFilter) {
@@ -1451,7 +1458,8 @@ class MainActivity : ComponentActivity() {
                                     mesh = EdgeMesh.fullFrame(),
                                     filter = FilterMode.ORIGINAL,
                                     sharpness = 0f,
-                                    flatbedDewarp = false
+                                    flatbedDewarp = false,
+                                    dewarpMode = currentSettings.dewarpMode
                                 )
                             )
                         } else {
@@ -1469,7 +1477,8 @@ class MainActivity : ComponentActivity() {
                                 brightness = 0f,
                                 contrast = 0f,
                                 sharpness = 26f,
-                                flatbedDewarp = currentSettings.flatbedDewarp
+                                flatbedDewarp = currentSettings.flatbedDewarp,
+                                dewarpMode = currentSettings.dewarpMode
                             )
                             val outPath = withContext(Dispatchers.IO) {
                                 ScanStorage.saveBitmapFile(this@MainActivity, "out", processedBmp, 96)
@@ -1485,7 +1494,8 @@ class MainActivity : ComponentActivity() {
                                     mesh = mesh,
                                     filter = currentSettings.defaultFilter,
                                     sharpness = 26f,
-                                    flatbedDewarp = currentSettings.flatbedDewarp
+                                    flatbedDewarp = currentSettings.flatbedDewarp,
+                                    dewarpMode = currentSettings.dewarpMode
                                 )
                             )
                         }
@@ -1549,7 +1559,8 @@ class MainActivity : ComponentActivity() {
                             mesh = EdgeMesh.default4Point(),
                             filter = currentSettings.defaultFilter,
                             sharpness = 26f,
-                            flatbedDewarp = currentSettings.flatbedDewarp
+                            flatbedDewarp = currentSettings.flatbedDewarp,
+                            dewarpMode = currentSettings.dewarpMode
                         )
                     }
                     if (editState.pages.isEmpty()) {
@@ -1717,7 +1728,8 @@ class MainActivity : ComponentActivity() {
                                             mesh = EdgeMesh.fullFrame(),
                                             filter = FilterMode.ORIGINAL,
                                             sharpness = 0f,
-                                            flatbedDewarp = false
+                                            flatbedDewarp = false,
+                                            dewarpMode = currentSettings.dewarpMode
                                         )
                                     )
                                 } else {
@@ -1739,7 +1751,8 @@ class MainActivity : ComponentActivity() {
                                         brightness = 0f,
                                         contrast = 0f,
                                         sharpness = 28f,
-                                        flatbedDewarp = currentSettings.flatbedDewarp
+                                        flatbedDewarp = currentSettings.flatbedDewarp,
+                                        dewarpMode = currentSettings.dewarpMode
                                     )
                                     val outPath = withContext(Dispatchers.IO) {
                                         ScanStorage.saveBitmapFile(this@MainActivity, "out", processedBmp, 96)
@@ -1753,7 +1766,8 @@ class MainActivity : ComponentActivity() {
                                             mesh = mesh,
                                             filter = currentSettings.defaultFilter,
                                             sharpness = 28f,
-                                            flatbedDewarp = currentSettings.flatbedDewarp
+                                            flatbedDewarp = currentSettings.flatbedDewarp,
+                                            dewarpMode = currentSettings.dewarpMode
                                         )
                                     )
                                 }
@@ -2101,6 +2115,7 @@ class MainActivity : ComponentActivity() {
                                         source = rotated,
                                         mesh = page.mesh,
                                         flatbedDewarp = page.flatbedDewarp,
+                                        dewarpMode = page.dewarpMode,
                                         manualSkewDeg = page.fineStraightenDeg,
                                         maxOutputDim = 2400
                                     )
@@ -2112,6 +2127,7 @@ class MainActivity : ComponentActivity() {
                                         contrast = page.contrast,
                                         sharpness = 26f,
                                         flatbedDewarp = page.flatbedDewarp,
+                                        dewarpMode = page.dewarpMode,
                                         manualSkewDeg = page.fineStraightenDeg,
                                         maxOutputDim = 2000
                                     )
@@ -3187,7 +3203,8 @@ class MainActivity : ComponentActivity() {
                                                                 contrast = page.contrast,
                                                                 sharpness = page.sharpness,
                                                                 flatbedDewarp = page.flatbedDewarp,
-                                                                fineStraightenDeg = page.fineStraightenDeg
+                                                                fineStraightenDeg = page.fineStraightenDeg,
+                                                                dewarpMode = page.dewarpMode
                                                             )
                                                             if (fullSource != null && fullSource !== srcBmp && !fullSource.isRecycled) {
                                                                 fullSource.recycle()
@@ -3254,7 +3271,8 @@ class MainActivity : ComponentActivity() {
                                                         contrast = target.contrast,
                                                         sharpness = target.sharpness,
                                                         flatbedDewarp = target.flatbedDewarp,
-                                                        fineStraightenDeg = target.fineStraightenDeg
+                                                        fineStraightenDeg = target.fineStraightenDeg,
+                                                        dewarpMode = target.dewarpMode
                                                     )
                                                     val outPath = withContext(Dispatchers.IO) {
                                                         ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
@@ -3384,7 +3402,8 @@ class MainActivity : ComponentActivity() {
                                                                 brightness = target.brightness,
                                                                 contrast = target.contrast,
                                                                 sharpness = target.sharpness,
-                                                                flatbedDewarp = target.flatbedDewarp
+                                                                flatbedDewarp = target.flatbedDewarp,
+                                                                dewarpMode = target.dewarpMode
                                                             )
                                                         }
                                                     }
@@ -3466,7 +3485,7 @@ class MainActivity : ComponentActivity() {
                                                 if (bmp != null) redactPageBitmap = bmp
                                             }
                                         },
-                                        onApplyFilter = { mode, b, c, s, dewarp, fineDeg ->
+                                        onApplyFilter = { mode, b, c, s, dewarp, fineDeg, dMode ->
                                             val targetIdx = editState.activePageIndex
                                             val target = editState.pages.getOrNull(targetIdx) ?: return@FilterStudioScreen
                                             scope.launch {
@@ -3484,7 +3503,8 @@ class MainActivity : ComponentActivity() {
                                                         contrast = c,
                                                         sharpness = s,
                                                         flatbedDewarp = dewarp,
-                                                        fineStraightenDeg = fineDeg
+                                                        fineStraightenDeg = fineDeg,
+                                                        dewarpMode = dMode
                                                     )
                                                     val outPath = withContext(Dispatchers.IO) {
                                                         ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
@@ -3504,6 +3524,7 @@ class MainActivity : ComponentActivity() {
                                                                     contrast = c,
                                                                     sharpness = s,
                                                                     flatbedDewarp = dewarp,
+                                                                    dewarpMode = dMode,
                                                                     fineStraightenDeg = fineDeg,
                                                                     processedPath = outPath
                                                                 )
@@ -3515,7 +3536,7 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         },
-                                        onApplyFilterToAll = { mode, b, c, s, dewarp, fineDeg ->
+                                        onApplyFilterToAll = { mode, b, c, s, dewarp, fineDeg, dMode ->
                                             val curPages = editState.pages
                                             if (curPages.isEmpty()) return@FilterStudioScreen
                                             val targetDocId = activeDocId
@@ -3557,7 +3578,8 @@ class MainActivity : ComponentActivity() {
                                                             contrast = c,
                                                             sharpness = s,
                                                             flatbedDewarp = dewarp,
-                                                            fineStraightenDeg = fineDeg
+                                                            fineStraightenDeg = fineDeg,
+                                                            dewarpMode = dMode
                                                         )
                                                         val outPath = withContext(Dispatchers.IO) {
                                                             ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
@@ -3575,6 +3597,7 @@ class MainActivity : ComponentActivity() {
                                                                 contrast = c,
                                                                 sharpness = s,
                                                                 flatbedDewarp = dewarp,
+                                                                dewarpMode = dMode,
                                                                 fineStraightenDeg = fineDeg,
                                                                 processedPath = outPath
                                                             )
@@ -3636,7 +3659,8 @@ class MainActivity : ComponentActivity() {
                                                         contrast = 0f,
                                                         sharpness = 28f,
                                                         flatbedDewarp = target.flatbedDewarp,
-                                                        fineStraightenDeg = target.fineStraightenDeg
+                                                        fineStraightenDeg = target.fineStraightenDeg,
+                                                        dewarpMode = target.dewarpMode
                                                     )
                                                     val outPath = withContext(Dispatchers.IO) {
                                                         ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)
@@ -3703,7 +3727,8 @@ class MainActivity : ComponentActivity() {
                                                             contrast = 0f,
                                                             sharpness = 26f,
                                                             flatbedDewarp = target.flatbedDewarp,
-                                                            fineStraightenDeg = target.fineStraightenDeg
+                                                            fineStraightenDeg = target.fineStraightenDeg,
+                                                            dewarpMode = target.dewarpMode
                                                         )
                                                         val outPath = withContext(Dispatchers.IO) {
                                                             ScanStorage.saveBitmapFile(this@MainActivity, "out", outBmp, 96)

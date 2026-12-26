@@ -3,6 +3,7 @@ package shree.lumenscan.nativebridge
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Matrix
+import shree.lumenscan.model.DewarpMode
 import shree.lumenscan.model.EdgeMesh
 import shree.lumenscan.model.EdgeSide
 import shree.lumenscan.model.FilterMode
@@ -144,6 +145,7 @@ object NativeScannerEngine {
         contrast: Float,
         sharpness: Float,
         flatbedDewarp: Boolean,
+        dewarpMode: Int,
         ocrSkewHintDeg: Float,
         manualSkewDeg: Float,
         outBitmap: Bitmap
@@ -788,6 +790,7 @@ object NativeScannerEngine {
         contrast: Float,
         sharpness: Float,
         flatbedDewarp: Boolean = true,
+        dewarpMode: DewarpMode = DewarpMode.AUTO,
         ocrSkewHintDeg: Float = 0f,
         manualSkewDeg: Float = 0f,
         maxOutputDim: Int = 2400
@@ -799,6 +802,7 @@ object NativeScannerEngine {
         contrast = contrast,
         sharpness = sharpness,
         flatbedDewarp = flatbedDewarp,
+        dewarpMode = dewarpMode,
         ocrSkewHintDeg = ocrSkewHintDeg,
         manualSkewDeg = manualSkewDeg,
         maxOutputDim = maxOutputDim
@@ -809,6 +813,7 @@ object NativeScannerEngine {
         source: Bitmap,
         mesh: EdgeMesh,
         flatbedDewarp: Boolean = true,
+        dewarpMode: DewarpMode = DewarpMode.AUTO,
         manualSkewDeg: Float = 0f,
         maxOutputDim: Int = 2400
     ): Bitmap = warpInternal(
@@ -819,6 +824,7 @@ object NativeScannerEngine {
         contrast = 0f,
         sharpness = 18f,
         flatbedDewarp = flatbedDewarp,
+        dewarpMode = dewarpMode,
         ocrSkewHintDeg = 0f,
         manualSkewDeg = manualSkewDeg,
         maxOutputDim = maxOutputDim
@@ -832,6 +838,7 @@ object NativeScannerEngine {
         contrast: Float,
         sharpness: Float,
         flatbedDewarp: Boolean,
+        dewarpMode: DewarpMode,
         ocrSkewHintDeg: Float,
         manualSkewDeg: Float,
         maxOutputDim: Int
@@ -851,7 +858,9 @@ object NativeScannerEngine {
                     brightness = brightness,
                     contrast = contrast,
                     sharpness = sharpness,
-                    maxOutputDim = maxOutputDim
+                    maxOutputDim = maxOutputDim,
+                    flatbedDewarp = flatbedDewarp,
+                    dewarpMode = dewarpMode
                 )
             }
             val sw = rgba.width.toFloat()
@@ -900,6 +909,7 @@ object NativeScannerEngine {
                 contrast = contrast,
                 sharpness = sharpness,
                 flatbedDewarp = flatbedDewarp,
+                dewarpMode = dewarpMode.code,
                 ocrSkewHintDeg = ocrSkewHintDeg,
                 manualSkewDeg = manualSkewDeg,
                 outBitmap = outBitmap

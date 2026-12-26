@@ -351,6 +351,13 @@ enum class UpdateChannel(val label: String, val summary: String) {
     OFF("Off", "Manual checks only")
 }
 
+enum class DewarpMode(val code: Int, val label: String, val shortLabel: String, val summary: String) {
+    AUTO(0, "AI Auto 3D", "Auto 3D", "Detects paper roll & levels wavy textlines"),
+    CYLINDER(1, "Pro 1: 3D Roll", "Pro 1: Roll", "Developable cylinder unroller for curved & rolled paper"),
+    TEXTLINE(2, "Pro 2: Textline", "Pro 2: Lines", "Multi-band baseline leveler for wavy fluttered paper"),
+    PLANAR(3, "Standard 2D", "Planar 2D", "Rigid 4-point perspective only (flat paper on table)")
+}
+
 data class AppSettings(
     val darkTheme: Boolean = false,
     val gradientThemesEnabled: Boolean = true,
@@ -358,6 +365,7 @@ data class AppSettings(
     val defaultFilter: FilterMode = FilterMode.PRINTER,
     val defaultQuality: PdfQuality = PdfQuality.HIGH,
     val flatbedDewarp: Boolean = true,
+    val dewarpMode: DewarpMode = DewarpMode.AUTO,
     val autoDetectEdges: Boolean = false,
     val magnetSnapEnabled: Boolean = true,
     val defaultDocPrefix: String = "Scanned Document",
@@ -401,6 +409,7 @@ data class ScanPage(
     val contrast: Float = 0f,
     val sharpness: Float = 28f,
     val flatbedDewarp: Boolean = true,
+    val dewarpMode: DewarpMode = DewarpMode.AUTO,
     val fineStraightenDeg: Float = 0f
 )
 

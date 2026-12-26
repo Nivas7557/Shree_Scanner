@@ -797,8 +797,24 @@ inline Pt evalNormalEdgeDelta(const NormalCurveEdge& e, const Pt& projEdgePt) {
     return {e.nx * d, e.ny * d};
 }
 
-// BEFORE full-resolution warping so perspective + deskew happen in ONE crisp bicubic pass!
-float estimateDeskewAngleFromSource(
+// =========================================================================================
+// 3D Non-Planar Flatbed Dewarping & Text Baseline Profiling Engine
+// =========================================================================================
+// Models developable cylindrical paper roll (Z(x) = Z0 * (1 - cos(pi*x))) and multi-band
+// baseline tilt / gutter arch in a single unrolled displacement field.
+// Evaluated directly in Stage 1 single-pass Catmull-Rom bicubic sampling (zero double-resampling blur!).
+struct DewarpGrid {
+    bool active = false;
+    float deskewDeg = 0.0f;
+    float rollAmp = 0.0f;
+    float archC2 = 0.0f;
+    std::vector<float> deltaU;      // size dw: horizontal developable cylinder unroll
+    std::vector<float> archV;       // size dw: parabolic vertical gutter arch sag correction
+    std::vector<float> uRel;        // size dw: relative horizontal coordinate (u - 0.5)
+    std::vector<float> tanBandDegY; // size dh: smooth vertical spline of horizontal baseline tilt
+};
+
+DewarpGrid estimateFlatbedDeskewAndDewarp(
     const uint8_t* srcBytes,
     int sw,
     int sh,
@@ -815,9 +831,21 @@ float estimateDeskewAngleFromSource(
     bool hasCurves,
     int dw,
     int dh,
-    float ocrSkewHintDeg
+    float ocrSkewHintDeg,
+    float manualSkewDeg,
+    bool flatbedDewarp,
+    int dewarpMode
 ) {
-    // Validate 0.0 deg, +/- ocrSkewHintDeg, and [-6.0..+6.0] deg via printed-line projection energy.
+    DewarpGrid grid;
+    if (!flatbedDewarp || dewarpMode == 3) {
+        if (std::fabs(manualSkewDeg) >= 0.05f) {
+            grid.deskewDeg = clampf(manualSkewDeg, -6.0f, 6.0f);
+        }
+        grid.active = false;
+        return grid;
+    }
+
+    // Step 1: Precompute fast low-res preview subGray (pw x ph, ~240x320) directly from sensor
     int pw = std::max(120, std::min(360, dw / 5));
     int ph = std::max(120, static_cast<int>(pw * (static_cast<float>(dh) / std::max(1, dw))));
     if (ph > 460) {
@@ -861,7 +889,6 @@ float estimateDeskewAngleFromSource(
                     mapped.y += sxU * dR.y;
                 }
             }
-            // Skip out-of-frame / torn-corner pixels so dark photo rims never corrupt skew estimation
             if (mapped.x < 0.005f || mapped.x > 0.995f || mapped.y < 0.005f || mapped.y > 0.995f) {
                 subGray[y * pw + x] = 255.0f;
                 continue;
@@ -876,15 +903,18 @@ float estimateDeskewAngleFromSource(
     std::vector<double> integ;
     buildIntegral(subGray, pw, ph, integ);
     int rad = std::max(3, std::min(pw, ph) / 32);
-    std::vector<Pt> inkPtsTop;
-    std::vector<Pt> inkPtsBot;
+
+    // Collect horizontal printed strokes and orthogonal table columns
+    std::vector<Pt> inkPtsTop, inkPtsBot, allInkPts, vertPts;
     inkPtsTop.reserve((pw * ph) / 10);
     inkPtsBot.reserve((pw * ph) / 10);
+    allInkPts.reserve((pw * ph) / 8);
+    vertPts.reserve((pw * ph) / 16);
+
     int x0 = static_cast<int>(pw * 0.07f), x1 = static_cast<int>(pw * 0.93f);
     int y0 = static_cast<int>(ph * 0.05f), y1 = static_cast<int>(ph * 0.95f);
     float cx = pw * 0.5f, cy = ph * 0.5f;
 
-    // Collect crisp ink pixels prioritizing horizontal printed text strokes (suppresses stamps/vertical lines)
     for (int y = y0; y < y1; ++y) {
         for (int x = x0; x < x1; ++x) {
             float mean = static_cast<float>(queryIntegralMean(integ, pw, ph, x, y, rad));
@@ -892,152 +922,17 @@ float estimateDeskewAngleFromSource(
             if (diff > 15.0f) {
                 float leftD = (x > 1) ? (mean - subGray[y * pw + (x - 1)]) : 0.0f;
                 float rightD = (x + 1 < pw) ? (mean - subGray[y * pw + (x + 1)]) : 0.0f;
+                float upD = (y > 1) ? (mean - subGray[(y - 1) * pw + x]) : 0.0f;
+                float dnD = (y + 1 < ph) ? (mean - subGray[(y + 1) * pw + x]) : 0.0f;
+
                 if (leftD > 7.5f || rightD > 7.5f) {
+                    Pt pt{static_cast<float>(x), static_cast<float>(y)};
+                    allInkPts.push_back(pt);
                     if (y < ph / 2) {
                         inkPtsTop.push_back({x - cx, y - cy});
                     } else {
                         inkPtsBot.push_back({x - cx, y - cy});
                     }
-                }
-            }
-        }
-    }
-    if (inkPtsTop.size() + inkPtsBot.size() < 80) return 0.0f;
-
-    auto scoreHalf = [&](const std::vector<Pt>& pts, float deg) -> double {
-        if (pts.size() < 25) return 0.0;
-        float radA = deg * 3.14159265f / 180.0f;
-        float s = std::sin(radA);
-        float c = std::cos(radA);
-        std::vector<int> hist(ph, 0);
-        for (const auto& p : pts) {
-            int ry = static_cast<int>(p.x * s + p.y * c + cy + 0.5f);
-            if (ry >= 0 && ry < ph) hist[ry]++;
-        }
-        double energy = 0.0;
-        for (int y = 1; y < ph; ++y) {
-            double diff = static_cast<double>(hist[y] - hist[y - 1]);
-            energy += diff * diff;
-        }
-        return energy;
-    };
-
-    auto scoreAngle = [&](float deg) -> double {
-        return scoreHalf(inkPtsTop, deg) + scoreHalf(inkPtsBot, deg);
-    };
-
-    float bestAngleDeg = 0.0f;
-    double zeroTop = scoreHalf(inkPtsTop, 0.0f);
-    double zeroBot = scoreHalf(inkPtsBot, 0.0f);
-    double zeroScore = zeroTop + zeroBot;
-    double bestScore = zeroScore;
-
-    // Coarse search across full realistic handheld skew range [-6.0..+6.0 deg]
-    for (float a = -6.0f; a <= 6.01f; a += 0.25f) {
-        double sc = scoreAngle(a);
-        if (sc > bestScore) {
-            bestScore = sc;
-            bestAngleDeg = a;
-        }
-    }
-
-    // Explicitly validate both +ocrSkewHintDeg and -ocrSkewHintDeg through scoreAngle so sign never flips wrong
-    if (std::fabs(ocrSkewHintDeg) >= 0.25f && std::fabs(ocrSkewHintDeg) <= 6.0f) {
-        float cands[2] = { ocrSkewHintDeg, -ocrSkewHintDeg };
-        for (float cand : cands) {
-            double sc = scoreAngle(cand);
-            if (sc > bestScore) {
-                bestScore = sc;
-                bestAngleDeg = cand;
-            }
-        }
-    }
-
-    // Fine 0.05 deg refinement around winning candidate for laser-flat printed baselines
-    float centerA = bestAngleDeg;
-    for (float a = centerA - 0.28f; a <= centerA + 0.29f; a += 0.05f) {
-        if (std::fabs(a) > 6.2f) continue;
-        double sc = scoreAngle(a);
-        if (sc > bestScore) {
-            bestScore = sc;
-            bestAngleDeg = a;
-        }
-    }
-
-    // Dual-half consistency check with strong-global-gain allowance (handles pages with blank header/logo + dense body)
-    bool bothHalvesValid = (inkPtsTop.size() >= 45 && inkPtsBot.size() >= 45);
-    if (bothHalvesValid) {
-        double bestTop = scoreHalf(inkPtsTop, bestAngleDeg);
-        double bestBot = scoreHalf(inkPtsBot, bestAngleDeg);
-        bool halvesAgree = (bestTop >= zeroTop * 0.97 && bestBot >= zeroBot * 0.97);
-        bool strongGlobalGain = (bestScore >= zeroScore * 1.16) &&
-                                (bestTop >= zeroTop * 0.90 || bestBot >= zeroBot * 0.90);
-        if (!halvesAgree && !strongGlobalGain) {
-            return 0.0f;
-        }
-    }
-
-    // Require clear 6% projection sharpness gain over 0.0 deg and >= 0.25 deg slant before rotating
-    if (std::fabs(bestAngleDeg) < 0.25f || bestScore < zeroScore * 1.06) return 0.0f;
-    return bestAngleDeg;
-}
-
-// Coherent Fold / Curve Baseline Straightener:
-// Measures horizontal printed-ink alignment across 3 vertical zones + left/right page halves.
-// Keeps already-flat sheets/tables untouched while reliably leveling slanted/curved text baselines to 0.00 deg!
-void levelSlantedTextBands(
-    std::vector<float>& warpedRGB,
-    std::vector<float>& gray,
-    int dw,
-    int dh
-) {
-    if (dw < 240 || dh < 240) return;
-
-    const int ds = std::max(1, dw / 320);
-    const int pw = std::max(80, dw / ds);
-    const int ph = std::max(80, dh / ds);
-
-    std::vector<float> subGray(pw * ph, 255.0f);
-    for (int y = 0; y < ph; ++y) {
-        int sy = std::min(dh - 1, y * ds);
-        for (int x = 0; x < pw; ++x) {
-            int sx = std::min(dw - 1, x * ds);
-            subGray[y * pw + x] = gray[sy * dw + sx];
-        }
-    }
-
-    std::vector<double> integ;
-    buildIntegral(subGray, pw, ph, integ);
-    const int rad = std::max(3, std::min(pw, ph) / 34);
-
-    // Collect horizontal printed text strokes and tall vertical table border strokes
-    std::vector<Pt> leftPts, rightPts, allPrintedPts, vertPts;
-    allPrintedPts.reserve((pw * ph) / 8);
-    leftPts.reserve((pw * ph) / 14);
-    rightPts.reserve((pw * ph) / 14);
-    vertPts.reserve((pw * ph) / 16);
-
-    const int x0 = static_cast<int>(pw * 0.08f);
-    const int x1 = static_cast<int>(pw * 0.92f);
-    const int y0 = static_cast<int>(ph * 0.05f);
-    const int y1 = static_cast<int>(ph * 0.95f);
-    const float midPx = pw * 0.5f;
-
-    for (int y = y0; y < y1; ++y) {
-        for (int x = x0; x < x1; ++x) {
-            float mean = static_cast<float>(queryIntegralMean(integ, pw, ph, x, y, rad));
-            float diff = mean - subGray[y * pw + x];
-            if (diff > 15.5f) {
-                float leftD = (x > 1) ? (mean - subGray[y * pw + (x - 1)]) : 0.0f;
-                float rightD = (x + 1 < pw) ? (mean - subGray[y * pw + (x + 1)]) : 0.0f;
-                float upD = (y > 1) ? (mean - subGray[(y - 1) * pw + x]) : 0.0f;
-                float dnD = (y + 1 < ph) ? (mean - subGray[(y + 1) * pw + x]) : 0.0f;
-
-                if (leftD > 7.5f || rightD > 7.5f) {
-                    Pt p{static_cast<float>(x), static_cast<float>(y)};
-                    allPrintedPts.push_back(p);
-                    if (x < midPx) leftPts.push_back(p);
-                    else rightPts.push_back(p);
                 }
                 if (upD > 10.0f && dnD > 10.0f && leftD < 6.0f && rightD < 6.0f) {
                     vertPts.push_back({static_cast<float>(x), static_cast<float>(y)});
@@ -1045,45 +940,110 @@ void levelSlantedTextBands(
             }
         }
     }
-    if (allPrintedPts.size() < 100 || leftPts.size() < 35 || rightPts.size() < 35) return;
 
-    // 1. Orthogonal table/column straightness check: raises gain bar slightly on straight vertical grids
-    // without blindly aborting genuinely slanted/folded text lines!
-    bool strictVerticalGrid = false;
-    if (vertPts.size() >= 65) {
-        auto scoreVertical = [&](float deg) -> double {
+    // Step 2: Global deskew angle via printed baseline projection energy
+    float deskewDeg = 0.0f;
+    if (std::fabs(manualSkewDeg) >= 0.05f) {
+        deskewDeg = clampf(manualSkewDeg, -6.0f, 6.0f);
+    } else if (inkPtsTop.size() + inkPtsBot.size() >= 80) {
+        auto scoreHalf = [&](const std::vector<Pt>& pts, float deg) -> double {
+            if (pts.size() < 25) return 0.0;
             float radA = deg * 3.14159265f / 180.0f;
             float s = std::sin(radA);
             float c = std::cos(radA);
-            std::vector<int> vHist(pw, 0);
-            float vcx = pw * 0.5f, vcy = ph * 0.5f;
-            for (const auto& p : vertPts) {
-                int rx = static_cast<int>((p.x - vcx) * c - (p.y - vcy) * s + vcx + 0.5f);
-                if (rx >= 0 && rx < pw) vHist[rx]++;
+            std::vector<int> hist(ph, 0);
+            for (const auto& p : pts) {
+                int ry = static_cast<int>(p.x * s + p.y * c + cy + 0.5f);
+                if (ry >= 0 && ry < ph) hist[ry]++;
             }
-            double e = 0.0;
-            for (int x = 1; x < pw; ++x) {
-                double d = static_cast<double>(vHist[x] - vHist[x - 1]);
-                e += d * d;
+            double energy = 0.0;
+            for (int y = 1; y < ph; ++y) {
+                double diff = static_cast<double>(hist[y] - hist[y - 1]);
+                energy += diff * diff;
             }
-            return e;
+            return energy;
         };
-        double vZero = scoreVertical(0.0f);
-        double vTiltMax = 0.0;
-        for (float a = -2.5f; a <= 2.51f; a += 0.25f) {
-            if (std::fabs(a) < 0.24f) continue;
-            vTiltMax = std::max(vTiltMax, scoreVertical(a));
+
+        auto scoreAngle = [&](float deg) -> double {
+            return scoreHalf(inkPtsTop, deg) + scoreHalf(inkPtsBot, deg);
+        };
+
+        float bestAngleDeg = 0.0f;
+        double zeroTop = scoreHalf(inkPtsTop, 0.0f);
+        double zeroBot = scoreHalf(inkPtsBot, 0.0f);
+        double zeroScore = zeroTop + zeroBot;
+        double bestScore = zeroScore;
+
+        for (float a = -6.0f; a <= 6.01f; a += 0.25f) {
+            double sc = scoreAngle(a);
+            if (sc > bestScore) {
+                bestScore = sc;
+                bestAngleDeg = a;
+            }
         }
-        if (vZero >= vTiltMax * 1.04) {
+
+        if (std::fabs(ocrSkewHintDeg) >= 0.25f && std::fabs(ocrSkewHintDeg) <= 6.0f) {
+            float cands[2] = { ocrSkewHintDeg, -ocrSkewHintDeg };
+            for (float cand : cands) {
+                double sc = scoreAngle(cand);
+                if (sc > bestScore) {
+                    bestScore = sc;
+                    bestAngleDeg = cand;
+                }
+            }
+        }
+
+        float centerA = bestAngleDeg;
+        for (float a = centerA - 0.28f; a <= centerA + 0.29f; a += 0.05f) {
+            if (std::fabs(a) > 6.2f) continue;
+            double sc = scoreAngle(a);
+            if (sc > bestScore) {
+                bestScore = sc;
+                bestAngleDeg = a;
+            }
+        }
+
+        bool bothHalvesValid = (inkPtsTop.size() >= 45 && inkPtsBot.size() >= 45);
+        if (bothHalvesValid) {
+            double bestTop = scoreHalf(inkPtsTop, bestAngleDeg);
+            double bestBot = scoreHalf(inkPtsBot, bestAngleDeg);
+            bool halvesAgree = (bestTop >= zeroTop * 0.97 && bestBot >= zeroBot * 0.97);
+            bool strongGlobalGain = (bestScore >= zeroScore * 1.16) &&
+                                    (bestTop >= zeroTop * 0.90 || bestBot >= zeroBot * 0.90);
+            if (halvesAgree || strongGlobalGain) {
+                if (std::fabs(bestAngleDeg) >= 0.25f && bestScore >= zeroScore * 1.06) {
+                    deskewDeg = bestAngleDeg;
+                }
+            }
+        } else if (std::fabs(bestAngleDeg) >= 0.25f && bestScore >= zeroScore * 1.06) {
+            deskewDeg = bestAngleDeg;
+        }
+    }
+    grid.deskewDeg = deskewDeg;
+
+    // Step 3: Vertical Grid Regularization & Table Column Protection
+    bool strictVerticalGrid = false;
+    if (vertPts.size() >= 65) {
+        float radA = deskewDeg * 3.14159265f / 180.0f;
+        float s = std::sin(radA);
+        float c = std::cos(radA);
+        std::vector<int> vHist(pw, 0);
+        for (const auto& p : vertPts) {
+            int rx = static_cast<int>((p.x - cx) * c - (p.y - cy) * s + cx + 0.5f);
+            if (rx >= 0 && rx < pw) vHist[rx]++;
+        }
+        double e = 0.0;
+        for (int x = 1; x < pw; ++x) {
+            double d = static_cast<double>(vHist[x] - vHist[x - 1]);
+            e += d * d;
+        }
+        if (e > 80.0) {
             strictVerticalGrid = true;
         }
     }
 
-    // Universal Multi-Band Horizontal Text-Line Leveling:
-    // Measures dominant printed baseline slant independently across 3 overlapping vertical zones
-    // (Top, Middle, Bottom) AND arched left-vs-right halves with 0.05 deg fine precision.
     auto findSlantInSubset = [&](const std::vector<Pt>& pts, float& bestDeg, double& zeroSc, double& bestSc) {
-        if (pts.size() < 40) {
+        if (pts.size() < 35) {
             bestDeg = 0.0f;
             zeroSc = 1.0;
             bestSc = 1.0;
@@ -1093,10 +1053,9 @@ void levelSlantedTextBands(
             float radA = deg * 3.14159265f / 180.0f;
             float s = std::sin(radA);
             float c = std::cos(radA);
-            float cyAll = ph * 0.5f;
             std::vector<int> hist(ph, 0);
             for (const auto& p : pts) {
-                int ry = static_cast<int>((p.x - midPx) * s + (p.y - cyAll) * c + cyAll + 0.5f);
+                int ry = static_cast<int>((p.x - cx) * s + (p.y - cy) * c + cy + 0.5f);
                 if (ry >= 0 && ry < ph) hist[ry]++;
             }
             double energy = 0.0;
@@ -1106,19 +1065,10 @@ void levelSlantedTextBands(
             }
             return energy;
         };
-        zeroSc = evalDeg(0.0f);
+        zeroSc = evalDeg(deskewDeg);
         bestSc = zeroSc;
-        bestDeg = 0.0f;
-        for (float a = -4.5f; a <= 4.51f; a += 0.25f) {
-            double sc = evalDeg(a);
-            if (sc > bestSc) {
-                bestSc = sc;
-                bestDeg = a;
-            }
-        }
-        float cDeg = bestDeg;
-        for (float a = cDeg - 0.25f; a <= cDeg + 0.26f; a += 0.05f) {
-            if (std::fabs(a) > 4.6f) continue;
+        bestDeg = deskewDeg;
+        for (float a = deskewDeg - 3.5f; a <= deskewDeg + 3.51f; a += 0.25f) {
             double sc = evalDeg(a);
             if (sc > bestSc) {
                 bestSc = sc;
@@ -1127,170 +1077,143 @@ void levelSlantedTextBands(
         }
     };
 
-    const double bandGainReq = strictVerticalGrid ? 1.16 : 1.08;
-
-    // 1. Measure 3 overlapping vertical bands (Top / Mid / Bottom)
-    const float bandMinF[3] = {0.04f, 0.30f, 0.58f};
-    const float bandMaxF[3] = {0.42f, 0.70f, 0.96f};
+    // Step 4: Multi-Band Text Baseline Leveling across 3 vertical bands
+    float bandMinF[3] = {0.05f, 0.30f, 0.60f};
+    float bandMaxF[3] = {0.40f, 0.70f, 0.95f};
     float bandDeg[3] = {0.0f, 0.0f, 0.0f};
     bool anyBandTilted = false;
+    const double bandGainReq = strictVerticalGrid ? 1.15 : 1.07;
+
     for (int b = 0; b < 3; ++b) {
         std::vector<Pt> bPts;
-        bPts.reserve(allPrintedPts.size() / 2);
+        bPts.reserve(allInkPts.size() / 2);
         float yLo = ph * bandMinF[b];
         float yHi = ph * bandMaxF[b];
-        for (const auto& p : allPrintedPts) {
+        for (const auto& p : allInkPts) {
             if (p.y >= yLo && p.y <= yHi) bPts.push_back(p);
         }
         float bDeg = 0.0f;
         double zSc = 0.0, bSc = 0.0;
         findSlantInSubset(bPts, bDeg, zSc, bSc);
-        if (bPts.size() >= 55 && std::fabs(bDeg) >= 0.28f && bSc > zSc * bandGainReq) {
-            bandDeg[b] = clampf(bDeg, -4.4f, 4.4f);
+        float relDeg = bDeg - deskewDeg;
+        if (bPts.size() >= 45 && std::fabs(relDeg) >= 0.25f && bSc > zSc * bandGainReq) {
+            bandDeg[b] = clampf(relDeg, -3.5f, 3.5f);
             anyBandTilted = true;
         }
     }
 
-    // 2. Measure arched book-page curvature (left half vs right half opposite slopes)
+    // Step 5: Arched Left-vs-Right Page Slopes (Cylindrical roll or book gutter sag)
+    std::vector<Pt> leftInk, rightInk;
+    leftInk.reserve(allInkPts.size() / 2);
+    rightInk.reserve(allInkPts.size() / 2);
+    for (const auto& p : allInkPts) {
+        if (p.x < cx) leftInk.push_back(p);
+        else rightInk.push_back(p);
+    }
     float degL = 0.0f, degR = 0.0f;
     double zeroL = 0.0, bestL = 0.0, zeroR = 0.0, bestR = 0.0;
-    findSlantInSubset(leftPts, degL, zeroL, bestL);
-    findSlantInSubset(rightPts, degR, zeroR, bestR);
-    const double archGainReq = strictVerticalGrid ? 1.24 : 1.15;
-    bool archedBook = (std::fabs(degL) >= 0.45f && bestL > zeroL * archGainReq) &&
-                      (std::fabs(degR) >= 0.45f && bestR > zeroR * archGainReq) &&
-                      (std::fabs(degR - degL) >= 0.55f);
+    findSlantInSubset(leftInk, degL, zeroL, bestL);
+    findSlantInSubset(rightInk, degR, zeroR, bestR);
+    float relL = degL - deskewDeg;
+    float relR = degR - deskewDeg;
+    const double archGainReq = strictVerticalGrid ? 1.20 : 1.12;
 
-    if (!anyBandTilted && !archedBook) {
-        return;
+    bool archedRoll = (std::fabs(relL) >= 0.35f && bestL > zeroL * archGainReq) &&
+                      (std::fabs(relR) >= 0.35f && bestR > zeroR * archGainReq) &&
+                      (relL * relR < 0.0f || std::fabs(relR - relL) >= 0.50f);
+
+    float archC2 = 0.0f;
+    if (archedRoll) {
+        float slopeL = -std::tan(relL * 3.14159265f / 180.0f);
+        float slopeR = -std::tan(relR * 3.14159265f / 180.0f);
+        archC2 = 0.5f * (slopeR - slopeL) * (static_cast<float>(dw) / std::max(1, dh));
+        archC2 = clampf(archC2, -0.06f, 0.06f);
     }
 
-    const float halfW = (dw - 1) * 0.5f;
-    float archC2 = 0.0f;
-    if (archedBook) {
-        float slopeL = -std::tan(degL * 3.14159265f / 180.0f) * halfW;
-        float slopeR = -std::tan(degR * 3.14159265f / 180.0f) * halfW;
-        archC2 = 0.5f * (slopeR - slopeL);
-        if (!anyBandTilted) {
-            float avgDeg = 0.5f * (degL + degR);
-            bandDeg[0] = avgDeg;
-            bandDeg[1] = avgDeg;
-            bandDeg[2] = avgDeg;
+    // Step 6: Mid-bow curvature from boundary curves (physical 3D paper curl depth)
+    float boundaryMidSag = 0.0f;
+    if (hasCurves) {
+        Pt topMid = topN.active ? evalNormalEdgeDelta(topN, applyHomography(H, 0.5f, 0.0f)) : Pt{0.0f, 0.0f};
+        Pt botMid = botN.active ? evalNormalEdgeDelta(botN, applyHomography(H, 0.5f, 1.0f)) : Pt{0.0f, 0.0f};
+        boundaryMidSag = (topMid.y + botMid.y) * 0.5f;
+    }
+
+    // Step 7: Developable Surface Cylindrical Unroll Amplitude (rollAmp)
+    float rollAmp = 0.0f;
+    if (dewarpMode == 1 || (dewarpMode == 0 && (archedRoll || std::fabs(boundaryMidSag) > 0.008f))) {
+        if (std::fabs(archC2) > 0.005f) {
+            rollAmp = clampf(archC2 * 0.40f, -0.045f, 0.045f);
+        } else if (hasCurves && std::fabs(boundaryMidSag) > 0.008f) {
+            rollAmp = clampf(boundaryMidSag * 0.35f, -0.045f, 0.045f);
+        } else if (dewarpMode == 1) {
+            rollAmp = 0.022f;
+            archC2 = 0.015f;
         }
     }
 
-    // Smooth C1 vertical interpolation of band tilt angle across page height (centers at 0.20, 0.50, 0.80)
+    // Step 8: Mode-Specific Specializations
+    if (dewarpMode == 2) {
+        // Pro 2: Multi-Band Textline Leveler: bypass horizontal cylindrical roll
+        rollAmp = 0.0f;
+        if (!anyBandTilted && allInkPts.size() >= 50) {
+            bandDeg[0] = clampf(relL * 0.5f, -2.5f, 2.5f);
+            bandDeg[1] = 0.0f;
+            bandDeg[2] = clampf(relR * 0.5f, -2.5f, 2.5f);
+            anyBandTilted = true;
+        }
+    } else if (dewarpMode == 1) {
+        // Pro 1: Developable Cylindrical Paper Roll unroller
+        if (std::fabs(rollAmp) < 0.008f) rollAmp = 0.020f;
+        if (std::fabs(archC2) < 0.006f) archC2 = 0.012f;
+    }
+
+    bool shouldActivateDewarp = (std::fabs(rollAmp) >= 0.004f) ||
+                                (std::fabs(archC2) >= 0.004f) ||
+                                anyBandTilted ||
+                                (dewarpMode == 1) ||
+                                (dewarpMode == 2);
+
+    if (!shouldActivateDewarp) {
+        grid.active = false;
+        return grid;
+    }
+
+    grid.active = true;
+    grid.rollAmp = rollAmp;
+    grid.archC2 = archC2;
+
+    // Step 9: Precompute 1D vector LUTs for single-pass Stage 1 bicubic warp
+    grid.deltaU.resize(dw);
+    grid.archV.resize(dw);
+    grid.uRel.resize(dw);
+    for (int x = 0; x < dw; ++x) {
+        float u = static_cast<float>(x) / std::max(1, dw - 1);
+        float uRel = u - 0.5f;
+        grid.uRel[x] = uRel;
+        grid.deltaU[x] = rollAmp * std::sin(3.14159265f * uRel * 2.0f);
+        grid.archV[x] = archC2 * (uRel * uRel - 0.0833f);
+    }
+
     auto interpBandDeg = [&](float vNorm) -> float {
         if (vNorm <= 0.20f) return bandDeg[0];
         if (vNorm >= 0.80f) return bandDeg[2];
         if (vNorm < 0.50f) {
             float t = (vNorm - 0.20f) / 0.30f;
-            float s = t * t * (3.0f - 2.0f * t);
-            return bandDeg[0] + (bandDeg[1] - bandDeg[0]) * s;
+            return bandDeg[0] + (bandDeg[1] - bandDeg[0]) * (t * t * (3.0f - 2.0f * t));
         } else {
             float t = (vNorm - 0.50f) / 0.30f;
-            float s = t * t * (3.0f - 2.0f * t);
-            return bandDeg[1] + (bandDeg[2] - bandDeg[1]) * s;
+            return bandDeg[1] + (bandDeg[2] - bandDeg[1]) * (t * t * (3.0f - 2.0f * t));
         }
     };
 
-    const float maxShift = dh * 0.048f;
-    float maxObservedShift = 0.0f;
-    std::vector<float> slopeAtY(dh, 0.0f);
+    grid.tanBandDegY.resize(dh);
     for (int y = 0; y < dh; ++y) {
         float vNorm = static_cast<float>(y) / std::max(1, dh - 1);
         float degY = interpBandDeg(vNorm);
-        float c1Y = -std::tan(degY * 3.14159265f / 180.0f) * halfW;
-        slopeAtY[y] = c1Y;
-        maxObservedShift = std::max(maxObservedShift, std::fabs(c1Y) + std::fabs(archC2));
-    }
-    if (maxObservedShift < 1.8f) return;
-    if (maxObservedShift > maxShift) {
-        float scaleCap = maxShift / maxObservedShift;
-        for (float& s : slopeAtY) s *= scaleCap;
-        archC2 *= scaleCap;
+        grid.tanBandDegY[y] = -std::tan(degY * 3.14159265f / 180.0f);
     }
 
-    // Estimate clean paper RGB for filling tiny shifted top/bottom slivers seamlessly
-    float fillR = 250.0f, fillG = 250.0f, fillB = 250.0f;
-    {
-        struct Sample { float l, r, g, b; };
-        std::vector<Sample> samples;
-        samples.reserve(400);
-        int stepY = std::max(1, dh / 20);
-        int stepX = std::max(1, dw / 20);
-        for (int y = stepY; y < dh - stepY; y += stepY) {
-            for (int x = stepX; x < dw - stepX; x += stepX) {
-                int i3 = (y * dw + x) * 3;
-                samples.push_back({gray[y * dw + x], warpedRGB[i3], warpedRGB[i3 + 1], warpedRGB[i3 + 2]});
-            }
-        }
-        if (samples.size() >= 16) {
-            std::sort(samples.begin(), samples.end(), [](const Sample& a, const Sample& b) { return a.l < b.l; });
-            size_t lo = (samples.size() * 68) / 100;
-            size_t hi = (samples.size() * 92) / 100;
-            if (hi > lo) {
-                double sr = 0.0, sg = 0.0, sb = 0.0;
-                for (size_t i = lo; i < hi; ++i) {
-                    sr += samples[i].r;
-                    sg += samples[i].g;
-                    sb += samples[i].b;
-                }
-                double inv = 1.0 / static_cast<double>(hi - lo);
-                fillR = static_cast<float>(sr * inv);
-                fillG = static_cast<float>(sg * inv);
-                fillB = static_cast<float>(sb * inv);
-            }
-        }
-    }
-    const float fillLuma = 0.299f * fillR + 0.587f * fillG + 0.114f * fillB;
-
-    std::vector<float> uAtX(dw, 0.0f);
-    std::vector<float> quadAtX(dw, 0.0f);
-    for (int x = 0; x < dw; ++x) {
-        float u = (x - halfW) / std::max(1.0f, halfW);
-        uAtX[x] = u;
-        quadAtX[x] = archC2 * (u * u - 0.333f);
-    }
-
-    std::vector<float> flatRGB(dw * dh * 3, 255.0f);
-    for (int y = 0; y < dh; ++y) {
-        float c1Y = slopeAtY[y];
-        for (int x = 0; x < dw; ++x) {
-            float sy = y + c1Y * uAtX[x] + quadAtX[x];
-            int dstIdx = (y * dw + x) * 3;
-
-            if (sy < 0.0f || sy > static_cast<float>(dh - 1)) {
-                flatRGB[dstIdx] = fillR;
-                flatRGB[dstIdx + 1] = fillG;
-                flatRGB[dstIdx + 2] = fillB;
-                gray[y * dw + x] = fillLuma;
-                continue;
-            }
-
-            int iy = static_cast<int>(std::floor(sy));
-            float fy = sy - iy;
-
-            // 1D vertical Catmull-Rom preserves 100% horizontal sharpness
-            float r = 0.0f, g = 0.0f, bVal = 0.0f;
-            for (int k = 0; k < 4; ++k) {
-                int py = std::max(0, std::min(dh - 1, iy + k - 1));
-                float wk = cubicWeight(fy - (k - 1));
-                int srcIdx = (py * dw + x) * 3;
-                r += warpedRGB[srcIdx] * wk;
-                g += warpedRGB[srcIdx + 1] * wk;
-                bVal += warpedRGB[srcIdx + 2] * wk;
-            }
-            r = clampf(r, 0.0f, 255.0f);
-            g = clampf(g, 0.0f, 255.0f);
-            bVal = clampf(bVal, 0.0f, 255.0f);
-            flatRGB[dstIdx] = r;
-            flatRGB[dstIdx + 1] = g;
-            flatRGB[dstIdx + 2] = bVal;
-            gray[y * dw + x] = 0.299f * r + 0.587f * g + 0.114f * bVal;
-        }
-    }
-    warpedRGB = std::move(flatRGB);
+    return grid;
 }
 
 // Safe Outer Rim Fringe Cleaner (2px crop anti-alias cleanup only):
@@ -2749,6 +2672,7 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
     jfloat contrast,
     jfloat sharpness,
     jboolean flatbedDewarp,
+    jint dewarpMode,
     jfloat ocrSkewHintDeg,
     jfloat manualSkewDeg,
     jobject outBitmap
@@ -2814,20 +2738,16 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
     const bool hasCurves = (topCtrl.size() > 2 || rightCtrl.size() > 2 ||
                             bottomCtrl.size() > 2 || leftCtrl.size() > 2);
 
-    // Pre-estimate fine deskew angle on fast preview so perspective + deskew merge into ONE bicubic pass!
-    // If user explicitly set a manual fine-straighten angle, apply it directly; otherwise use Printed-Line Lock.
-    float deskewDeg = 0.0f;
-    if (std::fabs(manualSkewDeg) >= 0.05f) {
-        deskewDeg = clampf(manualSkewDeg, -6.0f, 6.0f);
-    } else if (flatbedDewarp == JNI_TRUE && filterMode != 0 && hasH) {
-        deskewDeg = estimateDeskewAngleFromSource(
-            srcBytes, sw, sh, sStride, H,
-            topCtrl, rightCtrl, bottomCtrl, leftCtrl,
-            topSegModes, rightSegModes, bottomSegModes, leftSegModes,
-            hasCurves, dw, dh, ocrSkewHintDeg
-        );
-    }
+    // Estimate global deskew and non-planar 3D dewarping displacement field directly from sensor preview
+    DewarpGrid dewarpGrid = estimateFlatbedDeskewAndDewarp(
+        srcBytes, sw, sh, sStride, H,
+        topCtrl, rightCtrl, bottomCtrl, leftCtrl,
+        topSegModes, rightSegModes, bottomSegModes, leftSegModes,
+        hasCurves, dw, dh, ocrSkewHintDeg, manualSkewDeg,
+        flatbedDewarp == JNI_TRUE, dewarpMode
+    );
 
+    float deskewDeg = dewarpGrid.deskewDeg;
     const bool applyDeskew = std::fabs(deskewDeg) >= 0.05f;
     const float radA = -deskewDeg * 3.14159265f / 180.0f;
     const float cosA = std::cos(radA);
@@ -2849,10 +2769,11 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
     NormalCurveEdge rightN = hasCurves ? buildNormalCurveEdge(rightCtrl, rightSegModes) : NormalCurveEdge{};
     const bool anyCurveActive = topN.active || botN.active || leftN.active || rightN.active;
 
-    // Stage 1: Multi-Threaded Single-Pass Anti-Ringing Catmull-Rom Bicubic + Projective-Normal Coons + Deskew Warp
+    // Stage 1: Single-Pass Multi-Threaded 3D Cylindrical Unroll + Baseline Leveling + Anti-Ringing Catmull-Rom Bicubic Warp
     parallelForRows(0, dh, [&](int yStart, int yEnd) {
         bool localOut = false;
         for (int y = yStart; y < yEnd; ++y) {
+            float tanBandY = dewarpGrid.active ? dewarpGrid.tanBandDegY[y] : 0.0f;
             for (int x = 0; x < dw; ++x) {
                 float ux, vy;
                 if (applyDeskew) {
@@ -2874,39 +2795,46 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                     continue;
                 }
 
+                float uDewarp = ux;
+                float vDewarp = vy;
+                if (dewarpGrid.active) {
+                    uDewarp = clampf(ux + dewarpGrid.deltaU[x], 0.0f, 1.0f);
+                    vDewarp = clampf(vy + tanBandY * dewarpGrid.uRel[x] + dewarpGrid.archV[x], 0.0f, 1.0f);
+                }
+
                 Pt mapped;
                 if (hasH) {
-                    mapped = applyHomography(H, ux, vy);
+                    mapped = applyHomography(H, uDewarp, vDewarp);
                     if (anyCurveActive) {
-                        float sxU = ux * ux * (3.0f - 2.0f * ux);
-                        float syV = vy * vy * (3.0f - 2.0f * vy);
+                        float sxU = uDewarp * uDewarp * (3.0f - 2.0f * uDewarp);
+                        float syV = vDewarp * vDewarp * (3.0f - 2.0f * vDewarp);
                         if (topN.active) {
-                            Pt dT = evalNormalEdgeDelta(topN, applyHomography(H, ux, 0.0f));
+                            Pt dT = evalNormalEdgeDelta(topN, applyHomography(H, uDewarp, 0.0f));
                             mapped.x += (1.0f - syV) * dT.x;
                             mapped.y += (1.0f - syV) * dT.y;
                         }
                         if (botN.active) {
-                            Pt dB = evalNormalEdgeDelta(botN, applyHomography(H, ux, 1.0f));
+                            Pt dB = evalNormalEdgeDelta(botN, applyHomography(H, uDewarp, 1.0f));
                             mapped.x += syV * dB.x;
                             mapped.y += syV * dB.y;
                         }
                         if (leftN.active) {
-                            Pt dL = evalNormalEdgeDelta(leftN, applyHomography(H, 0.0f, vy));
+                            Pt dL = evalNormalEdgeDelta(leftN, applyHomography(H, 0.0f, vDewarp));
                             mapped.x += (1.0f - sxU) * dL.x;
                             mapped.y += (1.0f - sxU) * dL.y;
                         }
                         if (rightN.active) {
-                            Pt dR = evalNormalEdgeDelta(rightN, applyHomography(H, 1.0f, vy));
+                            Pt dR = evalNormalEdgeDelta(rightN, applyHomography(H, 1.0f, vDewarp));
                             mapped.x += sxU * dR.x;
                             mapped.y += sxU * dR.y;
                         }
                     }
                 } else {
                     mapped = {
-                        (1.0f - ux) * (1.0f - vy) * tl.x + ux * (1.0f - vy) * tr.x +
-                            ux * vy * br.x + (1.0f - ux) * vy * bl.x,
-                        (1.0f - ux) * (1.0f - vy) * tl.y + ux * (1.0f - vy) * tr.y +
-                            ux * vy * br.y + (1.0f - ux) * vy * bl.y
+                        (1.0f - uDewarp) * (1.0f - vDewarp) * tl.x + uDewarp * (1.0f - vDewarp) * tr.x +
+                            uDewarp * vDewarp * br.x + (1.0f - uDewarp) * vDewarp * bl.x,
+                        (1.0f - uDewarp) * (1.0f - vDewarp) * tl.y + uDewarp * (1.0f - vDewarp) * tr.y +
+                            uDewarp * vDewarp * br.y + (1.0f - uDewarp) * vDewarp * bl.y
                     };
                 }
 

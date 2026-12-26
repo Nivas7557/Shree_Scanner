@@ -2,6 +2,7 @@ package shree.lumenscan.utils
 
 import android.content.Context
 import shree.lumenscan.model.AppSettings
+import shree.lumenscan.model.DewarpMode
 import shree.lumenscan.model.DocumentFolders
 import shree.lumenscan.model.FilterMode
 import shree.lumenscan.model.GlossThemeStyle
@@ -107,6 +108,9 @@ object AppPreferences {
             defaultFilter = filter,
             defaultQuality = quality,
             flatbedDewarp = prefs.getBoolean("flatbedDewarp", defaults.flatbedDewarp),
+            dewarpMode = runCatching {
+                DewarpMode.valueOf(prefs.getString("dewarpMode", defaults.dewarpMode.name) ?: defaults.dewarpMode.name)
+            }.getOrDefault(defaults.dewarpMode),
             autoDetectEdges = prefs.getBoolean("autoDetectEdges", defaults.autoDetectEdges),
             magnetSnapEnabled = prefs.getBoolean("magnetSnapEnabled", defaults.magnetSnapEnabled),
             defaultDocPrefix = prefs.getString("defaultDocPrefix", defaults.defaultDocPrefix) ?: defaults.defaultDocPrefix,
@@ -168,6 +172,7 @@ object AppPreferences {
             .putString("defaultFilter", settings.defaultFilter.name)
             .putString("defaultQuality", settings.defaultQuality.name)
             .putBoolean("flatbedDewarp", settings.flatbedDewarp)
+            .putString("dewarpMode", settings.dewarpMode.name)
             .putBoolean("autoDetectEdges", settings.autoDetectEdges)
             .putBoolean("magnetSnapEnabled", settings.magnetSnapEnabled)
             .putString("defaultDocPrefix", settings.defaultDocPrefix)

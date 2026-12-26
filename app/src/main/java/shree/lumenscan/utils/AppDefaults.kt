@@ -3,6 +3,7 @@ package shree.lumenscan.utils
 import shree.lumenscan.BuildConfig
 import shree.lumenscan.model.AppSettings
 import shree.lumenscan.model.CustomThemePreset
+import shree.lumenscan.model.DewarpMode
 import shree.lumenscan.model.DocumentFolders
 import shree.lumenscan.model.FilterMode
 import shree.lumenscan.model.GlossThemeStyle
@@ -82,6 +83,7 @@ object AppDefaults {
             defaultFilter = defaultFilterMode(),
             defaultQuality = defaultPdfQuality(),
             flatbedDewarp = BuildConfig.DEFAULT_FLATBED_DEWARP,
+            dewarpMode = DewarpMode.AUTO,
             autoDetectEdges = BuildConfig.DEFAULT_AUTO_DETECT_EDGES,
             magnetSnapEnabled = BuildConfig.DEFAULT_MAGNET_SNAP,
             defaultDocPrefix = BuildConfig.DEFAULT_DOC_PREFIX.ifBlank { "Scanned Document" },

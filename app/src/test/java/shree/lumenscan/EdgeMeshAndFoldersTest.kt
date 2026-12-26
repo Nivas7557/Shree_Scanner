@@ -49,4 +49,18 @@ class EdgeMeshAndFoldersTest {
         assertTrue(DocumentFolders.isSystemTab("Short-Term"))
         assertFalse(DocumentFolders.isSystemTab("Receipts"))
     }
+
+    @Test
+    fun dewarpMode_codesAndDefaultsAreConsistent() {
+        assertEquals(0, shree.lumenscan.model.DewarpMode.AUTO.code)
+        assertEquals(1, shree.lumenscan.model.DewarpMode.CYLINDER.code)
+        assertEquals(2, shree.lumenscan.model.DewarpMode.TEXTLINE.code)
+        assertEquals(3, shree.lumenscan.model.DewarpMode.PLANAR.code)
+
+        val defaultPage = shree.lumenscan.model.ScanPage(sourcePath = "a", processedPath = "b")
+        assertEquals(shree.lumenscan.model.DewarpMode.AUTO, defaultPage.dewarpMode)
+
+        val defaultSettings = shree.lumenscan.model.AppSettings()
+        assertEquals(shree.lumenscan.model.DewarpMode.AUTO, defaultSettings.dewarpMode)
+    }
 }

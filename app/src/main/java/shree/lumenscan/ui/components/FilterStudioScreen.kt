@@ -130,6 +130,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import shree.lumenscan.model.DewarpMode
 import shree.lumenscan.model.FilterMode
 import shree.lumenscan.model.ScanPage
 import shree.lumenscan.nativebridge.NativeScannerEngine
@@ -201,8 +202,8 @@ fun FilterStudioScreen(
     onOpenWordView: () -> Unit,
     onOpenSignatureTool: () -> Unit,
     onOpenRedactTool: () -> Unit,
-    onApplyFilter: (FilterMode, Float, Float, Float, Boolean, Float) -> Unit,
-    onApplyFilterToAll: (FilterMode, Float, Float, Float, Boolean, Float) -> Unit,
+    onApplyFilter: (FilterMode, Float, Float, Float, Boolean, Float, DewarpMode) -> Unit,
+    onApplyFilterToAll: (FilterMode, Float, Float, Float, Boolean, Float, DewarpMode) -> Unit,
     onAutoSmartFilter: () -> Unit = {},
     onRetakeCurrentPage: (Int) -> Unit = {},
     suggestedProfile: DocumentAutoProfile? = null,
@@ -264,7 +265,7 @@ fun FilterStudioScreen(
     val currentProcessing by androidx.compose.runtime.rememberUpdatedState(processingFilter)
     // Pixel-aligned warped Original bitmap generated on-demand for Split-Curtain Compare
     var alignedOriginalBitmap by remember(activePage.id) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(splitCompareMode, activePage.id, activePage.mesh, activePage.rotation, activePage.flatbedDewarp, activePage.fineStraightenDeg, originalBitmap) {
+    LaunchedEffect(splitCompareMode, activePage.id, activePage.mesh, activePage.rotation, activePage.flatbedDewarp, activePage.dewarpMode, activePage.fineStraightenDeg, originalBitmap) {
         val origBmp = originalBitmap
         if (splitCompareMode && origBmp != null) {
             alignedOriginalBitmap = withContext(Dispatchers.Default) {
@@ -276,6 +277,7 @@ fun FilterStudioScreen(
                     contrast = 0f,
                     sharpness = 0f,
                     flatbedDewarp = activePage.flatbedDewarp,
+                    dewarpMode = activePage.dewarpMode,
                     manualSkewDeg = activePage.fineStraightenDeg,
                     maxOutputDim = 1400
                 )
@@ -285,7 +287,7 @@ fun FilterStudioScreen(
 
     // Generate compact filter thumbnails off the main thread
     var filterThumbs by remember { mutableStateOf<Map<FilterMode, Bitmap>>(emptyMap()) }
-    LaunchedEffect(activePage.id, activePage.sourcePath, activePage.rotation, activePage.mesh, activePage.flatbedDewarp) {
+    LaunchedEffect(activePage.id, activePage.sourcePath, activePage.rotation, activePage.mesh, activePage.flatbedDewarp, activePage.dewarpMode) {
         //eng Yield 180ms so Studio entrance transition completes cleanly before 6-filter thumbnail rendering begins.
         delay(180L)
         val thumbs = withContext(Dispatchers.Default) {
@@ -302,6 +304,7 @@ fun FilterStudioScreen(
                     contrast = 0f,
                     sharpness = 20f,
                     flatbedDewarp = activePage.flatbedDewarp,
+                    dewarpMode = activePage.dewarpMode,
                     ocrSkewHintDeg = 0f,
                     maxOutputDim = 180
                 )
@@ -317,6 +320,7 @@ fun FilterStudioScreen(
     var contrast by remember(activePage.id, activePage.contrast) { mutableFloatStateOf(activePage.contrast) }
     var sharpness by remember(activePage.id, activePage.sharpness) { mutableFloatStateOf(activePage.sharpness) }
     var flatbedDewarp by remember(activePage.id, activePage.flatbedDewarp) { mutableStateOf(activePage.flatbedDewarp) }
+    var dewarpMode by remember(activePage.id, activePage.dewarpMode) { mutableStateOf(activePage.dewarpMode) }
     var fineStraighten by remember(activePage.id, activePage.fineStraightenDeg) { mutableFloatStateOf(activePage.fineStraightenDeg) }
 
     // Per-filter realtime intensity slider state (0f..1f) driven directly via shared GPU ColorMatrix helper.
@@ -938,7 +942,7 @@ fun FilterStudioScreen(
                                                     .background(glossPalette.accent.copy(alpha = if (darkTheme) 0.22f else 0.14f))
                                                     .border(0.8.dp, glossPalette.accent.copy(alpha = 0.45f), CircleShape)
                                                     .clickable {
-                                                        onApplyFilterToAll(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten)
+                                                        onApplyFilterToAll(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten, dewarpMode)
                                                     }
                                                     .padding(horizontal = 9.dp, vertical = 4.dp),
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1026,7 +1030,7 @@ fun FilterStudioScreen(
                                                     shape = RoundedCornerShape(11.dp)
                                                 )
                                                 .clickable {
-                                                    onApplyFilter(mode, brightness, contrast, sharpness, flatbedDewarp, fineStraighten)
+                                                    onApplyFilter(mode, brightness, contrast, sharpness, flatbedDewarp, fineStraighten, dewarpMode)
                                                 }
                                                 .padding(3.5.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1090,7 +1094,8 @@ fun FilterStudioScreen(
                                                 params.contrast,
                                                 params.sharpness,
                                                 flatbedDewarp,
-                                                fineStraighten
+                                                fineStraighten,
+                                                dewarpMode
                                             )
                                         }
                                     )
@@ -1098,7 +1103,7 @@ fun FilterStudioScreen(
                             }
 
                             StudioOverlayPanel.ADJUST -> {
-                                //eng Compact 3-row tabbed Adjust controls (~55% shorter height, zero overlap over scan).
+                                //eng Compact tabbed Adjust controls with Dewarp Mode selector (Auto 3D, Pro 1 Roll, Pro 2 Lines, Planar 2D).
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1119,7 +1124,7 @@ fun FilterStudioScreen(
                                             .clickable {
                                                 val checked = !flatbedDewarp
                                                 flatbedDewarp = checked
-                                                onApplyFilter(activePage.filter, brightness, contrast, sharpness, checked, fineStraighten)
+                                                onApplyFilter(activePage.filter, brightness, contrast, sharpness, checked, fineStraighten, dewarpMode)
                                             }
                                             .padding(horizontal = 10.dp, vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1132,7 +1137,7 @@ fun FilterStudioScreen(
                                             modifier = Modifier.size(13.dp)
                                         )
                                         Text(
-                                            text = if (flatbedDewarp) "Flatbed Deskew: On" else "Flatbed Deskew: Off",
+                                            text = if (flatbedDewarp) "Flatbed Dewarp: On" else "Flatbed Dewarp: Off",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                             color = if (flatbedDewarp) glossPalette.accent else MaterialTheme.colorScheme.onSurface
                                         )
@@ -1157,7 +1162,7 @@ fun FilterStudioScreen(
                                                         contrast = 0f
                                                         brightness = 0f
                                                         sharpness = 20f
-                                                        onApplyFilter(activePage.filter, 0f, 0f, 20f, flatbedDewarp, 0f)
+                                                        onApplyFilter(activePage.filter, 0f, 0f, 20f, flatbedDewarp, 0f, dewarpMode)
                                                     }
                                                     .padding(horizontal = 9.dp, vertical = 5.dp)
                                             ) {
@@ -1175,7 +1180,7 @@ fun FilterStudioScreen(
                                                     .background(glossPalette.accent.copy(alpha = if (darkTheme) 0.22f else 0.14f))
                                                     .border(0.8.dp, glossPalette.accent.copy(alpha = 0.48f), CircleShape)
                                                     .clickable {
-                                                        onApplyFilterToAll(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten)
+                                                        onApplyFilterToAll(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten, dewarpMode)
                                                     }
                                                     .padding(horizontal = 9.dp, vertical = 5.dp)
                                             ) {
@@ -1183,6 +1188,51 @@ fun FilterStudioScreen(
                                                     text = "Apply All",
                                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                                     color = glossPalette.accent
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (flatbedDewarp) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 3.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        DewarpMode.entries.forEach { mode ->
+                                            val isModeActive = dewarpMode == mode
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(
+                                                        if (isModeActive) glossPalette.accent.copy(alpha = if (darkTheme) 0.32f else 0.20f)
+                                                        else glossPalette.surfaceVariant.copy(alpha = 0.50f)
+                                                    )
+                                                    .border(
+                                                        0.8.dp,
+                                                        if (isModeActive) glossPalette.accent.copy(alpha = 0.85f)
+                                                        else overlayBorder.copy(alpha = 0.45f),
+                                                        RoundedCornerShape(8.dp)
+                                                    )
+                                                    .clickable {
+                                                        dewarpMode = mode
+                                                        onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten, mode)
+                                                    }
+                                                    .padding(vertical = 4.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = mode.shortLabel,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontWeight = if (isModeActive) FontWeight.Bold else FontWeight.Medium,
+                                                        fontSize = 10.sp
+                                                    ),
+                                                    color = if (isModeActive) glossPalette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1
                                                 )
                                             }
                                         }
@@ -1250,7 +1300,7 @@ fun FilterStudioScreen(
                                         onFinished = {
                                             val snapped = if (kotlin.math.abs(fineStraighten) < 0.08f) 0f else fineStraighten
                                             fineStraighten = snapped
-                                            onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, snapped)
+                                            onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, snapped, dewarpMode)
                                         }
                                     )
                                     StudioAdjustMetric.CONTRAST -> CompactOverlaySlider(
@@ -1259,7 +1309,7 @@ fun FilterStudioScreen(
                                         valueText = "${contrast.roundToInt()}",
                                         range = -35f..35f,
                                         onValueChange = { contrast = it },
-                                        onFinished = { onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten) }
+                                        onFinished = { onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten, dewarpMode) }
                                     )
                                     StudioAdjustMetric.BRIGHTNESS -> CompactOverlaySlider(
                                         label = "Brightness",
@@ -1267,7 +1317,7 @@ fun FilterStudioScreen(
                                         valueText = "${brightness.roundToInt()}",
                                         range = -35f..35f,
                                         onValueChange = { brightness = it },
-                                        onFinished = { onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten) }
+                                        onFinished = { onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten, dewarpMode) }
                                     )
                                     StudioAdjustMetric.SHARPNESS -> CompactOverlaySlider(
                                         label = "Sharpness",
@@ -1275,7 +1325,7 @@ fun FilterStudioScreen(
                                         valueText = "${sharpness.roundToInt()}%",
                                         range = 0f..100f,
                                         onValueChange = { sharpness = it },
-                                        onFinished = { onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten) }
+                                        onFinished = { onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten, dewarpMode) }
                                     )
                                 }
                             }

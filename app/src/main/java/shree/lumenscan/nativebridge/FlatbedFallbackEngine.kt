@@ -2,6 +2,7 @@ package shree.lumenscan.nativebridge
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import shree.lumenscan.model.DewarpMode
 import shree.lumenscan.model.EdgeMesh
 import shree.lumenscan.model.FilterMode
 import shree.lumenscan.model.NormPoint
@@ -76,7 +77,9 @@ internal object FlatbedFallbackEngine {
         brightness: Float,
         contrast: Float,
         sharpness: Float,
-        maxOutputDim: Int
+        maxOutputDim: Int,
+        flatbedDewarp: Boolean = true,
+        dewarpMode: DewarpMode = DewarpMode.AUTO
     ): Bitmap {
         val sw = source.width
         val sh = source.height
