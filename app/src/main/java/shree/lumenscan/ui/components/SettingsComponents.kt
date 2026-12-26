@@ -2,12 +2,15 @@ package shree.lumenscan.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,36 +26,50 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,7 +89,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import shree.lumenscan.ui.theme.EmbeddedGrooveDivider
+import shree.lumenscan.ui.theme.GlossPanel
 import shree.lumenscan.ui.theme.LocalGlossPalette
 import shree.lumenscan.ui.theme.LocalGradientThemesEnabled
 import shree.lumenscan.ui.theme.LumenAmber
@@ -83,6 +102,7 @@ import shree.lumenscan.utils.CrashSeverity
 import shree.lumenscan.utils.DeviceDiagnostics
 import shree.lumenscan.utils.PdfUtils
 import shree.lumenscan.utils.StorageBreakdown
+import kotlinx.coroutines.delay
 
 enum class SettingsCategory(val label: String) {
     ALL("All"),
@@ -102,6 +122,12 @@ fun SettingsHeroBanner(
     storage: StorageBreakdown?,
     crashCount: Int,
     fatalCount: Int,
+    updateCheckBusy: Boolean = false,
+    updateDownloadProgress: Float? = null,
+    readyUpdateTag: String? = null,
+    updateStatusText: String? = null,
+    onOpenCreatorNotes: () -> Unit = {},
+    onCheckUpdatesAction: () -> Unit = {},
     onJumpToDiagnostics: () -> Unit,
     onJumpToStorage: () -> Unit,
     onOpenGitHubRepo: (() -> Unit)? = null
@@ -122,22 +148,21 @@ fun SettingsHeroBanner(
     val sheetBrush = if (gradientEnabled) {
         Brush.verticalGradient(
             listOf(
-                palette.panelTop.copy(alpha = if (darkTheme) 0.84f else 0.88f),
-                palette.panelBottom.copy(alpha = if (darkTheme) 0.74f else 0.76f)
+                palette.surfaceBase.copy(alpha = if (darkTheme) 0.94f else 0.96f),
+                palette.panelBottom.copy(alpha = if (darkTheme) 0.90f else 0.92f)
             )
         )
     } else {
-        val solid = palette.surfaceBase.copy(alpha = 0.94f)
+        val solid = palette.surfaceBase.copy(alpha = 0.98f)
         Brush.verticalGradient(listOf(solid, solid))
     }
-    val rimColor = palette.rimTop.copy(alpha = if (darkTheme) 0.40f else 0.84f)
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 2.dp, vertical = 0.dp)
             .testTag("settings_hero_banner"),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -152,11 +177,13 @@ fun SettingsHeroBanner(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val statusSuffix = updateStatusText?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
                 Text(
-                    text = versionDisplay,
+                    text = "$versionDisplay$statusSuffix",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -202,15 +229,130 @@ fun SettingsHeroBanner(
             }
         }
 
-        // Compact tonal Storage Summary Strip
+        //eng Persistent single-line quick action pills: Creator Notes (20s popover) & inline Check Updates.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val pillRim = if (darkTheme) palette.rimTop.copy(alpha = 0.42f) else palette.accent.copy(alpha = 0.28f)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .clip(CircleShape)
+                    .background(palette.surfaceBase.copy(alpha = if (darkTheme) 0.92f else 0.95f))
+                    .border(0.9.dp, pillRim, CircleShape)
+                    .clickable(onClick = onOpenCreatorNotes)
+                    .testTag("settings_creator_notes_pill")
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Shield,
+                    contentDescription = null,
+                    tint = palette.accent,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Creator Notes",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            val isDownloading = updateDownloadProgress != null
+            val isReadyInstall = !readyUpdateTag.isNullOrBlank()
+            val updateAccent = when {
+                isReadyInstall -> LumenEmerald
+                isDownloading -> palette.accent
+                else -> palette.accent
+            }
+            val updateLabel = when {
+                isReadyInstall -> "Install $readyUpdateTag"
+                isDownloading && updateDownloadProgress!! >= 0f -> "Downloading ${(updateDownloadProgress * 100f).toInt().coerceIn(0, 100)}%"
+                isDownloading -> "Downloading…"
+                updateCheckBusy -> "Checking…"
+                else -> "Check Updates"
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .clip(CircleShape)
+                    .background(
+                        if (isReadyInstall) {
+                            LumenEmerald.copy(alpha = if (darkTheme) 0.22f else 0.16f)
+                        } else {
+                            palette.surfaceBase.copy(alpha = if (darkTheme) 0.92f else 0.95f)
+                        }
+                    )
+                    .border(
+                        width = if (isReadyInstall || isDownloading) 1.1.dp else 0.9.dp,
+                        color = updateAccent.copy(alpha = if (isReadyInstall || isDownloading) 0.72f else 0.34f),
+                        shape = CircleShape
+                    )
+                    .clickable(enabled = !updateCheckBusy, onClick = onCheckUpdatesAction)
+                    .testTag("settings_check_updates_pill")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    if (updateCheckBusy || isDownloading) {
+                        CircularProgressIndicator(
+                            color = updateAccent,
+                            strokeWidth = 1.9.dp,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isReadyInstall) Icons.Default.InstallMobile else Icons.Default.SystemUpdate,
+                            contentDescription = null,
+                            tint = updateAccent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = updateLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (isReadyInstall) LumenEmerald else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (isDownloading && updateDownloadProgress != null && updateDownloadProgress >= 0f) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth(updateDownloadProgress.coerceIn(0f, 1f))
+                            .height(2.2.dp)
+                            .background(palette.accent)
+                    )
+                }
+            }
+        }
+
+        // Compact tonal Storage Summary Strip directly below the 2 action pills
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(18.dp))
                 .background(sheetBrush)
+                .border(0.75.dp, palette.rimTop.copy(alpha = if (darkTheme) 0.30f else 0.22f), RoundedCornerShape(18.dp))
                 .clickable(onClick = onJumpToStorage)
                 .testTag("settings_storage_summary")
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             val total = (storage?.totalBytes ?: 0L).coerceAtLeast(1L)
@@ -288,6 +430,211 @@ fun SettingsHeroBanner(
                 StorageLegendDot("Scans", storage?.processedBytes, palette.accent)
                 StorageLegendDot("Cache", storage?.exportCacheBytes, LumenAmber)
                 StorageLegendDot("Logs", storage?.crashLogBytes, LumenRose)
+            }
+        }
+    }
+}
+
+/**
+ * Creator Notes popover dialog with 20-second auto-close timer and manual Close control.
+ */
+@Composable
+fun CreatorNotesPopoverDialog(
+    appName: String,
+    versionDisplay: String,
+    channelLabel: String,
+    changelog: String,
+    darkTheme: Boolean,
+    hasRepoConfigured: Boolean,
+    onOpenRepo: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalGlossPalette.current
+    val autoCloseSeconds = 20
+    var remainingSec by remember { mutableIntStateOf(autoCloseSeconds) }
+    val countdownBar = remember { Animatable(1f) }
+
+    LaunchedEffect(Unit) {
+        countdownBar.snapTo(1f)
+        countdownBar.animateTo(
+            targetValue = 0f,
+            animationSpec = tween(durationMillis = autoCloseSeconds * 1000, easing = LinearEasing)
+        )
+    }
+
+    LaunchedEffect(Unit) {
+        while (remainingSec > 0) {
+            delay(1000L)
+            remainingSec--
+        }
+        onDismiss()
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        GlossPanel(
+            darkTheme = darkTheme,
+            cornerRadius = 24.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("creator_notes_popover_dialog")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.surfaceBase.copy(alpha = 0.98f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.accent.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Shield,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = "Creator Notes",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "$appName $versionDisplay · $channelLabel",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.accent
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("creator_notes_close_icon")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close creator notes",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = palette.accent.copy(alpha = if (darkTheme) 0.15f else 0.10f),
+                        border = BorderStroke(0.9.dp, palette.accent.copy(alpha = 0.35f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = "Author's Non-Profit Open-Source Mission",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = palette.accent
+                            )
+                            Text(
+                                text = "\"Tired of bloated scanner apps forcing ads, watermarks, and paid walls on basic everyday scans — LumenScan is built free, non-profit, and privacy-first for everyone.\"",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+
+                    if (changelog.isNotBlank()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 140.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.surfaceVariant.copy(alpha = if (darkTheme) 0.55f else 0.50f))
+                                .padding(10.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Build Highlights",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = changelog,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                lineHeight = 17.sp
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (hasRepoConfigured) {
+                            OutlinedButton(
+                                onClick = onOpenRepo,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("creator_notes_open_repo")
+                            ) {
+                                GitHubMarkIcon(tint = palette.accent, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("GitHub Repo", maxLines = 1)
+                            }
+                        }
+                        Button(
+                            onClick = onDismiss,
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.accentDeep),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("creator_notes_close_button")
+                        ) {
+                            Text(
+                                text = "Close (${remainingSec}s)",
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(palette.accent.copy(alpha = 0.16f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(countdownBar.value.coerceIn(0f, 1f))
+                            .height(3.dp)
+                            .background(palette.accent)
+                    )
+                }
             }
         }
     }

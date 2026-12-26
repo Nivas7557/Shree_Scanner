@@ -75,6 +75,7 @@ object AppUpdateManager {
 
     private const val UPDATE_NOTIF_CHANNEL_ID = "lumenscan_updates"
     private const val UPDATE_READY_NOTIF_ID = 42091
+    private const val AUTO_CHECK_COOLDOWN_MS = 12L * 60L * 60L * 1000L
     const val EXTRA_OPEN_UPDATE_INSTALL = "extra_open_update_install"
 
     private val STABLE_REGEX = Regex("""^v?(\d+)\.0\.(\d+)$""", RegexOption.IGNORE_CASE)
@@ -111,19 +112,29 @@ object AppUpdateManager {
             )
         }
 
-        // Fallback for main CI builds (e.g. 0.9.1 -> runNumber 91) so first formal release upgrades cleanly
+        //eng Treat 0.x.y CI builds as pre-cycle 0, while >=1.x.y preserves major version so older releases never trigger false upgrades.
         LEGACY_SEMVER_REGEX.matchEntire(clean)?.let { m ->
             val major = m.groupValues[1].toIntOrNull() ?: return null
             val minor = m.groupValues[2].toIntOrNull() ?: return null
             val patch = m.groupValues[3].toIntOrNull() ?: return null
-            val approxBuild = (major * 100) + (minor * 10) + patch
-            return ParsedReleaseVersion(
-                raw = clean.removePrefix("v").removePrefix("V"),
-                stableNo = 0,
-                isBeta = true,
-                betaNo = 0,
-                origBuildNo = approxBuild
-            )
+            return if (major == 0) {
+                val approxBuild = (minor * 10) + patch
+                ParsedReleaseVersion(
+                    raw = clean.removePrefix("v").removePrefix("V"),
+                    stableNo = 0,
+                    isBeta = true,
+                    betaNo = 0,
+                    origBuildNo = approxBuild
+                )
+            } else {
+                ParsedReleaseVersion(
+                    raw = clean.removePrefix("v").removePrefix("V"),
+                    stableNo = major,
+                    isBeta = prereleaseHint == true,
+                    betaNo = minor,
+                    origBuildNo = patch
+                )
+            }
         }
 
         return null
@@ -313,13 +324,32 @@ object AppUpdateManager {
         }
 
         val localVersionName = AppConstants.versionName(context)
+        val localVersionCode = AppConstants.versionCode(context)
         val localParsed = parseVersion(localVersionName) ?: ParsedReleaseVersion(
             raw = localVersionName,
             stableNo = 0,
             isBeta = true,
             betaNo = 0,
-            origBuildNo = AppConstants.versionCode(context).toInt()
+            origBuildNo = localVersionCode.toInt()
         )
+
+        val meta = AppPreferences.loadUpdateCheckMeta(context)
+        val sameContextAsLastCheck = meta.lastChannel == effectiveChannel.name &&
+            meta.lastRepo.equals(repo, ignoreCase = true) &&
+            meta.lastVersionName == localVersionName
+        val withinCooldown = !manualCheck &&
+            sameContextAsLastCheck &&
+            meta.lastCheckAtMs > 0L &&
+            (System.currentTimeMillis() - meta.lastCheckAtMs) < AUTO_CHECK_COOLDOWN_MS
+
+        //eng Skip redundant startup polling for unchanged versions inside the 12-hour intelligent cooldown window.
+        if (withinCooldown) {
+            return@withContext UpdateCheckOutcome.UpToDate("v$localVersionName")
+        }
+
+        if (manualCheck) {
+            AppPreferences.clearUpdateSnooze(context)
+        }
 
         try {
             val url = URL("https://api.github.com/repos/$repo/releases?per_page=20")
@@ -329,18 +359,38 @@ object AppUpdateManager {
                 readTimeout = 12_000
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", AppConstants.userAgent(context))
+                if (sameContextAsLastCheck && meta.lastEtag.isNotBlank() && !manualCheck) {
+                    setRequestProperty("If-None-Match", meta.lastEtag)
+                }
             }
-            val (code, body) = try {
+            val (code, body, responseEtag) = try {
                 val c = conn.responseCode
+                val etagHeader = conn.getHeaderField("ETag").orEmpty()
                 val stream = if (c in 200..299) conn.inputStream else conn.errorStream
-                val b = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                c to b
+                val b = if (c == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                    ""
+                } else {
+                    stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                }
+                Triple(c, b, etagHeader)
             } finally {
                 conn.disconnect()
             }
 
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                AppPreferences.recordUpdateCheckResult(
+                    context = context,
+                    channel = effectiveChannel.name,
+                    repo = repo,
+                    versionName = localVersionName,
+                    etag = meta.lastEtag,
+                    statusText = "Up to date (v$localVersionName)"
+                )
+                return@withContext UpdateCheckOutcome.UpToDate("v$localVersionName")
+            }
+
             if (code !in 200..299) {
-                if (code != 404) {
+                if (code != 404 && code != 403 && code != 429) {
                     CrashLogger.recordAdminHttpError(
                         source = "GitHub Releases Check",
                         httpCode = code,
@@ -349,8 +399,11 @@ object AppUpdateManager {
                     )
                 }
                 return@withContext UpdateCheckOutcome.Error(
-                    if (code == 404) "No releases published yet for $repo."
-                    else "Update check failed (HTTP $code)."
+                    when (code) {
+                        404 -> "No releases published yet for $repo."
+                        403, 429 -> "GitHub update rate limit reached — try again shortly."
+                        else -> "Update check failed (HTTP $code)."
+                    }
                 )
             }
 
@@ -392,8 +445,14 @@ object AppUpdateManager {
                 val remoteNormalized = parsed.copy(isBeta = isBetaRelease)
                 if (!isUpdateAvailable(localParsed, remoteNormalized, effectiveChannel)) continue
 
-                // Skip user-dismissed release only on automatic startup checks
-                if (!manualCheck && settings.skippedUpdateTag.equals(tag, ignoreCase = true)) continue
+                //eng Ignore permanent skips and 48h snoozed releases on automatic checks so old prompts never loop.
+                if (!manualCheck && (
+                        settings.skippedUpdateTag.equals(tag, ignoreCase = true) ||
+                            AppPreferences.isUpdateTagSnoozed(context, tag)
+                        )
+                ) {
+                    continue
+                }
 
                 candidates.add(
                     ReleaseUpdateInfo(
@@ -421,6 +480,20 @@ object AppUpdateManager {
                 }
             }
 
+            val statusSummary = if (best != null) {
+                "Update available: ${best.tagName}"
+            } else {
+                "Up to date (v$localVersionName)"
+            }
+            AppPreferences.recordUpdateCheckResult(
+                context = context,
+                channel = effectiveChannel.name,
+                repo = repo,
+                versionName = localVersionName,
+                etag = responseEtag.ifBlank { meta.lastEtag },
+                statusText = statusSummary
+            )
+
             if (best != null) {
                 UpdateCheckOutcome.Available(best)
             } else {
@@ -428,6 +501,23 @@ object AppUpdateManager {
             }
         } catch (e: Exception) {
             UpdateCheckOutcome.Error(e.localizedMessage ?: "Network error while checking updates.")
+        }
+    }
+
+    //eng Reuses an already-downloaded, signature-verified APK file when present so users can install immediately.
+    fun findReadyDownloadedApk(context: Context, info: ReleaseUpdateInfo): File? {
+        val dir = File(context.cacheDir, "updates")
+        if (!dir.exists()) return null
+        val preferred = File(dir, info.assetName.ifBlank { "LumenScan-${info.tagName}.apk" })
+        if (preferred.exists() && preferred.length() >= 100_000L && verifyDownloadedApkMatchesInstalled(context, preferred)) {
+            return preferred
+        }
+        return dir.listFiles()?.firstOrNull { file ->
+            file.isFile &&
+                file.name.endsWith(".apk", ignoreCase = true) &&
+                file.name.contains(info.tagName, ignoreCase = true) &&
+                file.length() >= 100_000L &&
+                verifyDownloadedApkMatchesInstalled(context, file)
         }
     }
 

@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -36,6 +37,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -84,6 +86,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -156,6 +159,13 @@ private enum class StudioOverlayPanel {
     PAGES
 }
 
+private enum class StudioAdjustMetric(val label: String) {
+    STRAIGHTEN("Angle"),
+    CONTRAST("Contrast"),
+    BRIGHTNESS("Bright"),
+    SHARPNESS("Sharp")
+}
+
 // LumenScan Fixed-Preview Filter Studio:
 // Keeps the dewarped document preview locked full-screen so switching between Filters,
 // Adjust, Tools, or Pages floats a translucent overlay bar without shifting or shrinking the preview.
@@ -205,6 +215,7 @@ fun FilterStudioScreen(
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     var activeOverlay by remember { mutableStateOf(StudioOverlayPanel.FILTERS) }
+    var selectedAdjustMetric by remember { mutableStateOf(StudioAdjustMetric.CONTRAST) }
 
     // Interactive preview zoom/pan + Before/After split-curtain compare + Delete confirmation state
     var zoomScale by remember(activePage.id) { mutableFloatStateOf(1f) }
@@ -328,8 +339,9 @@ fun FilterStudioScreen(
     }
 
     val glossPalette = LocalGlossPalette.current
-    val overlayBg = glossPalette.panelTop.copy(alpha = if (darkTheme) 0.90f else 0.92f)
-    val overlayBorder = glossPalette.rimTop.copy(alpha = if (darkTheme) 0.42f else 0.85f)
+    //eng High-opacity surfaceBase backing keeps dark scanned ink from bleeding through floating overlays.
+    val overlayBg = glossPalette.surfaceBase.copy(alpha = if (darkTheme) 0.97f else 0.98f)
+    val overlayBorder = if (darkTheme) glossPalette.rimTop.copy(alpha = 0.44f) else glossPalette.accent.copy(alpha = 0.24f)
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Native 60/120fps HorizontalPager for silky, zero-shutter card sliding between pages!
@@ -646,23 +658,24 @@ fun FilterStudioScreen(
             androidx.compose.animation.AnimatedVisibility(
                 visible = processingFilter && !hasActiveBatchOverlay,
                 enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.92f, animationSpec = tween(160)),
-                exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.94f, animationSpec = tween(140))
+                exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.94f, animationSpec = tween(140)),
+                modifier = Modifier.align(Alignment.Center)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = glossPalette.surfaceBase.copy(alpha = 0.94f),
-                    border = BorderStroke(1.dp, glossPalette.accent.copy(alpha = 0.48f)),
-                    shadowElevation = 8.dp
+                    shape = RoundedCornerShape(18.dp),
+                    color = overlayBg,
+                    border = BorderStroke(1.dp, glossPalette.accent.copy(alpha = 0.62f)),
+                    shadowElevation = 10.dp
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         CircularProgressIndicator(
                             color = glossPalette.accent,
-                            strokeWidth = 2.4.dp,
-                            modifier = Modifier.size(17.dp)
+                            strokeWidth = 2.2.dp,
+                            modifier = Modifier.size(15.dp)
                         )
                         Text(
                             text = "Enhancing scan…",
@@ -673,6 +686,11 @@ fun FilterStudioScreen(
                 }
             }
 
+            val topRightOffset by animateDpAsState(
+                targetValue = if (isBatchMinimized) 64.dp else 10.dp,
+                label = "studioTopRightOffset"
+            )
+
             // 1-tap Smart Auto-Profile suggestion chip (never silently overwrites user preferences).
             val activeSuggestion = suggestedProfile
             androidx.compose.animation.AnimatedVisibility(
@@ -681,22 +699,22 @@ fun FilterStudioScreen(
                 exit = fadeOut(tween(140)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 52.dp, start = 12.dp, end = 64.dp)
+                    .padding(top = topRightOffset, start = 12.dp, end = 68.dp)
             ) {
                 if (activeSuggestion != null) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = glossPalette.chromeBgTop.copy(alpha = 0.95f),
+                            color = overlayBg,
                             border = BorderStroke(1.dp, glossPalette.accent.copy(alpha = 0.65f)),
-                            shadowElevation = 6.dp,
+                            shadowElevation = 8.dp,
                             modifier = Modifier.testTag("smart_profile_chip")
                         ) {
                             Row(
-                                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                modifier = Modifier.padding(start = 12.dp, end = 2.dp, top = 1.dp, bottom = 1.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
@@ -715,17 +733,14 @@ fun FilterStudioScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier
                                         .clickable { onApplySuggestedProfile(activeSuggestion) }
-                                        .padding(vertical = 6.dp)
+                                        .padding(vertical = 8.dp)
                                 )
-                                IconButton(
-                                    onClick = onDismissSuggestedProfile,
-                                    modifier = Modifier.size(32.dp)
-                                ) {
+                                IconButton(onClick = onDismissSuggestedProfile) {
                                     Icon(
                                         imageVector = Icons.Default.Close,
                                         contentDescription = "Dismiss suggestion",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(14.dp)
+                                        modifier = Modifier.size(15.dp)
                                     )
                                 }
                             }
@@ -740,7 +755,7 @@ fun FilterStudioScreen(
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
-                                            .background(glossPalette.surfaceBase.copy(alpha = 0.92f))
+                                            .background(overlayBg)
                                             .border(0.8.dp, LumenSky.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
                                             .padding(horizontal = 7.dp, vertical = 2.dp)
                                     ) {
@@ -759,43 +774,45 @@ fun FilterStudioScreen(
                 }
             }
 
-            // Top-Right Floating Bigger Glossy Red Delete Page Button (clean single delete button!)
+            // Top-Right Floating Glossy Red Delete Page Button (48dp touch target, shifts cleanly below minimized batch pill)
             androidx.compose.animation.AnimatedVisibility(
                 visible = !processingFilter && !splitCompareMode && shreddingPage == null,
                 enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.88f),
                 exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.88f),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(end = 12.dp, top = 10.dp)
+                    .padding(end = 10.dp, top = topRightOffset)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(LumenRose.copy(alpha = 0.24f), Color(0x400A0E16))
-                            )
-                        )
-                        .border(
-                            width = 1.25.dp,
-                            brush = Brush.linearGradient(
-                                listOf(Color.White.copy(alpha = 0.60f), LumenRose.copy(alpha = 0.88f))
-                            ),
-                            shape = CircleShape
-                        )
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             confirmDeletePageIndex = activeIndex
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "Delete page",
-                        tint = LumenRose,
-                        modifier = Modifier.size(21.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(glossPalette.surfaceBase.copy(alpha = 0.90f))
+                            .background(LumenRose.copy(alpha = if (darkTheme) 0.24f else 0.14f))
+                            .border(
+                                width = 1.15.dp,
+                                color = LumenRose.copy(alpha = 0.78f),
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Delete page",
+                            tint = LumenRose,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
             }
 
@@ -824,15 +841,12 @@ fun FilterStudioScreen(
                         )
                         Row(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .shadow(elevation = 8.dp, shape = RoundedCornerShape(50), clip = false)
                                 .clip(RoundedCornerShape(50))
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(glossPalette.chromeBgTop, glossPalette.chromeBgBottom)
-                                    )
-                                )
+                                .background(overlayBg)
                                 .border(
-                                    width = 1.15.dp,
+                                    width = 1.dp,
                                     brush = Brush.linearGradient(
                                         listOf(glossPalette.rimTop, glossPalette.accent.copy(alpha = 0.72f))
                                     ),
@@ -842,7 +856,7 @@ fun FilterStudioScreen(
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onRetakeCurrentPage(activeIndex)
                                 }
-                                .padding(horizontal = 9.dp, vertical = 7.dp),
+                                .padding(horizontal = 11.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -870,7 +884,7 @@ fun FilterStudioScreen(
                 }
             }
 
-            // Floating Glass Overlay Panel with smooth slide+fade (floats ABOVE preview without shifting it!)
+            // Compact High-Contrast Floating Overlay Panel (floats ABOVE preview without shifting it!)
             androidx.compose.animation.AnimatedVisibility(
                 visible = activeOverlay != StudioOverlayPanel.NONE,
                 enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 },
@@ -878,23 +892,23 @@ fun FilterStudioScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .floatingGlassDock(darkTheme = darkTheme, cornerRadius = 26.dp, elevation = 14.dp)
+                        .floatingGlassDock(darkTheme = darkTheme, cornerRadius = 22.dp, elevation = 12.dp)
                 ) {
                     AnimatedContent(
                         targetState = activeOverlay,
-                        transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) },
+                        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(110)) },
                         label = "studioOverlaySwitch"
                     ) { panel ->
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                .padding(horizontal = 11.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             when (panel) {
                             StudioOverlayPanel.FILTERS -> {
@@ -904,73 +918,79 @@ fun FilterStudioScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "Clarity Filter · Tap Compare for Before / After",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        text = "Clarity Filter",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
-                                    if (pages.size > 1) {
-                                        Row(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(LumenSky.copy(alpha = 0.18f))
-                                                .clickable {
-                                                    onApplyFilterToAll(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten)
-                                                }
-                                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(Icons.Default.DoneAll, contentDescription = null, tint = LumenSky, modifier = Modifier.size(14.dp))
-                                            Text("Apply All", style = MaterialTheme.typography.labelSmall, color = LumenSky)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = activePage.filter.label,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = glossPalette.accent
+                                        )
+                                        if (pages.size > 1) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(glossPalette.accent.copy(alpha = if (darkTheme) 0.22f else 0.14f))
+                                                    .border(0.8.dp, glossPalette.accent.copy(alpha = 0.45f), CircleShape)
+                                                    .clickable {
+                                                        onApplyFilterToAll(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten)
+                                                    }
+                                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(Icons.Default.DoneAll, contentDescription = null, tint = glossPalette.accent, modifier = Modifier.size(13.dp))
+                                                Text("Apply All", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = glossPalette.accent)
+                                            }
                                         }
                                     }
                                 }
 
                                 LazyRow(
                                     modifier = Modifier.fillMaxWidth(),
-                                    contentPadding = PaddingValues(horizontal = 2.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(9.dp)
+                                    contentPadding = PaddingValues(horizontal = 1.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                                 ) {
                                     // 1-Tap AI Smart Auto Filter tile
                                     item(key = "auto_smart_filter") {
-                                        val autoBg = Brush.linearGradient(
-                                            listOf(
-                                                LumenSkyDeep.copy(alpha = 0.24f),
-                                                LumenSky.copy(alpha = 0.14f)
-                                            )
-                                        )
+                                        val autoBg = glossPalette.accent.copy(alpha = if (darkTheme) 0.22f else 0.12f)
                                         Column(
                                             modifier = Modifier
-                                                .width(68.dp)
-                                                .clip(RoundedCornerShape(12.dp))
+                                                .width(58.dp)
+                                                .clip(RoundedCornerShape(11.dp))
                                                 .background(autoBg)
-                                                .border(1.2.dp, LumenSky.copy(alpha = 0.62f), RoundedCornerShape(12.dp))
+                                                .border(1.dp, glossPalette.accent.copy(alpha = 0.62f), RoundedCornerShape(11.dp))
                                                 .clickable(enabled = !processingFilter) {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     onAutoSmartFilter()
                                                 }
-                                                .padding(vertical = 5.dp, horizontal = 4.dp),
+                                                .padding(vertical = 4.dp, horizontal = 4.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(width = 56.dp, height = 56.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(LumenSkyDeep.copy(alpha = 0.22f)),
+                                                    .size(width = 48.dp, height = 42.dp)
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(glossPalette.accentDeep.copy(alpha = if (darkTheme) 0.28f else 0.14f)),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.AutoAwesome,
                                                     contentDescription = "Auto Smart Filter",
-                                                    tint = LumenSky,
-                                                    modifier = Modifier.size(26.dp)
+                                                    tint = glossPalette.accent,
+                                                    modifier = Modifier.size(21.dp)
                                                 )
                                             }
                                             Text(
                                                 text = "Auto AI",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = LumenSky,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                                color = glossPalette.accent,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -980,7 +1000,7 @@ fun FilterStudioScreen(
                                     items(FilterMode.entries) { mode ->
                                         val selected = activePage.filter == mode
                                         val tileScale by animateFloatAsState(
-                                            targetValue = if (selected) 1.04f else 0.96f,
+                                            targetValue = if (selected) 1.03f else 0.98f,
                                             animationSpec = spring(
                                                 dampingRatio = Spring.DampingRatioMediumBouncy,
                                                 stiffness = Spring.StiffnessMedium
@@ -994,20 +1014,23 @@ fun FilterStudioScreen(
                                                     scaleX = tileScale
                                                     scaleY = tileScale
                                                 }
-                                                .width(76.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(if (selected) LumenSky.copy(alpha = 0.22f) else Color.Transparent)
+                                                .width(66.dp)
+                                                .clip(RoundedCornerShape(11.dp))
+                                                .background(
+                                                    if (selected) glossPalette.accent.copy(alpha = if (darkTheme) 0.24f else 0.14f)
+                                                    else glossPalette.surfaceVariant.copy(alpha = if (darkTheme) 0.65f else 0.72f)
+                                                )
                                                 .border(
-                                                    width = if (selected) 2.dp else 1.dp,
-                                                    color = if (selected) LumenSky else overlayBorder,
-                                                    shape = RoundedCornerShape(12.dp)
+                                                    width = if (selected) 1.6.dp else 0.8.dp,
+                                                    color = if (selected) glossPalette.accent else overlayBorder,
+                                                    shape = RoundedCornerShape(11.dp)
                                                 )
                                                 .clickable {
                                                     onApplyFilter(mode, brightness, contrast, sharpness, flatbedDewarp, fineStraighten)
                                                 }
-                                                .padding(4.dp),
+                                                .padding(3.5.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                            verticalArrangement = Arrangement.spacedBy(2.5.dp)
                                         ) {
                                             if (thumb != null) {
                                                 Image(
@@ -1015,17 +1038,20 @@ fun FilterStudioScreen(
                                                     contentDescription = mode.label,
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier
-                                                        .size(width = 66.dp, height = 56.dp)
-                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .size(width = 58.dp, height = 42.dp)
+                                                        .clip(RoundedCornerShape(7.dp))
                                                 )
                                             }
                                             Text(
                                                 text = mode.label,
-                                                style = MaterialTheme.typography.labelSmall,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 10.sp,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
+                                                ),
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 textAlign = TextAlign.Center,
-                                                color = if (selected) LumenSky else MaterialTheme.colorScheme.onSurface
+                                                color = if (selected) glossPalette.accent else MaterialTheme.colorScheme.onSurface
                                             )
                                         }
                                     }
@@ -1072,75 +1098,185 @@ fun FilterStudioScreen(
                             }
 
                             StudioOverlayPanel.ADJUST -> {
+                                //eng Compact 3-row tabbed Adjust controls (~55% shorter height, zero overlap over scan).
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("Flatbed Deskew & Straighten", style = MaterialTheme.typography.labelMedium)
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (flatbedDewarp) glossPalette.accent.copy(alpha = if (darkTheme) 0.24f else 0.14f)
+                                                else glossPalette.surfaceVariant.copy(alpha = 0.72f)
+                                            )
+                                            .border(
+                                                0.9.dp,
+                                                if (flatbedDewarp) glossPalette.accent.copy(alpha = 0.65f) else overlayBorder,
+                                                CircleShape
+                                            )
+                                            .clickable {
+                                                val checked = !flatbedDewarp
+                                                flatbedDewarp = checked
+                                                onApplyFilter(activePage.filter, brightness, contrast, sharpness, checked, fineStraighten)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Tune,
+                                            contentDescription = null,
+                                            tint = if (flatbedDewarp) glossPalette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(13.dp)
+                                        )
                                         Text(
-                                            "Levels tilted rows & flattens paper waves",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            text = if (flatbedDewarp) "Flatbed Deskew: On" else "Flatbed Deskew: Off",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (flatbedDewarp) glossPalette.accent else MaterialTheme.colorScheme.onSurface
                                         )
                                     }
-                                    Switch(
-                                        checked = flatbedDewarp,
-                                        onCheckedChange = { checked ->
-                                            flatbedDewarp = checked
-                                            onApplyFilter(activePage.filter, brightness, contrast, sharpness, checked, fineStraighten)
-                                        },
-                                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LumenSkyDeep)
-                                    )
+
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        val hasEdits = kotlin.math.abs(fineStraighten) > 0.05f ||
+                                            kotlin.math.abs(contrast) > 0.5f ||
+                                            kotlin.math.abs(brightness) > 0.5f ||
+                                            kotlin.math.abs(sharpness - 20f) > 1f
+                                        if (hasEdits) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(glossPalette.surfaceVariant.copy(alpha = 0.85f))
+                                                    .border(0.8.dp, overlayBorder, CircleShape)
+                                                    .clickable {
+                                                        fineStraighten = 0f
+                                                        contrast = 0f
+                                                        brightness = 0f
+                                                        sharpness = 20f
+                                                        onApplyFilter(activePage.filter, 0f, 0f, 20f, flatbedDewarp, 0f)
+                                                    }
+                                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Reset",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                        }
+                                        if (pages.size > 1) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(glossPalette.accent.copy(alpha = if (darkTheme) 0.22f else 0.14f))
+                                                    .border(0.8.dp, glossPalette.accent.copy(alpha = 0.48f), CircleShape)
+                                                    .clickable {
+                                                        onApplyFilterToAll(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten)
+                                                    }
+                                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Apply All",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = glossPalette.accent
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
 
-                                CompactOverlaySlider(
-                                    label = "Fine Straighten",
-                                    value = fineStraighten,
-                                    valueText = if (kotlin.math.abs(fineStraighten) < 0.05f) "Auto (0.0°)" else String.format(java.util.Locale.US, "%+.1f°", fineStraighten),
-                                    range = -3.0f..3.0f,
-                                    onValueChange = { fineStraighten = it },
-                                    onFinished = {
-                                        val snapped = if (kotlin.math.abs(fineStraighten) < 0.08f) 0f else fineStraighten
-                                        fineStraighten = snapped
-                                        onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, snapped)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    StudioAdjustMetric.entries.forEach { metric ->
+                                        val isActive = selectedAdjustMetric == metric
+                                        val liveVal = when (metric) {
+                                            StudioAdjustMetric.STRAIGHTEN -> if (kotlin.math.abs(fineStraighten) < 0.05f) "Auto" else String.format(java.util.Locale.US, "%+.1f°", fineStraighten)
+                                            StudioAdjustMetric.CONTRAST -> "${contrast.roundToInt()}"
+                                            StudioAdjustMetric.BRIGHTNESS -> "${brightness.roundToInt()}"
+                                            StudioAdjustMetric.SHARPNESS -> "${sharpness.roundToInt()}%"
+                                        }
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(
+                                                    if (isActive) glossPalette.accent.copy(alpha = if (darkTheme) 0.22f else 0.14f)
+                                                    else glossPalette.surfaceVariant.copy(alpha = if (darkTheme) 0.60f else 0.68f)
+                                                )
+                                                .border(
+                                                    width = if (isActive) 1.2.dp else 0.7.dp,
+                                                    color = if (isActive) glossPalette.accent else overlayBorder,
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                .clickable { selectedAdjustMetric = metric }
+                                                .padding(horizontal = 4.dp, vertical = 5.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text(
+                                                text = metric.label,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 10.sp,
+                                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium
+                                                ),
+                                                color = if (isActive) glossPalette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = liveVal,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
-                                )
-                                CompactOverlaySlider(
-                                    label = "Contrast",
-                                    value = contrast,
-                                    valueText = "${contrast.roundToInt()}",
-                                    range = -35f..35f,
-                                    onValueChange = { contrast = it },
-                                    onFinished = { onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten) }
-                                )
-                                CompactOverlaySlider(
-                                    label = "Brightness",
-                                    value = brightness,
-                                    valueText = "${brightness.roundToInt()}",
-                                    range = -35f..35f,
-                                    onValueChange = { brightness = it },
-                                    onFinished = { onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten) }
-                                )
-                                CompactOverlaySlider(
-                                    label = "Sharpness",
-                                    value = sharpness,
-                                    valueText = "${sharpness.roundToInt()}%",
-                                    range = 0f..100f,
-                                    onValueChange = { sharpness = it },
-                                    onFinished = { onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten) }
-                                )
+                                }
 
-                                if (pages.size > 1) {
-                                    OutlinedButton(
-                                        onClick = { onApplyFilterToAll(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten) },
-                                        modifier = Modifier.fillMaxWidth().height(36.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                    ) {
-                                        Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Text(" Apply Adjustments to All ${pages.size} Pages", style = MaterialTheme.typography.labelMedium)
-                                    }
+                                when (selectedAdjustMetric) {
+                                    StudioAdjustMetric.STRAIGHTEN -> CompactOverlaySlider(
+                                        label = "Straighten",
+                                        value = fineStraighten,
+                                        valueText = if (kotlin.math.abs(fineStraighten) < 0.05f) "Auto" else String.format(java.util.Locale.US, "%+.1f°", fineStraighten),
+                                        range = -3.0f..3.0f,
+                                        onValueChange = { fineStraighten = it },
+                                        onFinished = {
+                                            val snapped = if (kotlin.math.abs(fineStraighten) < 0.08f) 0f else fineStraighten
+                                            fineStraighten = snapped
+                                            onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, snapped)
+                                        }
+                                    )
+                                    StudioAdjustMetric.CONTRAST -> CompactOverlaySlider(
+                                        label = "Contrast",
+                                        value = contrast,
+                                        valueText = "${contrast.roundToInt()}",
+                                        range = -35f..35f,
+                                        onValueChange = { contrast = it },
+                                        onFinished = { onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten) }
+                                    )
+                                    StudioAdjustMetric.BRIGHTNESS -> CompactOverlaySlider(
+                                        label = "Brightness",
+                                        value = brightness,
+                                        valueText = "${brightness.roundToInt()}",
+                                        range = -35f..35f,
+                                        onValueChange = { brightness = it },
+                                        onFinished = { onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten) }
+                                    )
+                                    StudioAdjustMetric.SHARPNESS -> CompactOverlaySlider(
+                                        label = "Sharpness",
+                                        value = sharpness,
+                                        valueText = "${sharpness.roundToInt()}%",
+                                        range = 0f..100f,
+                                        onValueChange = { sharpness = it },
+                                        onFinished = { onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten) }
+                                    )
                                 }
                             }
 
@@ -1149,7 +1285,7 @@ fun FilterStudioScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     OverlayToolTile(Icons.Default.Crop, "Crop") { onEditCrop(activeIndex) }
                                     OverlayToolTile(Icons.Default.CameraAlt, "Retake") { onRetakeCurrentPage(activeIndex) }
@@ -1171,7 +1307,7 @@ fun FilterStudioScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     pages.forEachIndexed { idx, _ ->
@@ -1179,23 +1315,25 @@ fun FilterStudioScreen(
                                         Box(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(10.dp))
-                                                .background(if (selected) LumenSkyDeep else glossPalette.surfaceVariant)
+                                                .background(if (selected) glossPalette.accentDeep else glossPalette.surfaceVariant)
+                                                .border(0.75.dp, if (selected) glossPalette.accent else overlayBorder, RoundedCornerShape(10.dp))
                                                 .clickable { onSelectPage(idx) }
-                                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                                .padding(horizontal = 11.dp, vertical = 6.dp)
                                         ) {
                                             Text(
                                                 text = "Page ${idx + 1}",
-                                                style = MaterialTheme.typography.labelMedium,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                                 color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
                                             )
                                         }
                                     }
                                     OutlinedButton(
                                         onClick = onAddPage,
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(34.dp)
                                     ) {
-                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Text(" Add Page", style = MaterialTheme.typography.labelMedium)
+                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Text(" Add", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
 
@@ -1208,18 +1346,20 @@ fun FilterStudioScreen(
                                         OutlinedButton(
                                             enabled = activeIndex > 0,
                                             onClick = { onMovePage(activeIndex, activeIndex - 1) },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(34.dp)
                                         ) {
-                                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(15.dp))
-                                            Text(" Move Left", style = MaterialTheme.typography.labelSmall)
+                                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Text(" Left", style = MaterialTheme.typography.labelSmall)
                                         }
                                         OutlinedButton(
                                             enabled = activeIndex < pages.lastIndex,
                                             onClick = { onMovePage(activeIndex, activeIndex + 1) },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(34.dp)
                                         ) {
-                                            Text("Move Right ", style = MaterialTheme.typography.labelSmall)
-                                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Text("Right ", style = MaterialTheme.typography.labelSmall)
+                                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(14.dp))
                                         }
                                     }
 
@@ -1493,20 +1633,23 @@ private fun OverlayToolTile(
     label: String,
     onClick: () -> Unit
 ) {
+    val palette = LocalGlossPalette.current
     Column(
         modifier = Modifier
-            .width(68.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(LumenSky.copy(alpha = 0.12f))
+            .width(62.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(palette.surfaceVariant.copy(alpha = 0.86f))
+            .border(0.75.dp, palette.accent.copy(alpha = 0.24f), RoundedCornerShape(11.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 8.dp, horizontal = 4.dp),
+            .padding(vertical = 7.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        Icon(icon, contentDescription = label, tint = LumenSky, modifier = Modifier.size(20.dp))
+        Icon(icon, contentDescription = label, tint = palette.accent, modifier = Modifier.size(19.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -1522,20 +1665,43 @@ private fun CompactOverlaySlider(
     onValueChange: (Float) -> Unit,
     onFinished: () -> Unit
 ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(label, style = MaterialTheme.typography.labelSmall)
-            Text(valueText, style = MaterialTheme.typography.labelSmall, color = LumenSky)
-        }
+    val palette = LocalGlossPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(34.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.width(68.dp)
+        )
         Slider(
             value = value,
             onValueChange = onValueChange,
             onValueChangeFinished = onFinished,
             valueRange = range,
-            modifier = Modifier.height(30.dp)
+            colors = SliderDefaults.colors(
+                thumbColor = palette.accent,
+                activeTrackColor = palette.accent,
+                inactiveTrackColor = palette.accent.copy(alpha = 0.22f)
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .height(28.dp)
+        )
+        Text(
+            text = valueText,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = palette.accent,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            modifier = Modifier.width(44.dp)
         )
     }
 }

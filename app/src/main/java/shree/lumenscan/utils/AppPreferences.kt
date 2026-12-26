@@ -312,4 +312,71 @@ object AppPreferences {
             importantLockEnabled = current.importantLockEnabled,
             customThemes = current.customThemes
         )
+
+    data class UpdateCheckMeta(
+        val lastCheckAtMs: Long = 0L,
+        val lastChannel: String = "",
+        val lastRepo: String = "",
+        val lastVersionName: String = "",
+        val lastEtag: String = "",
+        val snoozedTag: String = "",
+        val snoozedUntilMs: Long = 0L,
+        val cachedStatusText: String = ""
+    )
+
+    //eng Loads persisted release-check cooldown, ETag, and snooze timestamps to stop redundant startup polls.
+    fun loadUpdateCheckMeta(context: Context): UpdateCheckMeta {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return UpdateCheckMeta(
+            lastCheckAtMs = prefs.getLong("updateLastCheckAtMs", 0L),
+            lastChannel = prefs.getString("updateLastChannel", "").orEmpty(),
+            lastRepo = prefs.getString("updateLastRepo", "").orEmpty(),
+            lastVersionName = prefs.getString("updateLastVersionName", "").orEmpty(),
+            lastEtag = prefs.getString("updateLastEtag", "").orEmpty(),
+            snoozedTag = prefs.getString("updateSnoozedTag", "").orEmpty(),
+            snoozedUntilMs = prefs.getLong("updateSnoozedUntilMs", 0L),
+            cachedStatusText = prefs.getString("updateCachedStatusText", "").orEmpty()
+        )
+    }
+
+    fun recordUpdateCheckResult(
+        context: Context,
+        channel: String,
+        repo: String,
+        versionName: String,
+        etag: String,
+        statusText: String
+    ) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putLong("updateLastCheckAtMs", System.currentTimeMillis())
+            .putString("updateLastChannel", channel)
+            .putString("updateLastRepo", repo)
+            .putString("updateLastVersionName", versionName)
+            .putString("updateLastEtag", etag)
+            .putString("updateCachedStatusText", statusText)
+            .apply()
+    }
+
+    fun snoozeUpdateTag(context: Context, tag: String, durationMs: Long = 48L * 60L * 60L * 1000L) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString("updateSnoozedTag", tag)
+            .putLong("updateSnoozedUntilMs", System.currentTimeMillis() + durationMs)
+            .apply()
+    }
+
+    fun clearUpdateSnooze(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .remove("updateSnoozedTag")
+            .remove("updateSnoozedUntilMs")
+            .apply()
+    }
+
+    fun isUpdateTagSnoozed(context: Context, tag: String): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val snoozedTag = prefs.getString("updateSnoozedTag", "").orEmpty()
+        val until = prefs.getLong("updateSnoozedUntilMs", 0L)
+        return snoozedTag.isNotBlank() &&
+            snoozedTag.equals(tag, ignoreCase = true) &&
+            System.currentTimeMillis() < until
+    }
 }

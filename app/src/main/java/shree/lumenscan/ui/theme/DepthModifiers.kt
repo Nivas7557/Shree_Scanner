@@ -213,25 +213,29 @@ fun Modifier.floatingGlassDock(
         .drawWithCache {
             val r = cornerRadius.toPx()
             val cr = CornerRadius(r, r)
+            val baseColor = palette.surfaceBase.copy(alpha = if (darkTheme) 0.96f else 0.98f)
             val top = fillTop ?: if (gradientEnabled) {
-                palette.panelTop.copy(alpha = if (darkTheme) 0.94f else 0.97f)
+                palette.panelTop.copy(alpha = if (darkTheme) 0.62f else 0.45f)
             } else {
-                palette.surfaceBase.copy(alpha = 0.99f)
+                baseColor
             }
             val bottom = fillBottom ?: if (gradientEnabled) {
-                palette.panelBottom.copy(alpha = if (darkTheme) 0.96f else 0.94f)
+                palette.panelBottom.copy(alpha = if (darkTheme) 0.52f else 0.35f)
             } else {
-                palette.surfaceBase.copy(alpha = 0.99f)
+                baseColor
             }
             val fillBrush = Brush.verticalGradient(listOf(top, bottom))
             val rimBrush = Brush.verticalGradient(
                 listOf(
-                    if (darkTheme) palette.rimTop.copy(alpha = 0.42f) else resolvedAccent.copy(alpha = 0.22f),
-                    resolvedAccent.copy(alpha = if (darkTheme) 0.24f else 0.18f)
+                    if (darkTheme) palette.rimTop.copy(alpha = 0.50f) else resolvedAccent.copy(alpha = 0.32f),
+                    resolvedAccent.copy(alpha = if (darkTheme) 0.28f else 0.20f)
                 )
             )
-            val strokePx = 0.75.dp.toPx()
+            val strokePx = 0.9.dp.toPx()
             onDrawBehind {
+                if (fillTop == null) {
+                    drawRoundRect(color = baseColor, cornerRadius = cr)
+                }
                 drawRoundRect(brush = fillBrush, cornerRadius = cr)
                 drawRoundRect(
                     brush = rimBrush,

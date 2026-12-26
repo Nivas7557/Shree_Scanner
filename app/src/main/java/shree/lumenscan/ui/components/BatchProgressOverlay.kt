@@ -382,25 +382,25 @@ fun WorkspaceBatchProgressOverlay(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                val cardShape = RoundedCornerShape(24.dp)
-                val cardBrush = if (gradientThemes) {
+                val cardShape = RoundedCornerShape(20.dp)
+                val cardBase = palette.surfaceBase.copy(alpha = if (darkTheme) 0.97f else 0.98f)
+                val cardSheen = if (gradientThemes) {
                     Brush.verticalGradient(
                         listOf(
-                            palette.panelTop.copy(alpha = 0.96f),
-                            palette.panelBottom.copy(alpha = 0.96f)
+                            palette.panelTop.copy(alpha = if (darkTheme) 0.36f else 0.22f),
+                            Color.Transparent
                         )
                     )
                 } else {
-                    val solid = palette.surfaceBase.copy(alpha = 0.98f)
-                    Brush.verticalGradient(listOf(solid, solid))
+                    Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
                 }
                 val rimBorder = BorderStroke(
-                    width = 1.15.dp,
+                    width = 1.dp,
                     brush = Brush.linearGradient(
                         listOf(
-                            palette.rimTop.copy(alpha = if (darkTheme) 0.55f else 0.90f),
-                            palette.accent.copy(alpha = 0.72f),
-                            palette.accent.copy(alpha = 0.25f)
+                            palette.rimTop.copy(alpha = if (darkTheme) 0.52f else 0.88f),
+                            palette.accent.copy(alpha = 0.68f),
+                            palette.accent.copy(alpha = 0.24f)
                         )
                     )
                 )
@@ -409,50 +409,50 @@ fun WorkspaceBatchProgressOverlay(
 
                 Surface(
                     shape = cardShape,
-                    color = Color.Transparent,
+                    color = cardBase,
                     border = rimBorder,
-                    shadowElevation = 18.dp,
+                    shadowElevation = 16.dp,
                     modifier = Modifier
                         .padding(horizontal = 24.dp)
-                        .widthIn(min = 276.dp, max = 360.dp)
+                        .widthIn(min = 248.dp, max = 330.dp)
                         .clip(cardShape)
                         .testTag("batch_progress_expanded_card")
                 ) {
                     Column(
                         modifier = Modifier
-                            .background(cardBrush)
-                            .padding(horizontal = 18.dp, vertical = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .background(cardSheen)
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Box(
-                                modifier = Modifier.size(44.dp),
+                                modifier = Modifier.size(36.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (job.total > 1) {
                                     CircularProgressIndicator(
                                         progress = { animatedProgress },
-                                        modifier = Modifier.size(44.dp),
-                                        strokeWidth = 3.4.dp,
+                                        modifier = Modifier.size(36.dp),
+                                        strokeWidth = 3.dp,
                                         color = palette.accent,
                                         trackColor = palette.accent.copy(alpha = 0.18f),
                                         strokeCap = StrokeCap.Round
                                     )
                                 } else {
                                     CircularProgressIndicator(
-                                        modifier = Modifier.size(44.dp),
-                                        strokeWidth = 3.2.dp,
+                                        modifier = Modifier.size(36.dp),
+                                        strokeWidth = 2.8.dp,
                                         color = palette.accent,
                                         trackColor = palette.accent.copy(alpha = 0.18f)
                                     )
                                 }
                                 Text(
                                     text = "${job.percent}%",
-                                    fontSize = 10.5.sp,
+                                    fontSize = 9.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = palette.accent
                                 )
@@ -460,7 +460,7 @@ fun WorkspaceBatchProgressOverlay(
 
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -471,28 +471,28 @@ fun WorkspaceBatchProgressOverlay(
                                         text = job.title,
                                         style = MaterialTheme.typography.titleSmall.copy(
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 14.5.sp
+                                            fontSize = 13.5.sp
                                         ),
                                         color = titleColor,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(50))
-                                            .background(palette.accent.copy(alpha = if (darkTheme) 0.22f else 0.14f))
+                                            .background(palette.accent.copy(alpha = if (darkTheme) 0.24f else 0.14f))
                                             .border(
                                                 0.8.dp,
-                                                palette.accent.copy(alpha = 0.45f),
+                                                palette.accent.copy(alpha = 0.48f),
                                                 RoundedCornerShape(50)
                                             )
-                                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
                                     ) {
                                         Text(
-                                            text = "${job.clampedCurrent} / ${job.safeTotal}",
-                                            fontSize = 11.5.sp,
+                                            text = "${job.clampedCurrent}/${job.safeTotal}",
+                                            fontSize = 10.5.sp,
                                             fontWeight = FontWeight.ExtraBold,
                                             color = palette.accent,
                                             maxLines = 1
@@ -509,7 +509,7 @@ fun WorkspaceBatchProgressOverlay(
                                 ) { line ->
                                     Text(
                                         text = line,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
                                         color = subColor,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -523,7 +523,7 @@ fun WorkspaceBatchProgressOverlay(
                                 progress = { animatedProgress },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(6.dp)
+                                    .height(4.5.dp)
                                     .clip(RoundedCornerShape(50)),
                                 color = palette.accent,
                                 trackColor = palette.accent.copy(alpha = 0.16f),
@@ -533,7 +533,7 @@ fun WorkspaceBatchProgressOverlay(
                             LinearProgressIndicator(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(6.dp)
+                                    .height(4.5.dp)
                                     .clip(RoundedCornerShape(50)),
                                 color = palette.accent,
                                 trackColor = palette.accent.copy(alpha = 0.16f),
@@ -545,30 +545,30 @@ fun WorkspaceBatchProgressOverlay(
                             val btnBg = if (gradientThemes) {
                                 Brush.horizontalGradient(
                                     listOf(
-                                        palette.accent.copy(alpha = if (darkTheme) 0.28f else 0.18f),
-                                        LumenEmerald.copy(alpha = if (darkTheme) 0.20f else 0.14f)
+                                        palette.accent.copy(alpha = if (darkTheme) 0.24f else 0.15f),
+                                        LumenEmerald.copy(alpha = if (darkTheme) 0.18f else 0.11f)
                                     )
                                 )
                             } else {
-                                val c = palette.accent.copy(alpha = if (darkTheme) 0.22f else 0.13f)
+                                val c = palette.accent.copy(alpha = if (darkTheme) 0.20f else 0.12f)
                                 Brush.horizontalGradient(listOf(c, c))
                             }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(btnBg)
                                     .border(
-                                        width = 1.dp,
-                                        color = palette.accent.copy(alpha = 0.48f),
-                                        shape = RoundedCornerShape(14.dp)
+                                        width = 0.9.dp,
+                                        color = palette.accent.copy(alpha = 0.45f),
+                                        shape = RoundedCornerShape(12.dp)
                                     )
                                     .clickable {
                                         onRequestNotifyPermissionIfNeeded()
                                         controller.minimizeAndNotify()
                                     }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
                                     .testTag("batch_minimize_notify_button"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center
@@ -577,21 +577,21 @@ fun WorkspaceBatchProgressOverlay(
                                     imageVector = Icons.Default.CloseFullscreen,
                                     contentDescription = null,
                                     tint = palette.accent,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Icon(
                                     imageVector = Icons.Default.NotificationsActive,
                                     contentDescription = null,
                                     tint = LumenEmerald,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
-                                Spacer(modifier = Modifier.width(7.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Minimize & Notify when done",
-                                    style = MaterialTheme.typography.labelLarge.copy(
+                                    text = "Minimize & Notify",
+                                    style = MaterialTheme.typography.labelMedium.copy(
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 12.5.sp
+                                        fontSize = 12.sp
                                     ),
                                     color = titleColor,
                                     maxLines = 1,
@@ -755,16 +755,16 @@ fun WorkspaceBatchProgressOverlay(
             val completed = done ?: lastDone ?: return@AnimatedVisibility
             val toneColor = if (completed.success) LumenEmerald else LumenRose
             val popupShape = RoundedCornerShape(18.dp)
+            val popupBase = palette.surfaceBase.copy(alpha = if (darkTheme) 0.97f else 0.98f)
             val popupBg = if (gradientThemes) {
                 Brush.verticalGradient(
                     listOf(
-                        palette.panelTop.copy(alpha = 0.96f),
-                        palette.panelBottom.copy(alpha = 0.96f)
+                        palette.panelTop.copy(alpha = if (darkTheme) 0.34f else 0.22f),
+                        Color.Transparent
                     )
                 )
             } else {
-                val c = palette.surfaceBase.copy(alpha = 0.98f)
-                Brush.verticalGradient(listOf(c, c))
+                Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
             }
             val border = BorderStroke(
                 1.dp,
@@ -783,7 +783,7 @@ fun WorkspaceBatchProgressOverlay(
             // otherwise the slim bottom bar counts down and auto-closes cleanly.
             Surface(
                 shape = popupShape,
-                color = Color.Transparent,
+                color = popupBase,
                 border = border,
                 shadowElevation = 12.dp,
                 modifier = Modifier
@@ -793,13 +793,13 @@ fun WorkspaceBatchProgressOverlay(
             ) {
                 Column(modifier = Modifier.background(popupBg)) {
                     Row(
-                        modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                        modifier = Modifier.padding(start = 12.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(28.dp)
+                                .size(26.dp)
                                 .clip(CircleShape)
                                 .background(toneColor.copy(alpha = 0.18f)),
                             contentAlignment = Alignment.Center
@@ -808,7 +808,7 @@ fun WorkspaceBatchProgressOverlay(
                                 imageVector = if (completed.success) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
                                 contentDescription = null,
                                 tint = toneColor,
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                         }
 
@@ -839,8 +839,7 @@ fun WorkspaceBatchProgressOverlay(
 
                         Box(
                             modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .size(32.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .clickable { controller.dismissCompletion() }
                                 .testTag("batch_completion_close_x"),

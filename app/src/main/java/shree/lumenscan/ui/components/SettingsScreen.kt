@@ -189,8 +189,11 @@ fun SettingsScreen(
     onResetHints: () -> Unit = {},
     onResetAllSettings: () -> Unit = {},
     updateCheckBusy: Boolean = false,
+    updateDownloadProgress: Float? = null,
+    readyUpdateTag: String? = null,
     updateStatusText: String? = null,
-    onCheckForUpdates: () -> Unit = {}
+    onCheckForUpdates: () -> Unit = {},
+    onInstallReadyUpdate: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -223,6 +226,7 @@ fun SettingsScreen(
     var diagnosticsSwapTab by rememberSaveable { mutableStateOf(DiagnosticsSwapTab.HEALTH) }
     var editingCustomThemeSlot by remember { mutableStateOf<Int?>(null) }
     var showInBuiltFileManager by remember { mutableStateOf(false) }
+    var showCreatorNotesPopover by rememberSaveable { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -1737,6 +1741,53 @@ fun SettingsScreen(
             .imePadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        if (!isSearching) {
+            //eng Keep LumenScan Tools header, Creator Notes + Check Updates pills, and Storage strip pinned across all sub-tabs.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 720.dp)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                SettingsHeroBanner(
+                    appName = appName,
+                    versionDisplay = versionDisplay,
+                    darkTheme = settings.darkTheme,
+                    storage = storage,
+                    crashCount = crashLogs.size,
+                    fatalCount = fatalCount,
+                    updateCheckBusy = updateCheckBusy,
+                    updateDownloadProgress = updateDownloadProgress,
+                    readyUpdateTag = readyUpdateTag,
+                    updateStatusText = updateStatusText,
+                    onOpenCreatorNotes = { showCreatorNotesPopover = true },
+                    onCheckUpdatesAction = {
+                        if (!readyUpdateTag.isNullOrBlank()) {
+                            onInstallReadyUpdate()
+                        } else {
+                            onCheckForUpdates()
+                        }
+                    },
+                    onJumpToDiagnostics = {
+                        scope.launch { pagerState.animateScrollToPage(SettingsCategory.DIAGNOSTICS.ordinal) }
+                    },
+                    onJumpToStorage = {
+                        scope.launch { pagerState.animateScrollToPage(SettingsCategory.STORAGE.ordinal) }
+                    },
+                    onOpenGitHubRepo = {
+                        val intent = AppUpdateManager.buildOpenRepoIntent(context, settings)
+                        if (intent != null) {
+                            runCatching { context.startActivity(intent) }
+                        } else {
+                            diagnosticsSwapTab = DiagnosticsSwapTab.UPDATES
+                            scope.launch { pagerState.animateScrollToPage(SettingsCategory.DIAGNOSTICS.ordinal) }
+                            onClearCacheFeedback("Set GitHub Repository under Updates tab")
+                        }
+                    }
+                )
+            }
+        }
+
         if (isSearching) {
             fun matchesQuery(keywords: String): Boolean = keywords.lowercase().contains(normalizedQuery)
             val showScan = matchesQuery("scan camera resolution mp flatbed deskew dewarp magnetic snap edge ai filter clarity")
@@ -1754,7 +1805,7 @@ fun SettingsScreen(
                     .widthIn(max = 720.dp)
                     .testTag("settings_list"),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (showScan) {
                     item(key = "s_scan") {
@@ -1904,41 +1955,10 @@ fun SettingsScreen(
                         .fillMaxSize()
                         .testTag(if (pageIdx == 0) "settings_list" else "settings_page_${cat.name.lowercase()}"),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    verticalArrangement = if (cat == SettingsCategory.ALL) {
-                        Arrangement.spacedBy(8.dp)
-                    } else {
-                        Arrangement.spacedBy(8.dp, Alignment.Bottom)
-                    }
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     when (cat) {
                         SettingsCategory.ALL -> {
-                            item(key = "hero") {
-                                SettingsHeroBanner(
-                                    appName = appName,
-                                    versionDisplay = versionDisplay,
-                                    darkTheme = settings.darkTheme,
-                                    storage = storage,
-                                    crashCount = crashLogs.size,
-                                    fatalCount = fatalCount,
-                                    onJumpToDiagnostics = {
-                                        scope.launch { pagerState.animateScrollToPage(SettingsCategory.DIAGNOSTICS.ordinal) }
-                                    },
-                                    onJumpToStorage = {
-                                        scope.launch { pagerState.animateScrollToPage(SettingsCategory.STORAGE.ordinal) }
-                                    },
-                                    onOpenGitHubRepo = {
-                                        val intent = AppUpdateManager.buildOpenRepoIntent(context, settings)
-                                        if (intent != null) {
-                                            runCatching { context.startActivity(intent) }
-                                        } else {
-                                            diagnosticsSwapTab = DiagnosticsSwapTab.UPDATES
-                                            scope.launch { pagerState.animateScrollToPage(SettingsCategory.DIAGNOSTICS.ordinal) }
-                                            onClearCacheFeedback("Set GitHub Repository under Updates tab")
-                                        }
-                                    }
-                                )
-                            }
-
                             // 2-Column Quick Toggle Matrix (Instant 1-Tap Controls — no wall of descriptions!)
                             item(key = "quick_toggles") {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2520,6 +2540,29 @@ fun SettingsScreen(
             },
             onDismiss = { showInBuiltFileManager = false },
             onStatusMessage = onClearCacheFeedback
+        )
+    }
+
+    if (showCreatorNotesPopover) {
+        val changelog = remember(context) { AppUpdateManager.resolveBuildChangelog(context) }
+        val channelBadge = remember(context) { AppUpdateManager.currentChannelLabel(context) }
+        val hasRepo = remember(context, settings.updateRepoSlug) {
+            AppUpdateManager.resolveRepoSlug(context, settings).contains('/')
+        }
+        CreatorNotesPopoverDialog(
+            appName = appName,
+            versionDisplay = versionDisplay,
+            channelLabel = channelBadge,
+            changelog = changelog,
+            darkTheme = settings.darkTheme,
+            hasRepoConfigured = hasRepo,
+            onOpenRepo = {
+                showCreatorNotesPopover = false
+                AppUpdateManager.buildOpenRepoIntent(context, settings)?.let { intent ->
+                    runCatching { context.startActivity(intent) }
+                }
+            },
+            onDismiss = { showCreatorNotesPopover = false }
         )
     }
 }

@@ -153,6 +153,7 @@ import shree.lumenscan.ui.components.SrinivasAnimatedBrandLogo
 import shree.lumenscan.ui.components.ToastTone
 import shree.lumenscan.ui.components.TopBarTransferIndicator
 import shree.lumenscan.ui.components.TransferController
+import shree.lumenscan.ui.components.TransferStatus
 import shree.lumenscan.ui.components.WhiteoutRedactDialog
 import shree.lumenscan.ui.components.WordViewDialog
 import shree.lumenscan.ui.components.WorkspaceBatchProgressOverlay
@@ -834,8 +835,16 @@ class MainActivity : ComponentActivity() {
                 // Quiet startup release check honoring user's Stable/Beta/Off setting (no duplicate popups)
                 when (val outcome = AppUpdateManager.checkForUpdate(this@MainActivity, appSettings, manualCheck = false)) {
                     is UpdateCheckOutcome.Available -> {
-                        availableUpdateInfo = outcome.info
-                        updateStatusText = "Update available: ${outcome.info.tagName}"
+                        val cachedApk = withContext(Dispatchers.IO) {
+                            AppUpdateManager.findReadyDownloadedApk(this@MainActivity, outcome.info)
+                        }
+                        if (cachedApk != null) {
+                            readyUpdateInstall = outcome.info to cachedApk
+                            updateStatusText = "Ready to install: ${outcome.info.tagName}"
+                        } else {
+                            availableUpdateInfo = outcome.info
+                            updateStatusText = "Update available: ${outcome.info.tagName}"
+                        }
                     }
                     is UpdateCheckOutcome.UpToDate -> {
                         updateStatusText = "Up to date (${outcome.currentVersion})"
@@ -3279,7 +3288,7 @@ class MainActivity : ComponentActivity() {
                                         darkTheme = appSettings.darkTheme,
                                         processingFilter = processing,
                                         hasActiveBatchOverlay = batchController.activeJob != null,
-                                        isBatchMinimized = batchController.isMinimizedBubbleVisible,
+                                        isBatchMinimized = batchController.isMinimizedBubbleVisible || batchController.completionNotice != null,
                                         enableSharedTransition = openedFromLibrary,
                                         canUndo = editState.canUndo,
                                         canRedo = editState.canRedo,
@@ -4859,103 +4868,134 @@ class MainActivity : ComponentActivity() {
                                 onPickDeviceAccount = { requestDeviceAccountPickerAuth() }
                             )
 
-                            AppTab.SETTINGS -> SettingsScreen(
-                                settings = appSettings,
-                                onSettingsChange = { next -> updateSettings(next) },
-                                onClearCacheFeedback = { msg -> showToast(msg) },
-                                backupBusy = backupBusy,
-                                onExportBackupZip = {
-                                    showBackupBuilderDialog = true
-                                },
-                                onRestoreBackupZip = {
-                                    showRestoreSourceDialog = true
-                                },
-                                onOpenQuickStartGuide = {
-                                    showQuickStartGuide = true
-                                },
-                                onPickCustomSaveFolder = {
-                                    pickCustomSaveFolderLauncher.launch(null)
-                                },
-                                onResetSaveFolder = {
-                                    updateSettings(
-                                        appSettings.copy(
-                                            customSaveTreeUri = "",
-                                            customSaveFolderLabel = ""
+                            AppTab.SETTINGS -> {
+                                val activeUpdateTransfer = transferController.items.firstOrNull {
+                                    it.id.startsWith("app_update_") &&
+                                        (it.status == TransferStatus.RUNNING || it.status == TransferStatus.PAUSED)
+                                }
+                                SettingsScreen(
+                                    settings = appSettings,
+                                    onSettingsChange = { next -> updateSettings(next) },
+                                    onClearCacheFeedback = { msg -> showToast(msg) },
+                                    backupBusy = backupBusy,
+                                    onExportBackupZip = {
+                                        showBackupBuilderDialog = true
+                                    },
+                                    onRestoreBackupZip = {
+                                        showRestoreSourceDialog = true
+                                    },
+                                    onOpenQuickStartGuide = {
+                                        showQuickStartGuide = true
+                                    },
+                                    onPickCustomSaveFolder = {
+                                        pickCustomSaveFolderLauncher.launch(null)
+                                    },
+                                    onResetSaveFolder = {
+                                        updateSettings(
+                                            appSettings.copy(
+                                                customSaveTreeUri = "",
+                                                customSaveFolderLabel = ""
+                                            )
                                         )
-                                    )
-                                    showToast("Save folder reset to default (Downloads / Gallery)", durationMs = 3000L)
-                                },
-                                googleDriveEmail = driveAccountInfo?.email.orEmpty().ifBlank { appSettings.savedGoogleDriveEmail },
-                                onSignOutGoogleDrive = {
-                                    val oldToken = driveToken
-                                    driveToken = null
-                                    driveAccountInfo = null
-                                    driveAuthError = null
-                                    if (appSettings.savedGoogleDriveEmail.isNotEmpty()) {
-                                        updateSettings(appSettings.copy(savedGoogleDriveEmail = ""))
-                                    }
-                                    scope.launch { driveAuthManager.signOut(oldToken) }
-                                    showToast("Signed out of Google Drive")
-                                },
-                                megaEmail = megaSession?.email.orEmpty(),
-                                onSignOutMega = {
-                                    MegaCloudService.clearSavedSession(this@MainActivity)
-                                    megaSession = null
-                                    megaAuthError = null
-                                    megaMfaRequired = false
-                                    showToast("Signed out of MEGA Cloud")
-                                },
-                                onOpenCloudTab = {
-                                    activeTab = AppTab.DRIVE
-                                },
-                                onResetHints = {
-                                    AppPreferences.resetHintsAndGuide(this@MainActivity)
-                                    sessionAutoHintedTabs.clear()
-                                    dailyHintResetNonce++
-                                    showToast("Hints & Quick Start Guide reset")
-                                },
-                                onResetAllSettings = {
-                                    updateSettings(AppPreferences.resetPreferencesPreservingLibrary(appSettings))
-                                    showToast("Preferences reset to defaults")
-                                },
-                                updateCheckBusy = updateCheckBusy,
-                                updateStatusText = updateStatusText,
-                                onCheckForUpdates = {
-                                    if (updateCheckBusy) return@SettingsScreen
-                                    updateCheckBusy = true
-                                    updateStatusText = "Checking for updates…"
-                                    scope.launch {
-                                        val outcome = AppUpdateManager.checkForUpdate(
-                                            this@MainActivity,
-                                            appSettings,
-                                            manualCheck = true
-                                        )
-                                        updateCheckBusy = false
-                                        when (outcome) {
-                                            is UpdateCheckOutcome.Available -> {
-                                                updateStatusText = "Update available: ${outcome.info.tagName}"
-                                                availableUpdateInfo = outcome.info
+                                        showToast("Save folder reset to default (Downloads / Gallery)", durationMs = 3000L)
+                                    },
+                                    googleDriveEmail = driveAccountInfo?.email.orEmpty().ifBlank { appSettings.savedGoogleDriveEmail },
+                                    onSignOutGoogleDrive = {
+                                        val oldToken = driveToken
+                                        driveToken = null
+                                        driveAccountInfo = null
+                                        driveAuthError = null
+                                        if (appSettings.savedGoogleDriveEmail.isNotEmpty()) {
+                                            updateSettings(appSettings.copy(savedGoogleDriveEmail = ""))
+                                        }
+                                        scope.launch { driveAuthManager.signOut(oldToken) }
+                                        showToast("Signed out of Google Drive")
+                                    },
+                                    megaEmail = megaSession?.email.orEmpty(),
+                                    onSignOutMega = {
+                                        MegaCloudService.clearSavedSession(this@MainActivity)
+                                        megaSession = null
+                                        megaAuthError = null
+                                        megaMfaRequired = false
+                                        showToast("Signed out of MEGA Cloud")
+                                    },
+                                    onOpenCloudTab = {
+                                        activeTab = AppTab.DRIVE
+                                    },
+                                    onResetHints = {
+                                        AppPreferences.resetHintsAndGuide(this@MainActivity)
+                                        sessionAutoHintedTabs.clear()
+                                        dailyHintResetNonce++
+                                        showToast("Hints & Quick Start Guide reset")
+                                    },
+                                    onResetAllSettings = {
+                                        updateSettings(AppPreferences.resetPreferencesPreservingLibrary(appSettings))
+                                        showToast("Preferences reset to defaults")
+                                    },
+                                    updateCheckBusy = updateCheckBusy,
+                                    updateDownloadProgress = activeUpdateTransfer?.progress,
+                                    readyUpdateTag = readyUpdateInstall?.first?.tagName,
+                                    updateStatusText = updateStatusText,
+                                    onInstallReadyUpdate = {
+                                        if (readyUpdateInstall != null) {
+                                            showReadyInstallDialog = true
+                                        }
+                                    },
+                                    onCheckForUpdates = {
+                                        if (activeUpdateTransfer != null) {
+                                            val pct = if (activeUpdateTransfer.progress >= 0f) {
+                                                "${(activeUpdateTransfer.progress * 100f).toInt().coerceIn(0, 100)}%"
+                                            } else {
+                                                "in progress"
                                             }
-                                            is UpdateCheckOutcome.UpToDate -> {
-                                                updateStatusText = "Up to date (${outcome.currentVersion})"
-                                                showToast("You're on the latest ${appSettings.updateChannel.label} release")
-                                            }
-                                            is UpdateCheckOutcome.Disabled -> {
-                                                updateStatusText = outcome.message
-                                                showToast("Select Stable or Beta channel to check updates")
-                                            }
-                                            is UpdateCheckOutcome.NotConfigured -> {
-                                                updateStatusText = outcome.message
-                                                showToast(outcome.message)
-                                            }
-                                            is UpdateCheckOutcome.Error -> {
-                                                updateStatusText = outcome.message
-                                                showToast(outcome.message)
+                                            showToast("Downloading update ($pct)")
+                                            return@SettingsScreen
+                                        }
+                                        if (updateCheckBusy) return@SettingsScreen
+                                        updateCheckBusy = true
+                                        updateStatusText = "Checking for updates…"
+                                        scope.launch {
+                                            val outcome = AppUpdateManager.checkForUpdate(
+                                                this@MainActivity,
+                                                appSettings,
+                                                manualCheck = true
+                                            )
+                                            updateCheckBusy = false
+                                            when (outcome) {
+                                                is UpdateCheckOutcome.Available -> {
+                                                    val cachedApk = withContext(Dispatchers.IO) {
+                                                        AppUpdateManager.findReadyDownloadedApk(this@MainActivity, outcome.info)
+                                                    }
+                                                    if (cachedApk != null) {
+                                                        readyUpdateInstall = outcome.info to cachedApk
+                                                        updateStatusText = "Ready to install: ${outcome.info.tagName}"
+                                                        showReadyInstallDialog = true
+                                                    } else {
+                                                        updateStatusText = "Update available: ${outcome.info.tagName}"
+                                                        availableUpdateInfo = outcome.info
+                                                    }
+                                                }
+                                                is UpdateCheckOutcome.UpToDate -> {
+                                                    updateStatusText = "Up to date (${outcome.currentVersion})"
+                                                    showToast("You're on the latest ${appSettings.updateChannel.label} release")
+                                                }
+                                                is UpdateCheckOutcome.Disabled -> {
+                                                    updateStatusText = outcome.message
+                                                    showToast("Select Stable or Beta channel to check updates")
+                                                }
+                                                is UpdateCheckOutcome.NotConfigured -> {
+                                                    updateStatusText = outcome.message
+                                                    showToast(outcome.message)
+                                                }
+                                                is UpdateCheckOutcome.Error -> {
+                                                    updateStatusText = outcome.message
+                                                    showToast(outcome.message)
+                                                }
                                             }
                                         }
                                     }
-                                }
-                            )
+                                )
+                            }
                             }
                             }
                         }
@@ -5287,13 +5327,16 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                // Startup / Manual Update Available Popup (respects Stable/Beta channel & Skip duplicate guard)
+                // Startup / Manual Update Available Popup (respects Stable/Beta channel & Skip/Snooze guard)
                 availableUpdateInfo?.let { updateInfo ->
                     UpdateAvailableDialog(
                         info = updateInfo,
                         currentVersionLabel = AppUpdateManager.currentVersionLabel(this@MainActivity),
                         darkTheme = appSettings.darkTheme,
-                        onDismissLater = { availableUpdateInfo = null },
+                        onDismissLater = {
+                            AppPreferences.snoozeUpdateTag(this@MainActivity, updateInfo.tagName)
+                            availableUpdateInfo = null
+                        },
                         onSkipVersion = {
                             updateSettings(appSettings.copy(skippedUpdateTag = updateInfo.tagName))
                             availableUpdateInfo = null
@@ -5305,6 +5348,7 @@ class MainActivity : ComponentActivity() {
                                 AppUpdateManager.updatesDir(this@MainActivity),
                                 updateInfo.assetName.ifBlank { "LumenScan-${updateInfo.tagName}.apk" }
                             )
+                            updateStatusText = "Downloading ${updateInfo.tagName}…"
                             transferController.enqueue(
                                 id = "app_update_${updateInfo.tagName}",
                                 title = "Updating to ${updateInfo.tagName}",
@@ -5321,10 +5365,11 @@ class MainActivity : ComponentActivity() {
                                     onProgress(frac, done, "Downloading ${updateInfo.tagName}…")
                                 }
                                 readyUpdateInstall = updateInfo to apkFile
+                                updateStatusText = "Ready to install: ${updateInfo.tagName}"
                                 AppUpdateManager.showInstallReadyNotification(this@MainActivity, updateInfo)
                                 showReadyInstallDialog = true
                             }
-                            showToast("Downloading ${updateInfo.tagName} — check notification panel or top-right ring")
+                            showToast("Downloading ${updateInfo.tagName} — check notification panel or Settings pill")
                         }
                     )
                 }
@@ -5332,7 +5377,9 @@ class MainActivity : ComponentActivity() {
                 // Ready-to-Install Confirmation Popup
                 if (showReadyInstallDialog) {
                     readyUpdateInstall?.let { (info, apkFile) ->
-                        val needsPerm = !AppUpdateManager.canRequestPackageInstalls(this@MainActivity)
+                        val needsPerm = remember(retentionResumeTick, readyUpdateInstall, showReadyInstallDialog) {
+                            !AppUpdateManager.canRequestPackageInstalls(this@MainActivity)
+                        }
                         UpdateReadyInstallDialog(
                             info = info,
                             darkTheme = appSettings.darkTheme,

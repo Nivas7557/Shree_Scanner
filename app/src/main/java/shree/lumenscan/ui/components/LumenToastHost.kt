@@ -211,66 +211,33 @@ fun LumenFloatingSnackbarOverlay(
                 ToastTone.NEUTRAL -> Icons.Default.Info
             }
 
-            //eng Keep pill fill ultra-transparent with only 5-10% theme-based tint + delicate white top sheen.
-            val tintTop = if (darkTheme) {
-                glossPalette.accent.copy(alpha = 0.10f)
-            } else {
-                glossPalette.accent.copy(alpha = 0.08f)
-            }
-            val tintBottom = if (darkTheme) {
-                glossPalette.accentDeep.copy(alpha = 0.06f)
-            } else {
-                glossPalette.accentDeep.copy(alpha = 0.05f)
-            }
-            val glassFill = Brush.verticalGradient(
+            //eng Compact frosted high-contrast pill backed by surfaceBase so text never washes out on bright scans.
+            val baseFill = glossPalette.surfaceBase.copy(alpha = if (darkTheme) 0.94f else 0.96f)
+            val sheenFill = Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.0f to tintTop,
-                    0.45f to Color.White.copy(alpha = if (darkTheme) 0.05f else 0.09f),
-                    1.0f to tintBottom
+                    0.0f to accentColor.copy(alpha = if (darkTheme) 0.15f else 0.09f),
+                    0.55f to Color.Transparent,
+                    1.0f to accentColor.copy(alpha = if (darkTheme) 0.08f else 0.04f)
                 )
             )
-            //eng Clear glowing white rim stroke wrapping the entire glossy pill edge.
-            val glowingWhiteRim = Brush.linearGradient(
+            val rimBrush = Brush.linearGradient(
                 listOf(
-                    Color.White.copy(alpha = 0.96f),
-                    Color.White.copy(alpha = 0.62f),
-                    Color.White.copy(alpha = 0.90f),
-                    Color.White.copy(alpha = 0.58f)
+                    glossPalette.rimTop.copy(alpha = if (darkTheme) 0.58f else 0.92f),
+                    accentColor.copy(alpha = if (darkTheme) 0.55f else 0.42f)
                 )
             )
-            val cornerRadius = 28.dp
+            val cornerRadius = 22.dp
             val shape = RoundedCornerShape(cornerRadius)
+            val textColor = MaterialTheme.colorScheme.onSurface
 
-            //eng Subtle text shadow ensures readability on ultra-transparent glass over any background.
-            val textColor = if (darkTheme) Color.White else Color(0xFF0F172A)
-            val textShadow = Shadow(
-                color = if (darkTheme) Color.Black.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.92f),
-                offset = Offset(0f, 1f),
-                blurRadius = 6f
-            )
-
-            //eng Use plain Box instead of Material3 Surface because non-clickable Surface adds pointerInput
-            //eng that silently eats taps meant for UI underneath. This Box lets every touch pass straight through.
+            //eng Use plain Box instead of Material3 Surface so passive touches pass straight through to UI underneath.
             Box(
                 modifier = Modifier
-                    .widthIn(min = 140.dp, max = 320.dp)
-                    .drawBehind {
-                        //eng Soft concentric white outer glow hugging the crystal pill edge.
-                        val radiusPx = cornerRadius.toPx()
-                        drawRoundRect(
-                            color = Color.White.copy(alpha = if (darkTheme) 0.16f else 0.28f),
-                            cornerRadius = CornerRadius(radiusPx, radiusPx),
-                            style = Stroke(width = 4.dp.toPx())
-                        )
-                        drawRoundRect(
-                            color = Color.White.copy(alpha = if (darkTheme) 0.08f else 0.14f),
-                            cornerRadius = CornerRadius(radiusPx, radiusPx),
-                            style = Stroke(width = 8.dp.toPx())
-                        )
-                    }
+                    .widthIn(min = 140.dp, max = 310.dp)
                     .clip(shape)
-                    .background(glassFill)
-                    .border(BorderStroke(1.25.dp, glowingWhiteRim), shape)
+                    .background(baseFill)
+                    .background(sheenFill)
+                    .border(BorderStroke(1.dp, rimBrush), shape)
             ) {
                 Column {
                     AnimatedContent(
@@ -282,40 +249,39 @@ fun LumenFloatingSnackbarOverlay(
                         label = "lumenSnackbarTextSwap"
                     ) { msg ->
                         Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(9.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(22.dp)
+                                    .size(20.dp)
                                     .clip(CircleShape)
-                                    .background(accentColor.copy(alpha = 0.16f)),
+                                    .background(accentColor.copy(alpha = if (darkTheme) 0.22f else 0.14f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = icon,
                                     contentDescription = null,
                                     tint = if (shown.tone == ToastTone.NEUTRAL) {
-                                        if (darkTheme) Color.White else glossPalette.accentDeep
+                                        if (darkTheme) glossPalette.accent else glossPalette.accentDeep
                                     } else {
                                         accentColor
                                     },
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(13.dp)
                                 )
                             }
 
                             Text(
                                 text = msg.text,
                                 color = textColor,
-                                textAlign = TextAlign.Center,
+                                textAlign = TextAlign.Start,
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 16.5.sp,
-                                    shadow = textShadow
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp
                                 ),
-                                maxLines = 3,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
@@ -327,19 +293,18 @@ fun LumenFloatingSnackbarOverlay(
                                 Box(
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = if (darkTheme) 0.16f else 0.42f))
+                                        .background(accentColor.copy(alpha = if (darkTheme) 0.22f else 0.14f))
                                         .clickable {
                                             controller.dismiss()
                                             actionCallback()
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
                                 ) {
                                     Text(
                                         text = actionText,
-                                        color = if (darkTheme) Color.White else glossPalette.accentDeep,
+                                        color = if (darkTheme) glossPalette.accent else glossPalette.accentDeep,
                                         style = MaterialTheme.typography.labelMedium.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            shadow = textShadow
+                                            fontWeight = FontWeight.Bold
                                         )
                                     )
                                 }
@@ -347,7 +312,7 @@ fun LumenFloatingSnackbarOverlay(
                         }
                     }
 
-                    //eng Delicate translucent white countdown hairline along the bottom rim.
+                    //eng Delicate accent countdown hairline along the bottom rim.
                     val progress = remember(shown.id) { Animatable(1f) }
                     LaunchedEffect(shown.id) {
                         progress.snapTo(1f)
@@ -362,18 +327,18 @@ fun LumenFloatingSnackbarOverlay(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 22.dp)
+                            .padding(horizontal = 18.dp)
                             .padding(bottom = 3.dp)
-                            .height(1.5.dp)
+                            .height(2.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.12f))
+                            .background(accentColor.copy(alpha = 0.14f))
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(progress.value.coerceIn(0f, 1f))
-                                .height(1.5.dp)
+                                .height(2.dp)
                                 .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.78f))
+                                .background(accentColor.copy(alpha = 0.85f))
                         )
                     }
                 }

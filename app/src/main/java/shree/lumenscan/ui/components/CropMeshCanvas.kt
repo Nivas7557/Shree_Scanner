@@ -994,33 +994,35 @@ fun CropMeshCanvas(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(end = 10.dp, top = 6.dp)
-                        .size(44.dp)
+                        .padding(end = 8.dp, top = 6.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(LumenRose.copy(alpha = 0.24f), Color(0x450A0E16))
-                            )
-                        )
-                        .border(
-                            width = 1.25.dp,
-                            brush = Brush.linearGradient(
-                                listOf(Color.White.copy(alpha = 0.60f), LumenRose.copy(alpha = 0.88f))
-                            ),
-                            shape = CircleShape
-                        )
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             confirmDeleteBatchPage = true
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        Icons.Default.Delete,
-                        contentDescription = "Delete page",
-                        tint = LumenRose,
-                        modifier = Modifier.size(21.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(glossPalette.surfaceBase.copy(alpha = 0.88f))
+                            .background(LumenRose.copy(alpha = if (darkTheme) 0.24f else 0.14f))
+                            .border(
+                                width = 1.15.dp,
+                                color = LumenRose.copy(alpha = 0.78f),
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = "Delete page",
+                            tint = LumenRose,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
             }
 
