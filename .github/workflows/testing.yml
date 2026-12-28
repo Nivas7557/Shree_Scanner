@@ -1,8 +1,9 @@
-# Dynamic Android build & signing workflow (zero hardcoded repos or key paths).
-# - Supports interactive selection of Debug / Official target, Stable / Beta channel, and Existing / New key.
-# - Protects existing keys with an overwrite confirmation guard.
-# - Verifies incremental build signing certificate continuity (SHA-256) and aborts on mismatch unless explicitly approved.
-# - Always re-clones external storage fresh right before pushing to prevent concurrent overwrites.
+# Clean Smart-Auto testing workflow (minimal mobile-friendly dropdowns, zero hardcoded repos/keys).
+# - Signing Mode: Auto (reuse existing key, or generate & persist on first run), Debug, or Force New Key.
+# - ABI Mode: v8 only (fast default for testing) or All 3 (arm64-v8a + armeabi-v7a + universal).
+# - Save Target & Folder dropdowns control where built APKs are pushed without code changes.
+# - Configure external storage via Repo Variables (STORAGE_REPO, STORAGE_DIR, STORAGE_BRANCH, SIGNING_KEY_NAME)
+#   and Secret (STORAGE_REPO_TOKEN or TESTER_REPO_TOKEN).
 name: Testing
 
 on:
@@ -10,60 +11,42 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
     inputs:
-      build_target:
-        description: 'Build target (official release or debug testing)'
+      signing_mode:
+        description: 'Signing mode'
         required: true
         type: choice
-        default: 'official'
+        default: 'Auto'
         options:
-          - 'official'
-          - 'debug'
-      channel:
-        description: 'Release channel (used for official builds)'
+          - 'Auto'
+          - 'Debug'
+          - 'Force New Key'
+      abi_mode:
+        description: 'APK variants (ABIs)'
         required: true
         type: choice
-        default: 'beta'
+        default: 'v8 only (fast)'
         options:
-          - 'stable'
+          - 'v8 only (fast)'
+          - 'All 3 (v8 + v7 + universal)'
+      save_target:
+        description: 'Where to save built APK(s)'
+        required: true
+        type: choice
+        default: 'Auto (Storage + Artifact)'
+        options:
+          - 'Auto (Storage + Artifact)'
+          - 'Storage Repo Only'
+          - 'Artifacts Only'
+      save_folder:
+        description: 'Destination folder inside storage repo'
+        required: true
+        type: choice
+        default: 'main (default)'
+        options:
+          - 'main (default)'
+          - 'testing'
           - 'beta'
-      signing_key_action:
-        description: 'Signing key: EXISTING (reuse/import) or NEW (generate fresh)'
-        required: true
-        type: choice
-        default: 'EXISTING'
-        options:
-          - 'EXISTING'
-          - 'NEW'
-      storage_repo:
-        description: 'Private key/APK storage repo (owner/repo). Empty = use STORAGE_REPO var or secrets/local'
-        required: false
-        type: string
-        default: ''
-      storage_dir:
-        description: 'Keystore directory inside storage repo (empty = STORAGE_DIR var or _signing)'
-        required: false
-        type: string
-        default: '_signing'
-      key_name:
-        description: 'Optional keystore name/alias (without .jks) to select an existing key or name a new one'
-        required: false
-        type: string
-        default: ''
-      overwrite_existing_key:
-        description: 'Confirm replacing an existing keystore when generating a NEW key'
-        required: false
-        type: boolean
-        default: false
-      allow_signature_mismatch:
-        description: 'Explicit consent to continue if signing SHA-256 differs from previous build'
-        required: false
-        type: boolean
-        default: false
-      build_all_abis:
-        description: 'Build 32-bit (armeabi-v7a) + Universal APKs too (slower)'
-        required: false
-        type: boolean
-        default: false
+          - 'release'
 
 concurrency:
   group: android-apk-${{ github.ref }}
@@ -71,7 +54,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build, Verify & Archive APK
+    name: Build, Verify & Save APK
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -80,22 +63,19 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v5
 
-      - name: Resolve Dynamic Build & Storage Configuration
+      - name: Resolve Smart-Auto Configuration
         id: cfg
         env:
           EVENT_NAME: ${{ github.event_name }}
-          IN_TARGET: ${{ inputs.build_target }}
-          IN_CHANNEL: ${{ inputs.channel }}
-          IN_KEY_ACTION: ${{ inputs.signing_key_action }}
-          IN_STORAGE_REPO: ${{ inputs.storage_repo }}
-          IN_STORAGE_DIR: ${{ inputs.storage_dir }}
-          IN_KEY_NAME: ${{ inputs.key_name }}
-          IN_OVERWRITE: ${{ inputs.overwrite_existing_key }}
-          IN_ALLOW_MISMATCH: ${{ inputs.allow_signature_mismatch }}
+          IN_SIGNING_MODE: ${{ inputs.signing_mode }}
+          IN_ABI_MODE: ${{ inputs.abi_mode }}
+          IN_SAVE_TARGET: ${{ inputs.save_target }}
+          IN_SAVE_FOLDER: ${{ inputs.save_folder }}
           VAR_STORAGE_REPO: ${{ vars.STORAGE_REPO }}
           VAR_STORAGE_DIR: ${{ vars.STORAGE_DIR }}
           VAR_STORAGE_BRANCH: ${{ vars.STORAGE_BRANCH }}
           VAR_KEY_NAME: ${{ vars.SIGNING_KEY_NAME }}
+          VAR_APK_BASE_DIR: ${{ vars.APK_STORAGE_DIR }}
           HAS_SECRET_KS: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
           HAS_STORAGE_TOKEN: ${{ secrets.STORAGE_REPO_TOKEN != '' || secrets.TESTER_REPO_TOKEN != '' }}
           REPO_FULL: ${{ github.repository }}
@@ -108,88 +88,117 @@ jobs:
           SAFE_BRANCH="$(printf '%s' "$BRANCH_NAME" | tr '/' '_' | tr -cd 'A-Za-z0-9._-')"
           SAFE_BRANCH="${SAFE_BRANCH:-main}"
 
-          STORAGE_REPO="$(printf '%s' "${IN_STORAGE_REPO:-${VAR_STORAGE_REPO:-}}" | tr -d '[:space:]')"
-          STORAGE_DIR="$(printf '%s' "${IN_STORAGE_DIR:-${VAR_STORAGE_DIR:-_signing}}" | sed 's#^/*##; s#/*$##')"
+          STORAGE_REPO="$(printf '%s' "${VAR_STORAGE_REPO:-}" | tr -d '[:space:]')"
+          STORAGE_DIR="$(printf '%s' "${VAR_STORAGE_DIR:-_signing}" | sed 's#^/*##; s#/*$##')"
           STORAGE_DIR="${STORAGE_DIR:-_signing}"
           STORAGE_BRANCH="$(printf '%s' "${VAR_STORAGE_BRANCH:-main}" | tr -d '[:space:]')"
           STORAGE_BRANCH="${STORAGE_BRANCH:-main}"
+          BASE_ARCHIVE_DIR="$(printf '%s' "${VAR_APK_BASE_DIR:-${REPO_FULL#*/}_${SAFE_BRANCH}}" | sed 's#^/*##; s#/*$##')"
+          BASE_ARCHIVE_DIR="${BASE_ARCHIVE_DIR:-${REPO_FULL#*/}_${SAFE_BRANCH}}"
 
           if [ -n "$STORAGE_REPO" ] && ! printf '%s' "$STORAGE_REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
-            echo "::error::Invalid storage_repo '${STORAGE_REPO}'. Expected format: owner/repo"
+            echo "::error::Invalid STORAGE_REPO variable '${STORAGE_REPO}'. Expected owner/repo."
             exit 1
           fi
           if printf '%s' "$STORAGE_DIR" | grep -Eq '(^|/)\.\.(/|$)|[^A-Za-z0-9._/-]'; then
-            echo "::error::Invalid storage_dir '${STORAGE_DIR}'. Path traversal and special characters are not allowed."
+            echo "::error::Invalid STORAGE_DIR variable '${STORAGE_DIR}'."
+            exit 1
+          fi
+          if printf '%s' "$BASE_ARCHIVE_DIR" | grep -Eq '(^|/)\.\.(/|$)|[^A-Za-z0-9._/-]'; then
+            echo "::error::Invalid APK_STORAGE_DIR variable '${BASE_ARCHIVE_DIR}'."
             exit 1
           fi
           if ! printf '%s' "$STORAGE_BRANCH" | grep -Eq '^[A-Za-z0-9._/-]+$'; then
-            echo "::error::Invalid STORAGE_BRANCH '${STORAGE_BRANCH}'."
+            echo "::error::Invalid STORAGE_BRANCH variable '${STORAGE_BRANCH}'."
             exit 1
           fi
 
           if [ "$EVENT_NAME" = "push" ]; then
             if [ "$HAS_SECRET_KS" = "true" ] || { [ -n "$STORAGE_REPO" ] && [ "$HAS_STORAGE_TOKEN" = "true" ]; }; then
-              BUILD_TARGET="official"
-              KEY_ACTION="EXISTING"
+              SIGNING_MODE="Auto"
             else
-              BUILD_TARGET="debug"
-              KEY_ACTION="EXISTING"
+              SIGNING_MODE="Debug"
             fi
-            CHANNEL="beta"
-            OVERWRITE_KEY="false"
-            ALLOW_MISMATCH="false"
+            BUILD_ALL_ABIS="false"
+            SAVE_TARGET="Auto (Storage + Artifact)"
+            SAVE_FOLDER="main (default)"
           else
-            BUILD_TARGET="$(printf '%s' "${IN_TARGET:-official}" | tr '[:upper:]' '[:lower:]')"
-            CHANNEL="$(printf '%s' "${IN_CHANNEL:-beta}" | tr '[:upper:]' '[:lower:]')"
-            KEY_ACTION="$(printf '%s' "${IN_KEY_ACTION:-EXISTING}" | tr '[:lower:]' '[:upper:]')"
-            OVERWRITE_KEY="$(printf '%s' "${IN_OVERWRITE:-false}" | tr '[:upper:]' '[:lower:]')"
-            ALLOW_MISMATCH="$(printf '%s' "${IN_ALLOW_MISMATCH:-false}" | tr '[:upper:]' '[:lower:]')"
+            SIGNING_MODE="${IN_SIGNING_MODE:-Auto}"
+            if [ "${IN_ABI_MODE:-v8 only (fast)}" = "All 3 (v8 + v7 + universal)" ]; then
+              BUILD_ALL_ABIS="true"
+            else
+              BUILD_ALL_ABIS="false"
+            fi
+            SAVE_TARGET="${IN_SAVE_TARGET:-Auto (Storage + Artifact)}"
+            SAVE_FOLDER="${IN_SAVE_FOLDER:-main (default)}"
           fi
 
-          RAW_KEY_NAME="$(printf '%s' "${IN_KEY_NAME:-${VAR_KEY_NAME:-}}" | tr -d '[:space:]')"
-          if [ -n "$RAW_KEY_NAME" ]; then
-            RAW_KEY_NAME="${RAW_KEY_NAME%.jks}"
-            if ! printf '%s' "$RAW_KEY_NAME" | grep -Eq '^[A-Za-z0-9._-]+$'; then
-              echo "::error::Invalid key_name '${RAW_KEY_NAME}'. Use only letters, numbers, '.', '_', or '-'."
-              exit 1
-            fi
-            CUSTOM_KEY_NAME="$RAW_KEY_NAME"
+          if [ "$SIGNING_MODE" = "Debug" ]; then
+            BUILD_TARGET="debug"
           else
-            CUSTOM_KEY_NAME=""
+            BUILD_TARGET="official"
+          fi
+
+          case "$SAVE_FOLDER" in
+            "main (default)") TARGET_ARCHIVE_DIR="${BASE_ARCHIVE_DIR}" ;;
+            "testing")        TARGET_ARCHIVE_DIR="${BASE_ARCHIVE_DIR}/testing" ;;
+            "beta")           TARGET_ARCHIVE_DIR="${BASE_ARCHIVE_DIR}/release/beta" ;;
+            "release")        TARGET_ARCHIVE_DIR="${BASE_ARCHIVE_DIR}/release" ;;
+            *)                TARGET_ARCHIVE_DIR="${BASE_ARCHIVE_DIR}" ;;
+          esac
+
+          WANT_STORAGE="false"
+          WANT_ARTIFACT="false"
+          case "$SAVE_TARGET" in
+            "Storage Repo Only")
+              if [ -z "$STORAGE_REPO" ] || [ "$HAS_STORAGE_TOKEN" != "true" ]; then
+                echo "::error::'Storage Repo Only' selected, but STORAGE_REPO variable or STORAGE_REPO_TOKEN/TESTER_REPO_TOKEN secret is missing."
+                exit 1
+              fi
+              WANT_STORAGE="true"
+              ;;
+            "Artifacts Only")
+              WANT_ARTIFACT="true"
+              ;;
+            *)
+              WANT_ARTIFACT="true"
+              if [ -n "$STORAGE_REPO" ] && [ "$HAS_STORAGE_TOKEN" = "true" ]; then
+                WANT_STORAGE="true"
+              fi
+              ;;
+          esac
+
+          RAW_KEY_NAME="$(printf '%s' "${VAR_KEY_NAME:-}" | tr -d '[:space:]')"
+          RAW_KEY_NAME="${RAW_KEY_NAME%.jks}"
+          if [ -n "$RAW_KEY_NAME" ] && ! printf '%s' "$RAW_KEY_NAME" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+            echo "::error::Invalid SIGNING_KEY_NAME variable '${RAW_KEY_NAME}'."
+            exit 1
           fi
 
           if [ "$BUILD_TARGET" = "official" ]; then
-            EFFECTIVE_KEY_NAME="${CUSTOM_KEY_NAME:-${APP_REPO_NAME}_official_${CHANNEL}_key}"
-            DEFAULT_TARGET_KEY="${APP_REPO_NAME}_official_key"
+            EFFECTIVE_KEY_NAME="${RAW_KEY_NAME:-${APP_REPO_NAME}_official_key}"
           else
-            EFFECTIVE_KEY_NAME="${CUSTOM_KEY_NAME:-${APP_REPO_NAME}_debug_key}"
-            DEFAULT_TARGET_KEY="${APP_REPO_NAME}_debug_key"
-          fi
-
-          TARGET_ARCHIVE_DIR="${REPO_FULL#*/}_${SAFE_BRANCH}_${BUILD_TARGET}"
-          if [ "$BUILD_TARGET" = "official" ]; then
-            TARGET_ARCHIVE_DIR="${TARGET_ARCHIVE_DIR}_${CHANNEL}"
+            EFFECTIVE_KEY_NAME="${RAW_KEY_NAME:-${APP_REPO_NAME}_debug_key}"
           fi
 
           {
             echo "app_repo_name=${APP_REPO_NAME}"
-            echo "safe_branch=${SAFE_BRANCH}"
+            echo "signing_mode=${SIGNING_MODE}"
             echo "build_target=${BUILD_TARGET}"
-            echo "channel=${CHANNEL}"
-            echo "key_action=${KEY_ACTION}"
+            echo "build_all_abis=${BUILD_ALL_ABIS}"
+            echo "save_target=${SAVE_TARGET}"
+            echo "want_storage=${WANT_STORAGE}"
+            echo "want_artifact=${WANT_ARTIFACT}"
             echo "storage_repo=${STORAGE_REPO}"
             echo "storage_dir=${STORAGE_DIR}"
             echo "storage_branch=${STORAGE_BRANCH}"
-            echo "custom_key_name=${CUSTOM_KEY_NAME}"
-            echo "effective_key_name=${EFFECTIVE_KEY_NAME}"
-            echo "default_target_key=${DEFAULT_TARGET_KEY}"
-            echo "overwrite_existing_key=${OVERWRITE_KEY}"
-            echo "allow_signature_mismatch=${ALLOW_MISMATCH}"
+            echo "base_archive_dir=${BASE_ARCHIVE_DIR}"
             echo "target_archive_dir=${TARGET_ARCHIVE_DIR}"
-            echo "in_storage_repo_explicit=$([ -n "${IN_STORAGE_REPO:-}" ] && echo 'true' || echo 'false')"
+            echo "custom_key_name=${RAW_KEY_NAME}"
+            echo "effective_key_name=${EFFECTIVE_KEY_NAME}"
           } >> "$GITHUB_OUTPUT"
 
-          echo "Resolved config: target=${BUILD_TARGET}, channel=${CHANNEL}, key_action=${KEY_ACTION}, storage_repo=${STORAGE_REPO:-<none>}, storage_dir=${STORAGE_DIR}, key_name=${EFFECTIVE_KEY_NAME}"
+          echo "Config: mode=${SIGNING_MODE}, target=${BUILD_TARGET}, all_abis=${BUILD_ALL_ABIS}, storage=${WANT_STORAGE} (${STORAGE_REPO:-<none>}/${TARGET_ARCHIVE_DIR}), artifact=${WANT_ARTIFACT}"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -226,27 +235,19 @@ jobs:
 
           MISSING=""
           if [ -n "$PRE_NDK" ]; then
-            echo "Using preinstalled Android NDK: $PRE_NDK"
             echo "ANDROID_NDK_VERSION=$PRE_NDK" >> "$GITHUB_ENV"
           else
             MISSING="$MISSING ndk;26.3.11579264"
             echo "ANDROID_NDK_VERSION=26.3.11579264" >> "$GITHUB_ENV"
           fi
-
           if [ -n "$PRE_CMAKE" ]; then
-            echo "Using preinstalled CMake: $PRE_CMAKE"
             echo "ANDROID_CMAKE_VERSION=$PRE_CMAKE" >> "$GITHUB_ENV"
           else
             MISSING="$MISSING cmake;3.22.1"
             echo "ANDROID_CMAKE_VERSION=3.22.1" >> "$GITHUB_ENV"
           fi
-
-          if [ ! -d "$SDK_ROOT/platforms/android-35" ]; then
-            MISSING="$MISSING platforms;android-35"
-          fi
-          if [ ! -d "$SDK_ROOT/build-tools/35.0.0" ]; then
-            MISSING="$MISSING build-tools;35.0.0"
-          fi
+          [ ! -d "$SDK_ROOT/platforms/android-35" ] && MISSING="$MISSING platforms;android-35"
+          [ ! -d "$SDK_ROOT/build-tools/35.0.0" ] && MISSING="$MISSING build-tools;35.0.0"
 
           if [ -n "$MISSING" ]; then
             set +o pipefail
@@ -258,9 +259,16 @@ jobs:
         uses: actions/cache@v4
         with:
           path: app/.cxx
-          key: lumenscan-cxx-${{ env.ANDROID_NDK_VERSION }}-${{ env.ANDROID_CMAKE_VERSION }}-${{ inputs.build_all_abis || 'false' }}-${{ hashFiles('app/src/main/cpp/**') }}
+          key: lumenscan-cxx-${{ env.ANDROID_NDK_VERSION }}-${{ env.ANDROID_CMAKE_VERSION }}-${{ steps.cfg.outputs.build_all_abis }}-${{ hashFiles('app/src/main/cpp/**') }}
 
-      - name: Resolve Signing Key & Check Overwrite / Signature Continuity
+      - name: Cache Persistent Debug Keystore (Fallback When No STORAGE_REPO)
+        if: steps.cfg.outputs.build_target == 'debug' || steps.cfg.outputs.storage_repo == ''
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/persistent-debug
+          key: debug-keystore-${{ github.repository_id }}-v1
+
+      - name: Resolve Signing Key (Smart Auto) & Verify Continuity
         id: keystore
         env:
           GH_TOKEN: ${{ github.token }}
@@ -271,19 +279,15 @@ jobs:
           SECRET_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           SECRET_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
           APP_REPO_NAME: ${{ steps.cfg.outputs.app_repo_name }}
+          SIGNING_MODE: ${{ steps.cfg.outputs.signing_mode }}
           BUILD_TARGET: ${{ steps.cfg.outputs.build_target }}
-          CHANNEL: ${{ steps.cfg.outputs.channel }}
-          KEY_ACTION: ${{ steps.cfg.outputs.key_action }}
           STORAGE_REPO: ${{ steps.cfg.outputs.storage_repo }}
           STORAGE_DIR: ${{ steps.cfg.outputs.storage_dir }}
           STORAGE_BRANCH: ${{ steps.cfg.outputs.storage_branch }}
+          BASE_ARCHIVE_DIR: ${{ steps.cfg.outputs.base_archive_dir }}
+          TARGET_ARCHIVE_DIR: ${{ steps.cfg.outputs.target_archive_dir }}
           CUSTOM_KEY_NAME: ${{ steps.cfg.outputs.custom_key_name }}
           EFFECTIVE_KEY_NAME: ${{ steps.cfg.outputs.effective_key_name }}
-          DEFAULT_TARGET_KEY: ${{ steps.cfg.outputs.default_target_key }}
-          OVERWRITE_KEY: ${{ steps.cfg.outputs.overwrite_existing_key }}
-          ALLOW_MISMATCH: ${{ steps.cfg.outputs.allow_signature_mismatch }}
-          TARGET_ARCHIVE_DIR: ${{ steps.cfg.outputs.target_archive_dir }}
-          IN_STORAGE_REPO_EXPLICIT: ${{ steps.cfg.outputs.in_storage_repo_explicit }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -299,13 +303,12 @@ jobs:
           SAVE_KEY="false"
           USE_CUSTOM_DEBUG_SIGN="false"
           KEY_SOURCE="local_debug"
-          STORAGE_EMPTY="false"
           KS_PASS=""
           KEY_ALIAS=""
           KEY_PASS=""
           PREV_SHA256=""
           PREV_SHA256_SOURCE=""
-          SAVED_KEY_REL_PATH=""
+          STORAGE_AVAILABLE="false"
 
           PAT_TOKEN="$(printf '%s' "${PAT_TOKEN:-}" | tr -d '[:space:]')"
           GIT_AUTH_ARG=""
@@ -315,105 +318,73 @@ jobs:
             echo "::add-mask::$B64_AUTH"
             REPO_URL="https://github.com/${STORAGE_REPO}.git"
             GIT_AUTH_ARG="http.https://github.com/.extraheader=AUTHORIZATION: basic ${B64_AUTH}"
-          fi
 
-          clone_storage_metadata() {
             rm -rf storage_repo_ks
-            if [ -z "$STORAGE_REPO" ]; then
-              return 1
-            fi
-            if [ -z "$PAT_TOKEN" ]; then
-              echo "::error::STORAGE_REPO '${STORAGE_REPO}' is set, but neither STORAGE_REPO_TOKEN nor TESTER_REPO_TOKEN secret is configured."
-              exit 1
-            fi
             if git -c "$GIT_AUTH_ARG" clone --depth 1 --filter=blob:none --no-checkout --branch "$STORAGE_BRANCH" "$REPO_URL" storage_repo_ks; then
               git -c "$GIT_AUTH_ARG" -C storage_repo_ks sparse-checkout init --cone
-              git -c "$GIT_AUTH_ARG" -C storage_repo_ks sparse-checkout set "$STORAGE_DIR" "$TARGET_ARCHIVE_DIR"
+              git -c "$GIT_AUTH_ARG" -C storage_repo_ks sparse-checkout set "$STORAGE_DIR" "$BASE_ARCHIVE_DIR" "$TARGET_ARCHIVE_DIR"
               git -c "$GIT_AUTH_ARG" -C storage_repo_ks checkout "$STORAGE_BRANCH"
-              return 0
-            fi
-            LS_OUT=""
-            if LS_OUT=$(git -c "$GIT_AUTH_ARG" ls-remote "$REPO_URL"); then
-              if [ -z "$LS_OUT" ]; then
-                echo "Storage repository '${STORAGE_REPO}' is empty; will initialize branch '${STORAGE_BRANCH}' when saving."
-                STORAGE_EMPTY="true"
-                mkdir -p storage_repo_ks
-                return 0
+              STORAGE_AVAILABLE="true"
+            else
+              LS_OUT=""
+              if LS_OUT=$(git -c "$GIT_AUTH_ARG" ls-remote "$REPO_URL"); then
+                if [ -z "$LS_OUT" ]; then
+                  mkdir -p storage_repo_ks
+                  STORAGE_AVAILABLE="true"
+                else
+                  echo "::error::Failed to clone '${STORAGE_REPO}' (${STORAGE_BRANCH}). Aborting so existing keys are never overwritten."
+                  exit 1
+                fi
               else
-                echo "::error::Failed to clone branch '${STORAGE_BRANCH}' from '${STORAGE_REPO}'. Aborting so existing keys are never overwritten."
+                echo "::error::Git authentication failed for '${STORAGE_REPO}'."
                 exit 1
               fi
-            else
-              echo "::error::Git authentication failed for '${STORAGE_REPO}'. Verify STORAGE_REPO_TOKEN / TESTER_REPO_TOKEN has Contents (Read & Write) permission."
-              exit 1
             fi
-          }
+          fi
 
           detect_single_alias() {
-            local ks="$1"
-            local pw="$2"
-            local aliases
+            local ks="$1" pw="$2" aliases count
             aliases="$(keytool -list -keystore "$ks" -storepass "$pw" 2>/dev/null | awk -F',' '/PrivateKeyEntry/{gsub(/^[ \t]+|[ \t]+$/, "", $1); print $1}')"
-            local count
             count="$(printf '%s\n' "$aliases" | sed '/^$/d' | wc -l | tr -d ' ')"
-            if [ "$count" -eq 1 ]; then
-              printf '%s' "$aliases"
-            fi
+            [ "$count" -eq 1 ] && printf '%s' "$aliases"
           }
 
-          find_existing_key_in_dir() {
+          find_existing_key() {
             local base_dir="$1"
             local app_dir="${base_dir}/${APP_REPO_NAME}"
             MATCHED_KS=""
-
+            local candidates=()
             if [ -n "$CUSTOM_KEY_NAME" ]; then
-              if [ -s "${app_dir}/${CUSTOM_KEY_NAME}.jks" ]; then
-                MATCHED_KS="${app_dir}/${CUSTOM_KEY_NAME}.jks"
-              elif [ -s "${base_dir}/${CUSTOM_KEY_NAME}.jks" ]; then
-                MATCHED_KS="${base_dir}/${CUSTOM_KEY_NAME}.jks"
-              else
-                echo "::error::Existing key '${CUSTOM_KEY_NAME}.jks' was not found under '${STORAGE_REPO}/${STORAGE_DIR}/${APP_REPO_NAME}/' or '${STORAGE_REPO}/${STORAGE_DIR}/'."
-                exit 1
-              fi
-              return 0
+              candidates=("${app_dir}/${CUSTOM_KEY_NAME}.jks" "${base_dir}/${CUSTOM_KEY_NAME}.jks")
+            else
+              candidates=(
+                "${app_dir}/${EFFECTIVE_KEY_NAME}.jks"
+                "${base_dir}/${EFFECTIVE_KEY_NAME}.jks"
+                "${app_dir}/${APP_REPO_NAME}_release_official_key.jks"
+                "${base_dir}/${APP_REPO_NAME}_release_official_key.jks"
+                "${app_dir}/${APP_REPO_NAME}_default_release_key.jks"
+                "${base_dir}/${APP_REPO_NAME}_default_release_key.jks"
+              )
             fi
-
-            # Default lookup order (zero hardcoded legacy names)
-            local candidates=(
-              "${app_dir}/${EFFECTIVE_KEY_NAME}.jks"
-              "${base_dir}/${EFFECTIVE_KEY_NAME}.jks"
-              "${app_dir}/${DEFAULT_TARGET_KEY}.jks"
-              "${base_dir}/${DEFAULT_TARGET_KEY}.jks"
-              "${app_dir}/${APP_REPO_NAME}_release_official_key.jks"
-              "${base_dir}/${APP_REPO_NAME}_release_official_key.jks"
-              "${app_dir}/${APP_REPO_NAME}_default_release_key.jks"
-              "${base_dir}/${APP_REPO_NAME}_default_release_key.jks"
-            )
             for cand in "${candidates[@]}"; do
               if [ -s "$cand" ]; then
                 MATCHED_KS="$cand"
                 return 0
               fi
             done
-
-            # If app directory has exactly one keystore, auto-select it
-            if [ -d "$app_dir" ]; then
+            if [ -z "$CUSTOM_KEY_NAME" ] && [ -d "$app_dir" ]; then
               local found=("$app_dir"/*.jks)
               if [ "${#found[@]}" -eq 1 ] && [ -s "${found[0]}" ]; then
                 MATCHED_KS="${found[0]}"
                 return 0
-              elif [ "${#found[@]}" -gt 1 ]; then
-                echo "::error::Multiple keystores found in '${STORAGE_DIR}/${APP_REPO_NAME}/': ${found[*]}. Please specify 'key_name' to select one."
-                exit 1
               fi
             fi
           }
 
-          read_matched_keystore_metadata() {
+          read_matched_key() {
             local ks_path="$1"
             local stem="${ks_path%.jks}"
             cp "$ks_path" "$KS_FILE"
-
             if [ -s "${stem}.pass" ]; then
               cp "${stem}.pass" "$PASS_FILE"
               KS_PASS="$(tr -d '[:space:]' < "$PASS_FILE")"
@@ -424,254 +395,175 @@ jobs:
               KS_PASS="android"
               printf '%s' "$KS_PASS" > "$PASS_FILE"
             else
-              echo "::error::Password file '${stem}.pass' not found and RELEASE_KEYSTORE_PASSWORD secret is empty."
+              echo "::error::Missing password file for '${ks_path}' and RELEASE_KEYSTORE_PASSWORD secret."
               exit 1
             fi
-
             if [ -s "${stem}.alias" ]; then
               KEY_ALIAS="$(tr -d '[:space:]' < "${stem}.alias")"
             elif [ -n "${SECRET_KEY_ALIAS:-}" ]; then
               KEY_ALIAS="$SECRET_KEY_ALIAS"
             else
-              local auto_alias
-              auto_alias="$(detect_single_alias "$KS_FILE" "$KS_PASS")"
-              KEY_ALIAS="${auto_alias:-$(basename "$stem")}"
+              local a
+              a="$(detect_single_alias "$KS_FILE" "$KS_PASS")"
+              KEY_ALIAS="${a:-$(basename "$stem")}"
             fi
             printf '%s' "$KEY_ALIAS" > "$ALIAS_FILE"
             KEY_PASS="${SECRET_KEY_PASS:-$KS_PASS}"
-
-            if [ -s "${stem}.sha256" ]; then
+            if [ -z "$PREV_SHA256" ] && [ -s "${stem}.sha256" ]; then
               PREV_SHA256="$(tr -d ':[:space:]' < "${stem}.sha256" | tr '[:lower:]' '[:upper:]')"
               PREV_SHA256_SOURCE="${stem}.sha256"
             fi
-            SAVED_KEY_REL_PATH="${ks_path#storage_repo_ks/}"
           }
 
-          generate_new_keystore() {
-            local target_alias="$1"
-            local is_debug="$2"
-            if [ "$is_debug" = "true" ] && [ -z "$STORAGE_REPO" ]; then
-              if [ -s "debug.keystore" ]; then
-                cp "debug.keystore" "$KS_FILE"
-                KS_PASS="android"
-                KEY_ALIAS="androiddebugkey"
-                KEY_PASS="android"
-                KEY_SOURCE="repo_debug_keystore"
-              else
-                KS_PASS="android"
-                KEY_ALIAS="androiddebugkey"
-                KEY_PASS="android"
-                keytool -genkeypair -v \
-                  -keystore "$KS_FILE" \
-                  -storepass "$KS_PASS" \
-                  -alias "$KEY_ALIAS" \
-                  -keypass "$KEY_PASS" \
-                  -keyalg RSA -keysize 2048 -validity 10000 \
-                  -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
-                KEY_SOURCE="generated_local_debug"
-              fi
-            else
-              KS_PASS="$(openssl rand -hex 16)"
-              KEY_ALIAS="$target_alias"
-              KEY_PASS="$KS_PASS"
-              keytool -genkeypair -v \
-                -keystore "$KS_FILE" \
-                -storepass "$KS_PASS" \
-                -alias "$KEY_ALIAS" \
-                -keypass "$KEY_PASS" \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -dname "CN=${APP_REPO_NAME}, OU=Mobile, O=${APP_REPO_NAME}, C=IN" >/dev/null 2>&1
-              KEY_SOURCE="generated_new"
+          generate_new_key() {
+            local alias_name="$1"
+            KS_PASS="$(openssl rand -hex 16)"
+            KEY_ALIAS="$alias_name"
+            KEY_PASS="$KS_PASS"
+            keytool -genkeypair -v \
+              -keystore "$KS_FILE" \
+              -storepass "$KS_PASS" \
+              -alias "$KEY_ALIAS" \
+              -keypass "$KEY_PASS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=${APP_REPO_NAME}, OU=Mobile, O=${APP_REPO_NAME}, C=IN" >/dev/null 2>&1
+            printf '%s' "$KS_PASS" > "$PASS_FILE"
+            printf '%s' "$KEY_ALIAS" > "$ALIAS_FILE"
+            KEY_SOURCE="generated_new"
+          }
+
+          LAST_VC=""
+          if [ "$STORAGE_AVAILABLE" = "true" ] && [ -s "storage_repo_ks/${BASE_ARCHIVE_DIR}/.last_version_code" ]; then
+            LAST_VC="$(tr -cd '0-9' < "storage_repo_ks/${BASE_ARCHIVE_DIR}/.last_version_code")"
+          fi
+
+          # Load cross-folder baseline fingerprint to guarantee zero install conflicts across folders/branches
+          if [ "$BUILD_TARGET" = "official" ]; then
+            if [ "$STORAGE_AVAILABLE" = "true" ] && [ -s "storage_repo_ks/${BASE_ARCHIVE_DIR}/.last_official_sha256" ]; then
+              PREV_SHA256="$(tr -d ':[:space:]' < "storage_repo_ks/${BASE_ARCHIVE_DIR}/.last_official_sha256" | tr '[:lower:]' '[:upper:]')"
+              PREV_SHA256_SOURCE="${STORAGE_REPO}/${BASE_ARCHIVE_DIR}/.last_official_sha256"
+            elif [ "$STORAGE_AVAILABLE" = "true" ] && [ -s "storage_repo_ks/${TARGET_ARCHIVE_DIR}/.last_cert_sha256" ]; then
+              PREV_SHA256="$(tr -d ':[:space:]' < "storage_repo_ks/${TARGET_ARCHIVE_DIR}/.last_cert_sha256" | tr '[:lower:]' '[:upper:]')"
+              PREV_SHA256_SOURCE="${STORAGE_REPO}/${TARGET_ARCHIVE_DIR}/.last_cert_sha256"
             fi
+          elif [ "$STORAGE_AVAILABLE" = "true" ] && [ -s "storage_repo_ks/${BASE_ARCHIVE_DIR}/.last_debug_sha256" ]; then
+            PREV_SHA256="$(tr -d ':[:space:]' < "storage_repo_ks/${BASE_ARCHIVE_DIR}/.last_debug_sha256" | tr '[:lower:]' '[:upper:]')"
+            PREV_SHA256_SOURCE="${STORAGE_REPO}/${BASE_ARCHIVE_DIR}/.last_debug_sha256"
+          fi
+
+          ensure_persistent_debug_ks() {
+            local cache_dir="$HOME/.android/persistent-debug"
+            local cached_ks="${cache_dir}/debug.keystore"
+            mkdir -p "$cache_dir"
+            if [ -s "debug.keystore" ]; then
+              cp "debug.keystore" "$KS_FILE"
+              [ ! -s "$cached_ks" ] && cp "debug.keystore" "$cached_ks"
+              KEY_SOURCE="repo_debug_keystore"
+            elif [ -s "$cached_ks" ]; then
+              cp "$cached_ks" "$KS_FILE"
+              KEY_SOURCE="cached_debug_keystore"
+            else
+              keytool -genkeypair -v -keystore "$cached_ks" -storepass "android" -alias "androiddebugkey" -keypass "android" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+              cp "$cached_ks" "$KS_FILE"
+              KEY_SOURCE="generated_persistent_debug"
+            fi
+            KS_PASS="android"; KEY_ALIAS="androiddebugkey"; KEY_PASS="android"
             printf '%s' "$KS_PASS" > "$PASS_FILE"
             printf '%s' "$KEY_ALIAS" > "$ALIAS_FILE"
           }
 
-          # Clone storage repo up front when configured so we can read keys, check overwrite guard, and inspect previous SHA-256
-          STORAGE_AVAILABLE="false"
-          if [ -n "$STORAGE_REPO" ]; then
-            if clone_storage_metadata; then
-              STORAGE_AVAILABLE="true"
-            fi
-          fi
-
-          # Check previous archived build fingerprint (for incremental continuity)
-          if [ "$STORAGE_AVAILABLE" = "true" ] && [ -s "storage_repo_ks/${TARGET_ARCHIVE_DIR}/.last_cert_sha256" ]; then
-            PREV_SHA256="$(tr -d ':[:space:]' < "storage_repo_ks/${TARGET_ARCHIVE_DIR}/.last_cert_sha256" | tr '[:lower:]' '[:upper:]')"
-            PREV_SHA256_SOURCE="${STORAGE_REPO}/${TARGET_ARCHIVE_DIR}/.last_cert_sha256"
-          fi
-
-          # === MAIN DECISION FLOW ===
-          if [ "$BUILD_TARGET" = "debug" ]; then
-            if [ "$KEY_ACTION" = "NEW" ]; then
-              if [ "$STORAGE_AVAILABLE" = "true" ]; then
-                DEST_KS="storage_repo_ks/${STORAGE_DIR}/${APP_REPO_NAME}/${EFFECTIVE_KEY_NAME}.jks"
-                if [ -s "$DEST_KS" ] && [ "$OVERWRITE_KEY" != "true" ]; then
-                  echo "::error::Existing debug keystore found at '${STORAGE_REPO}/${STORAGE_DIR}/${APP_REPO_NAME}/${EFFECTIVE_KEY_NAME}.jks'. Aborting to prevent accidental replacement. Select 'EXISTING' to reuse it, or check 'overwrite_existing_key' to confirm replacing it."
-                  exit 1
-                fi
-                if [ -s "$DEST_KS" ] && [ -s "${DEST_KS%.jks}.sha256" ] && [ -z "$PREV_SHA256" ]; then
-                  PREV_SHA256="$(tr -d ':[:space:]' < "${DEST_KS%.jks}.sha256" | tr '[:lower:]' '[:upper:]')"
-                  PREV_SHA256_SOURCE="${DEST_KS#storage_repo_ks/}.sha256"
-                fi
-                generate_new_keystore "$EFFECTIVE_KEY_NAME" "true"
-                SAVE_KEY="true"
+          if [ "$SIGNING_MODE" = "Debug" ]; then
+            if [ "$STORAGE_AVAILABLE" = "true" ]; then
+              find_existing_key "storage_repo_ks/${STORAGE_DIR}"
+              if [ -n "$MATCHED_KS" ] && [[ "$MATCHED_KS" != *"official"* ]]; then
+                read_matched_key "$MATCHED_KS"
+                KEY_SOURCE="storage_repo_debug"
                 USE_CUSTOM_DEBUG_SIGN="true"
-                SAVED_KEY_REL_PATH="${STORAGE_DIR}/${APP_REPO_NAME}/${EFFECTIVE_KEY_NAME}.jks"
               else
-                generate_new_keystore "androiddebugkey" "true"
+                ensure_persistent_debug_ks
+                # Persist debug keystore once to storage repo so all future debug builds reuse the exact same cert
+                SAVE_KEY="true"
                 USE_CUSTOM_DEBUG_SIGN="false"
               fi
             else
-              # EXISTING debug key
-              if [ "$STORAGE_AVAILABLE" = "true" ]; then
-                find_existing_key_in_dir "storage_repo_ks/${STORAGE_DIR}"
-                if [ -n "$MATCHED_KS" ]; then
-                  read_matched_keystore_metadata "$MATCHED_KS"
-                  KEY_SOURCE="storage_repo_debug"
-                  USE_CUSTOM_DEBUG_SIGN="true"
-                elif [ -s "debug.keystore" ]; then
-                  cp "debug.keystore" "$KS_FILE"
-                  KS_PASS="android"
-                  KEY_ALIAS="androiddebugkey"
-                  KEY_PASS="android"
-                  printf '%s' "$KS_PASS" > "$PASS_FILE"
-                  printf '%s' "$KEY_ALIAS" > "$ALIAS_FILE"
-                  KEY_SOURCE="repo_debug_keystore"
-                  SAVE_KEY="true"
-                  SAVED_KEY_REL_PATH="${STORAGE_DIR}/${APP_REPO_NAME}/${EFFECTIVE_KEY_NAME}.jks"
-                else
-                  generate_new_keystore "$EFFECTIVE_KEY_NAME" "true"
-                  SAVE_KEY="true"
-                  USE_CUSTOM_DEBUG_SIGN="true"
-                  SAVED_KEY_REL_PATH="${STORAGE_DIR}/${APP_REPO_NAME}/${EFFECTIVE_KEY_NAME}.jks"
-                fi
-              elif [ -s "debug.keystore" ]; then
-                cp "debug.keystore" "$KS_FILE"
-                KS_PASS="android"
-                KEY_ALIAS="androiddebugkey"
-                KEY_PASS="android"
-                printf '%s' "$KS_PASS" > "$PASS_FILE"
-                printf '%s' "$KEY_ALIAS" > "$ALIAS_FILE"
-                KEY_SOURCE="repo_debug_keystore"
-              else
-                generate_new_keystore "androiddebugkey" "true"
-              fi
+              ensure_persistent_debug_ks
+            fi
+          elif [ "$SIGNING_MODE" = "Force New Key" ]; then
+            generate_new_key "$EFFECTIVE_KEY_NAME"
+            if [ "$STORAGE_AVAILABLE" = "true" ]; then
+              SAVE_KEY="true"
+            else
+              echo "::warning::No STORAGE_REPO configured; newly generated key will not be persisted automatically to a private repo."
             fi
           else
-            # === OFFICIAL RELEASE TARGET ===
-            if [ "$KEY_ACTION" = "EXISTING" ]; then
-              if [ "$IN_STORAGE_REPO_EXPLICIT" = "false" ] && [ -n "${SECRET_KS_B64:-}" ]; then
-                printf '%s' "$SECRET_KS_B64" | base64 -d > "$KS_FILE"
-                KS_PASS="${SECRET_KS_PASS:-}"
-                if [ -z "$KS_PASS" ]; then
-                  echo "::error::RELEASE_KEYSTORE_BASE64 is set, but RELEASE_KEYSTORE_PASSWORD is empty."
-                  exit 1
-                fi
-                KEY_ALIAS="${SECRET_KEY_ALIAS:-}"
-                if [ -z "$KEY_ALIAS" ]; then
-                  auto_alias="$(detect_single_alias "$KS_FILE" "$KS_PASS")"
-                  KEY_ALIAS="${auto_alias:-$EFFECTIVE_KEY_NAME}"
-                fi
-                KEY_PASS="${SECRET_KEY_PASS:-$KS_PASS}"
-                printf '%s' "$KS_PASS" > "$PASS_FILE"
-                printf '%s' "$KEY_ALIAS" > "$ALIAS_FILE"
-                KEY_SOURCE="github_secrets"
-              elif [ "$STORAGE_AVAILABLE" = "true" ]; then
-                find_existing_key_in_dir "storage_repo_ks/${STORAGE_DIR}"
-                if [ -z "$MATCHED_KS" ]; then
-                  echo "::error::No existing official keystore found in '${STORAGE_REPO}/${STORAGE_DIR}/'. Choose signing_key_action='NEW' to generate one, or specify the right storage_repo/storage_dir/key_name."
-                  exit 1
-                fi
-                read_matched_keystore_metadata "$MATCHED_KS"
-                KEY_SOURCE="storage_repo_official"
-              else
-                echo "::error::No existing official signing key source configured. Either set RELEASE_KEYSTORE_BASE64/PASSWORD secrets, provide 'storage_repo' (with STORAGE_REPO_TOKEN / TESTER_REPO_TOKEN), or select build_target='debug'."
+            # Smart Auto: Secrets -> Existing Storage Key -> Generate & Persist New Key
+            if [ -n "${SECRET_KS_B64:-}" ]; then
+              printf '%s' "$SECRET_KS_B64" | base64 -d > "$KS_FILE"
+              KS_PASS="${SECRET_KS_PASS:-}"
+              if [ -z "$KS_PASS" ]; then
+                echo "::error::RELEASE_KEYSTORE_BASE64 is set, but RELEASE_KEYSTORE_PASSWORD is empty."
                 exit 1
               fi
-            else
-              # NEW official key
-              if [ "$STORAGE_AVAILABLE" = "true" ]; then
-                DEST_KS="storage_repo_ks/${STORAGE_DIR}/${APP_REPO_NAME}/${EFFECTIVE_KEY_NAME}.jks"
-                ALT_DEST_KS="storage_repo_ks/${STORAGE_DIR}/${EFFECTIVE_KEY_NAME}.jks"
-                if { [ -s "$DEST_KS" ] || [ -s "$ALT_DEST_KS" ]; } && [ "$OVERWRITE_KEY" != "true" ]; then
-                  echo "::error::An existing official key already exists at '${STORAGE_REPO}/${STORAGE_DIR}/' for '${EFFECTIVE_KEY_NAME}'. Aborting to prevent accidental replacement! Choose 'EXISTING' to reuse it, or check 'overwrite_existing_key' to confirm replacing it."
-                  exit 1
-                fi
-                if [ -z "$PREV_SHA256" ]; then
-                  if [ -s "${DEST_KS%.jks}.sha256" ]; then
-                    PREV_SHA256="$(tr -d ':[:space:]' < "${DEST_KS%.jks}.sha256" | tr '[:lower:]' '[:upper:]')"
-                    PREV_SHA256_SOURCE="${DEST_KS#storage_repo_ks/}.sha256"
-                  elif [ -s "${ALT_DEST_KS%.jks}.sha256" ]; then
-                    PREV_SHA256="$(tr -d ':[:space:]' < "${ALT_DEST_KS%.jks}.sha256" | tr '[:lower:]' '[:upper:]')"
-                    PREV_SHA256_SOURCE="${ALT_DEST_KS#storage_repo_ks/}.sha256"
-                  fi
-                fi
-                generate_new_keystore "$EFFECTIVE_KEY_NAME" "false"
-                SAVE_KEY="true"
-                SAVED_KEY_REL_PATH="${STORAGE_DIR}/${APP_REPO_NAME}/${EFFECTIVE_KEY_NAME}.jks"
-              else
-                generate_new_keystore "$EFFECTIVE_KEY_NAME" "false"
-                echo "::warning::No 'storage_repo' configured. This newly generated key will NOT be persisted to a private repo automatically!"
+              KEY_ALIAS="${SECRET_KEY_ALIAS:-}"
+              if [ -z "$KEY_ALIAS" ]; then
+                a="$(detect_single_alias "$KS_FILE" "$KS_PASS")"
+                KEY_ALIAS="${a:-$EFFECTIVE_KEY_NAME}"
               fi
+              KEY_PASS="${SECRET_KEY_PASS:-$KS_PASS}"
+              printf '%s' "$KS_PASS" > "$PASS_FILE"
+              printf '%s' "$KEY_ALIAS" > "$ALIAS_FILE"
+              KEY_SOURCE="github_secrets"
+            elif [ "$STORAGE_AVAILABLE" = "true" ]; then
+              find_existing_key "storage_repo_ks/${STORAGE_DIR}"
+              if [ -n "$MATCHED_KS" ]; then
+                read_matched_key "$MATCHED_KS"
+                KEY_SOURCE="storage_repo_existing"
+              else
+                generate_new_key "$EFFECTIVE_KEY_NAME"
+                SAVE_KEY="true"
+                echo "First run detected in '${STORAGE_REPO}/${STORAGE_DIR}': generated new persistent signing key."
+              fi
+            else
+              echo "::warning::No RELEASE_KEYSTORE_BASE64 secret or STORAGE_REPO variable found. Falling back to persistent debug signing."
+              BUILD_TARGET="debug"
+              ensure_persistent_debug_ks
             fi
           fi
 
-          # Mask sensitive credentials in logs
           [ -n "$KS_PASS" ] && echo "::add-mask::$KS_PASS"
           [ -n "$KEY_PASS" ] && echo "::add-mask::$KEY_PASS"
 
           SHA1_FP="$(keytool -list -v -keystore "$KS_FILE" -storepass "$KS_PASS" -alias "$KEY_ALIAS" | awk -F'SHA1: ' '/SHA1:/{print $2; exit}')"
           SHA256_FP="$(keytool -list -v -keystore "$KS_FILE" -storepass "$KS_PASS" -alias "$KEY_ALIAS" | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d ': ' | tr '[:lower:]' '[:upper:]')"
           if [ -z "$SHA256_FP" ]; then
-            echo "::error::Failed to read certificate SHA-256 from keystore (alias '${KEY_ALIAS}'). Check password and alias."
+            echo "::error::Failed to read certificate SHA-256 from keystore (alias '${KEY_ALIAS}')."
             exit 1
           fi
           printf '%s' "$SHA256_FP" > "$SHA256_FILE"
 
-          # Also check latest GitHub Release body for baseline SHA-256 if this is an official build and we have no previous fingerprint yet
+          # Also cross-check latest GitHub Release signing SHA-256 for official builds
           if [ "$BUILD_TARGET" = "official" ] && [ -z "$PREV_SHA256" ]; then
-            RELEASES_JSON="$(gh api "repos/${REPO_FULL}/releases?per_page=20" 2>/dev/null || echo '[]')"
-            if [ "$CHANNEL" = "stable" ]; then
-              REL_BODY="$(printf '%s' "$RELEASES_JSON" | jq -r '[.[] | select(.prerelease == false)][0].body // ""')"
-            else
-              REL_BODY="$(printf '%s' "$RELEASES_JSON" | jq -r '[.[] | select(.prerelease == true)][0].body // ""')"
-            fi
+            RELEASES_JSON="$(gh api "repos/${REPO_FULL}/releases?per_page=10" 2>/dev/null || echo '[]')"
+            REL_BODY="$(printf '%s' "$RELEASES_JSON" | jq -r '.[0].body // ""')"
             EXTRACTED_SHA="$(printf '%s' "$REL_BODY" | sed -nE 's/.*Signing SHA-256[^A-F0-9a-f]*([A-Fa-f0-9]{64}).*/\1/p' | head -n 1 | tr '[:lower:]' '[:upper:]')"
             if [ -n "$EXTRACTED_SHA" ]; then
               PREV_SHA256="$EXTRACTED_SHA"
-              PREV_SHA256_SOURCE="latest ${CHANNEL} GitHub Release"
+              PREV_SHA256_SOURCE="latest GitHub Release"
             fi
           fi
 
-          # === INCREMENTAL SIGNATURE MATCH GUARD ===
+          # Signature Continuity Guard (Force New Key acts as explicit user consent to rotate)
           SIG_STATUS="baseline"
           if [ -n "$PREV_SHA256" ]; then
             if [ "$PREV_SHA256" = "$SHA256_FP" ]; then
               SIG_STATUS="matched"
-              echo "Signature continuity verified: SHA-256 matches previous build (${PREV_SHA256_SOURCE})."
+            elif [ "$SIGNING_MODE" = "Force New Key" ]; then
+              SIG_STATUS="rotated_by_user"
+              echo "::warning::Signing key intentionally rotated via 'Force New Key' (old=${PREV_SHA256}, new=${SHA256_FP})."
             else
-              if [ "$ALLOW_MISMATCH" = "true" ]; then
-                SIG_STATUS="mismatch_approved"
-                echo "::warning::Signature mismatch explicitly approved! Previous=${PREV_SHA256} (${PREV_SHA256_SOURCE}), New=${SHA256_FP}."
-              else
-                {
-                  echo "### ❌ Signature Mismatch Detected — Build Aborted"
-                  echo "- **Previous SHA-256 (${PREV_SHA256_SOURCE}):** \`${PREV_SHA256}\`"
-                  echo "- **Current SHA-256 (${KEY_SOURCE}):** \`${SHA256_FP}\`"
-                  echo ""
-                  echo "Installing this APK over existing builds would fail with **Signature mismatch / App not installed**."
-                  echo ""
-                  echo "**Next step:**"
-                  echo "1. Re-run with \`signing_key_action = EXISTING\` and select the original key, **OR**"
-                  echo "2. Re-run with \`allow_signature_mismatch = true\` to explicitly approve replacing the signing certificate."
-                } >> "$GITHUB_STEP_SUMMARY"
-                echo "::error::Signature mismatch detected! Previous=${PREV_SHA256}, Current=${SHA256_FP}. Aborting build. Select the original key or enable 'allow_signature_mismatch' to continue."
-                exit 1
-              fi
+              echo "::error::Signature mismatch detected! Previous=${PREV_SHA256} (${PREV_SHA256_SOURCE}), Current=${SHA256_FP}. Aborting to prevent 'App not installed'. Choose 'Force New Key' only if you intentionally want a new key."
+              exit 1
             fi
-          else
-            echo "First build detected (no prior signing SHA-256 found). Establishing baseline: ${SHA256_FP}"
           fi
 
           rm -rf storage_repo_ks
@@ -699,14 +591,14 @@ jobs:
           } >> "$GITHUB_ENV"
 
           {
+            echo "effective_target=${BUILD_TARGET}"
             echo "save_key=${SAVE_KEY}"
             echo "use_custom_debug_sign=${USE_CUSTOM_DEBUG_SIGN}"
             echo "key_source=${KEY_SOURCE}"
-            echo "saved_key_rel_path=${SAVED_KEY_REL_PATH}"
             echo "sha1=${SHA1_FP}"
             echo "sha256=${SHA256_FP}"
-            echo "prev_sha256=${PREV_SHA256}"
             echo "sig_status=${SIG_STATUS}"
+            echo "last_version_code=${LAST_VC}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Set up Gradle (with Build Cache)
@@ -715,10 +607,12 @@ jobs:
           gradle-version: '8.10.2'
           cache-read-only: false
 
-      - name: Get IST Time, Date & App Version
+      - name: Get IST Time, Date & Strictly Monotonic App Version
         id: meta
         env:
           RUN_NUM: ${{ github.run_number }}
+          EFFECTIVE_TARGET: ${{ steps.keystore.outputs.effective_target }}
+          LAST_VC: ${{ steps.keystore.outputs.last_version_code }}
         run: |
           set -euo pipefail
           STAMP=$(TZ='Asia/Kolkata' date +'%I-%M_%p_%d-%m')
@@ -726,118 +620,151 @@ jobs:
           MINOR=$(((RUN_NUM / 10) % 10))
           PATCH=$((RUN_NUM % 10))
           VERSION="${MAJOR}.${MINOR}.${PATCH}"
+          VERSION_CODE="$RUN_NUM"
+          if [ "$EFFECTIVE_TARGET" = "official" ] && [ -n "${LAST_VC:-}" ] && [ "$LAST_VC" -ge "$VERSION_CODE" ]; then
+            VERSION_CODE=$((LAST_VC + 1))
+          fi
           echo "dt=${STAMP}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "APP_VERSION_NAME=${VERSION}" >> "$GITHUB_ENV"
-          echo "APP_VERSION_CODE=${RUN_NUM}" >> "$GITHUB_ENV"
+          echo "APP_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "Assigned version=${VERSION}, strictly monotonic versionCode=${VERSION_CODE}"
 
-      - name: Build APK
+      - name: Build APK(s)
         env:
-          BUILD_TARGET: ${{ steps.cfg.outputs.build_target }}
-          BUILD_ALL_ABIS: ${{ inputs.build_all_abis || 'false' }}
+          EFFECTIVE_TARGET: ${{ steps.keystore.outputs.effective_target }}
+          USE_CUSTOM_DEBUG_SIGN: ${{ steps.keystore.outputs.use_custom_debug_sign }}
+          BUILD_ALL_ABIS: ${{ steps.cfg.outputs.build_all_abis }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           REPORT_WEBHOOK_URL: ${{ secrets.REPORT_WEBHOOK_URL || '' }}
         run: |
           set -euo pipefail
-          if [ "$BUILD_TARGET" = "debug" ]; then
+          if [ "$EFFECTIVE_TARGET" = "debug" ]; then
+            if [ ! -s "debug.keystore" ]; then
+              if [ "$USE_CUSTOM_DEBUG_SIGN" != "true" ] && [ -s "$KS_FILE" ]; then
+                cp "$KS_FILE" "debug.keystore"
+              else
+                keytool -genkeypair -v \
+                  -keystore "debug.keystore" \
+                  -storepass "android" \
+                  -alias "androiddebugkey" \
+                  -keypass "android" \
+                  -keyalg RSA -keysize 2048 -validity 10000 \
+                  -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
+              fi
+            fi
             gradle assembleDebug --build-cache --parallel --no-daemon --stacktrace
           else
             gradle assembleRelease --build-cache --parallel --no-daemon --stacktrace
           fi
 
-      - name: Locate, Sign (if custom debug key) & Verify APK Certificate
-        id: verify_apk
+      - name: Stage, Sign (if custom debug) & Verify APK(s)
+        id: apks
         env:
-          BUILD_TARGET: ${{ steps.cfg.outputs.build_target }}
+          EFFECTIVE_TARGET: ${{ steps.keystore.outputs.effective_target }}
+          BUILD_ALL_ABIS: ${{ steps.cfg.outputs.build_all_abis }}
           USE_CUSTOM_DEBUG_SIGN: ${{ steps.keystore.outputs.use_custom_debug_sign }}
           EXPECTED_SHA256: ${{ steps.keystore.outputs.sha256 }}
+          APP_VER: ${{ steps.meta.outputs.version }}
+          DT: ${{ steps.meta.outputs.dt }}
         run: |
           set -euo pipefail
-          if [ "$BUILD_TARGET" = "debug" ]; then
+          shopt -s nullglob
+
+          APP_NAME_STR="$(sed -n 's/.*<string name="app_name">\([^<]*\)<\/string>.*/\1/p' app/src/main/res/values/strings.xml 2>/dev/null | tr -d ' ' || true)"
+          APP_TITLE="${APP_NAME_STR:-App}"
+
+          if [ "$EFFECTIVE_TARGET" = "debug" ]; then
             APK_DIR="app/build/outputs/apk/debug"
-            SRC_APK="${APK_DIR}/app-debug.apk"
           else
             APK_DIR="app/build/outputs/apk/release"
-            SRC_APK=""
-            if [ -f "${APK_DIR}/app-universal-release.apk" ]; then
-              SRC_APK="${APK_DIR}/app-universal-release.apk"
-            elif [ -f "${APK_DIR}/app-release.apk" ]; then
-              SRC_APK="${APK_DIR}/app-release.apk"
-            else
-              SRC_APK="$(find "${APK_DIR}" -maxdepth 1 -name '*.apk' | sort | head -n 1 || true)"
-            fi
           fi
 
-          if [ -z "$SRC_APK" ] || [ ! -s "$SRC_APK" ]; then
-            echo "::error::No valid APK generated in ${APK_DIR}."
+          rm -rf out_apks
+          mkdir -p out_apks
+
+          AAPT2="$(find "${ANDROID_HOME}/build-tools" -name "aapt2" | sort -V | tail -n 1 || true)"
+          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name "apksigner" | sort -V | tail -n 1 || true)"
+
+          stage_one() {
+            local src="$1" label="$2"
+            local dest
+            if [ -n "$label" ]; then
+              dest="out_apks/${APP_TITLE}_new_v${APP_VER}_${DT}_${label}.apk"
+            else
+              dest="out_apks/${APP_TITLE}_new_v${APP_VER}_${DT}.apk"
+            fi
+            cp "$src" "$dest"
+            if [ "$EFFECTIVE_TARGET" = "debug" ] && [ "$USE_CUSTOM_DEBUG_SIGN" = "true" ]; then
+              "$APKSIGNER" sign --ks "$KS_FILE" --ks-pass "env:ACTIVE_KS_PASS" --ks-key-alias "$ACTIVE_KEY_ALIAS" --key-pass "env:ACTIVE_KEY_PASS" "$dest"
+            fi
+            [ -n "$AAPT2" ] && "$AAPT2" dump badging "$dest" >/dev/null
+            if [ -n "$APKSIGNER" ]; then
+              local actual
+              actual="$("$APKSIGNER" verify --print-certs "$dest" | awk -F'SHA-256 digest: ' '/SHA-256 digest:/{print $2; exit}' | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')"
+              if [ -n "$actual" ] && [ "$actual" != "$EXPECTED_SHA256" ]; then
+                echo "::error::Signature check failed for ${dest}: expected ${EXPECTED_SHA256}, got ${actual}."
+                exit 1
+              fi
+            fi
+          }
+
+          COUNT=0
+          if [ "$BUILD_ALL_ABIS" = "true" ]; then
+            for abi in arm64-v8a armeabi-v7a universal; do
+              for f in "${APK_DIR}"/*-"${abi}"-*.apk; do
+                stage_one "$f" "$abi"
+                COUNT=$((COUNT + 1))
+              done
+            done
+          fi
+          if [ "$COUNT" -eq 0 ]; then
+            for f in "${APK_DIR}"/*.apk; do
+              stage_one "$f" ""
+              COUNT=$((COUNT + 1))
+              break
+            done
+          fi
+          if [ "$COUNT" -eq 0 ]; then
+            echo "::error::No APK files produced in ${APK_DIR}."
             exit 1
           fi
 
-          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -name "apksigner" | sort -V | tail -n 1 || true)"
-          if [ "$BUILD_TARGET" = "debug" ] && [ "$USE_CUSTOM_DEBUG_SIGN" = "true" ]; then
-            if [ -z "$APKSIGNER" ]; then
-              echo "::error::apksigner not found in ANDROID_HOME/build-tools."
-              exit 1
-            fi
-            "$APKSIGNER" sign \
-              --ks "$KS_FILE" \
-              --ks-pass "env:ACTIVE_KS_PASS" \
-              --ks-key-alias "$ACTIVE_KEY_ALIAS" \
-              --key-pass "env:ACTIVE_KEY_PASS" \
-              "$SRC_APK"
-          fi
+          APK_LIST="$(ls -lh out_apks/*.apk | awk '{print $9 " (" $5 ")"}' | paste -sd ', ' -)"
+          echo "app_title=${APP_TITLE}" >> "$GITHUB_OUTPUT"
+          echo "apk_count=${COUNT}" >> "$GITHUB_OUTPUT"
+          echo "apk_summary=${APK_LIST}" >> "$GITHUB_OUTPUT"
+          echo "Staged ${COUNT} verified APK(s): ${APK_LIST}"
 
-          AAPT2="$(find "${ANDROID_HOME}/build-tools" -name "aapt2" | sort -V | tail -n 1 || true)"
-          if [ -n "$AAPT2" ]; then
-            "$AAPT2" dump badging "$SRC_APK" >/dev/null
-          fi
-
-          if [ -n "$APKSIGNER" ]; then
-            ACTUAL_SHA256="$("$APKSIGNER" verify --print-certs "$SRC_APK" | awk -F'SHA-256 digest: ' '/SHA-256 digest:/{print $2; exit}' | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')"
-            if [ -n "$ACTUAL_SHA256" ] && [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
-              echo "::error::APK signature verification failed! Expected ${EXPECTED_SHA256}, got ${ACTUAL_SHA256}."
-              exit 1
-            fi
-            echo "Verified APK embedded SHA-256: ${ACTUAL_SHA256}"
-          fi
-
-          APP_SIZE="$(du -h "$SRC_APK" | cut -f1)"
-          echo "apk_path=${SRC_APK}" >> "$GITHUB_OUTPUT"
-          echo "apk_size=${APP_SIZE}" >> "$GITHUB_OUTPUT"
-
-      - name: Save Keystore & Rotate APK in Storage Repo (Optional)
-        if: steps.cfg.outputs.storage_repo != ''
+      - name: Save Key & Rotate APK(s) in Private Storage Repo
+        if: steps.cfg.outputs.want_storage == 'true'
         env:
           PAT_TOKEN: ${{ secrets.STORAGE_REPO_TOKEN || secrets.TESTER_REPO_TOKEN }}
           APP_REPO_NAME: ${{ steps.cfg.outputs.app_repo_name }}
-          BUILD_TARGET: ${{ steps.cfg.outputs.build_target }}
-          CHANNEL: ${{ steps.cfg.outputs.channel }}
+          APP_TITLE: ${{ steps.apks.outputs.app_title }}
           STORAGE_REPO: ${{ steps.cfg.outputs.storage_repo }}
           STORAGE_DIR: ${{ steps.cfg.outputs.storage_dir }}
           STORAGE_BRANCH: ${{ steps.cfg.outputs.storage_branch }}
-          EFFECTIVE_KEY_NAME: ${{ steps.cfg.outputs.effective_key_name }}
-          OVERWRITE_KEY: ${{ steps.cfg.outputs.overwrite_existing_key }}
+          BASE_ARCHIVE_DIR: ${{ steps.cfg.outputs.base_archive_dir }}
           TARGET_ARCHIVE_DIR: ${{ steps.cfg.outputs.target_archive_dir }}
+          EFFECTIVE_KEY_NAME: ${{ steps.cfg.outputs.effective_key_name }}
+          EFFECTIVE_TARGET: ${{ steps.keystore.outputs.effective_target }}
+          SIGNING_MODE: ${{ steps.cfg.outputs.signing_mode }}
           SAVE_KEY: ${{ steps.keystore.outputs.save_key }}
           SHA256_FP: ${{ steps.keystore.outputs.sha256 }}
-          SHA1_FP: ${{ steps.keystore.outputs.sha1 }}
-          SIG_STATUS: ${{ steps.keystore.outputs.sig_status }}
           BRANCH_NAME: ${{ github.ref_name }}
-          DT: ${{ steps.meta.outputs.dt }}
           APP_VER: ${{ steps.meta.outputs.version }}
-          APK_PATH: ${{ steps.verify_apk.outputs.apk_path }}
-          APK_SIZE: ${{ steps.verify_apk.outputs.apk_size }}
+          APP_VC: ${{ steps.meta.outputs.version_code }}
         run: |
           set -euo pipefail
           shopt -s nullglob
           export GIT_TERMINAL_PROMPT=0
 
-          MAIN_MAX_BUILDS=3
-          OTHER_MAX_BUILDS=1
           if [ "$BRANCH_NAME" = "main" ] || [ "$BRANCH_NAME" = "master" ]; then
-            MAX_BUILDS=$MAIN_MAX_BUILDS
+            MAX_BUILDS=3
           else
-            MAX_BUILDS=$OTHER_MAX_BUILDS
+            MAX_BUILDS=1
           fi
 
           PAT_TOKEN="$(printf '%s' "${PAT_TOKEN:-}" | tr -d '[:space:]')"
@@ -848,7 +775,7 @@ jobs:
 
           rm -rf storage_repo_push
           if git -c "$GIT_AUTH_ARG" clone --depth 1 --branch "$STORAGE_BRANCH" "$REPO_URL" storage_repo_push; then
-            echo "Freshly cloned storage repo '${STORAGE_REPO}' before push."
+            echo "Freshly cloned '${STORAGE_REPO}' before push."
           else
             LS_OUT=""
             if LS_OUT=$(git -c "$GIT_AUTH_ARG" ls-remote "$REPO_URL"); then
@@ -858,7 +785,7 @@ jobs:
                 git -C storage_repo_push remote add origin "$REPO_URL"
                 git -C storage_repo_push checkout -b "$STORAGE_BRANCH"
               else
-                echo "::error::Failed to re-clone '${STORAGE_REPO}' (${STORAGE_BRANCH}). Aborting push to protect existing folders and keys."
+                echo "::error::Failed to re-clone '${STORAGE_REPO}' (${STORAGE_BRANCH}). Aborting push."
                 exit 1
               fi
             else
@@ -867,12 +794,11 @@ jobs:
             fi
           fi
 
-          # Persist newly generated (or explicitly overwritten) keystore atomically after build & signature verification succeeded
           if [ "$SAVE_KEY" = "true" ]; then
             KEY_DEST_DIR="storage_repo_push/${STORAGE_DIR}/${APP_REPO_NAME}"
             DEST_KS="${KEY_DEST_DIR}/${EFFECTIVE_KEY_NAME}.jks"
-            if [ -s "$DEST_KS" ] && [ "$OVERWRITE_KEY" != "true" ]; then
-              echo "::error::Concurrent key detected at '${DEST_KS}' and overwrite_existing_key=false. Aborting key overwrite."
+            if [ -s "$DEST_KS" ] && [ "$SIGNING_MODE" != "Force New Key" ]; then
+              echo "::error::Concurrent key detected at '${DEST_KS}'. Aborting overwrite."
               exit 1
             fi
             mkdir -p "$KEY_DEST_DIR"
@@ -880,31 +806,22 @@ jobs:
             cp "$KS_PASS_FILE" "${KEY_DEST_DIR}/${EFFECTIVE_KEY_NAME}.pass"
             cp "$KS_ALIAS_FILE" "${KEY_DEST_DIR}/${EFFECTIVE_KEY_NAME}.alias"
             cp "$KS_SHA256_FILE" "${KEY_DEST_DIR}/${EFFECTIVE_KEY_NAME}.sha256"
-            echo "Saved signing key to '${STORAGE_DIR}/${APP_REPO_NAME}/${EFFECTIVE_KEY_NAME}.jks'."
           fi
-
-          APP_NAME_STR="$(sed -n 's/.*<string name="app_name">\([^<]*\)<\/string>.*/\1/p' app/src/main/res/values/strings.xml 2>/dev/null | tr -d ' ' || true)"
-          APP_TITLE="${APP_NAME_STR:-App}"
 
           mkdir -p "storage_repo_push/${TARGET_ARCHIVE_DIR}"
           (
             cd "storage_repo_push/${TARGET_ARCHIVE_DIR}"
             OLDEST=$((MAX_BUILDS - 1))
-
             for f in ${APP_TITLE}_old_*.apk; do
               num="$(printf '%s' "$f" | sed -n "s/^${APP_TITLE}_old_\\([0-9]\\+\\)_.*\\.apk$/\\1/p")"
-              if [ -n "$num" ] && [ "$num" -ge "$OLDEST" ]; then
-                rm -f "$f"
-              fi
+              [ -n "$num" ] && [ "$num" -ge "$OLDEST" ] && rm -f "$f"
             done
-
             for ((i=OLDEST-1; i>=1; i--)); do
               next=$((i + 1))
               for f in ${APP_TITLE}_old_${i}_*.apk; do
                 mv "$f" "${f/${APP_TITLE}_old_${i}_/${APP_TITLE}_old_${next}_}"
               done
             done
-
             if [ "$OLDEST" -ge 1 ]; then
               for f in ${APP_TITLE}_new_*.apk; do
                 mv "$f" "${f/${APP_TITLE}_new_/${APP_TITLE}_old_1_}"
@@ -914,60 +831,57 @@ jobs:
             fi
           )
 
-          NEW_FILENAME="${APP_TITLE}_new_v${APP_VER}_${DT}.apk"
-          cp "$APK_PATH" "storage_repo_push/${TARGET_ARCHIVE_DIR}/${NEW_FILENAME}"
+          cp out_apks/*.apk "storage_repo_push/${TARGET_ARCHIVE_DIR}/"
           printf '%s' "$SHA256_FP" > "storage_repo_push/${TARGET_ARCHIVE_DIR}/.last_cert_sha256"
+          mkdir -p "storage_repo_push/${BASE_ARCHIVE_DIR}"
+          if [ "$EFFECTIVE_TARGET" = "official" ]; then
+            printf '%s' "$SHA256_FP" > "storage_repo_push/${BASE_ARCHIVE_DIR}/.last_official_sha256"
+            printf '%s' "$APP_VC" > "storage_repo_push/${BASE_ARCHIVE_DIR}/.last_version_code"
+          else
+            printf '%s' "$SHA256_FP" > "storage_repo_push/${BASE_ARCHIVE_DIR}/.last_debug_sha256"
+          fi
 
           cd storage_repo_push
           git checkout --orphan temp_clean_branch
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add -A
-          git commit -m "Update ${TARGET_ARCHIVE_DIR}: ${NEW_FILENAME} (Last ${MAX_BUILDS} builds)"
+          git commit -m "Update ${TARGET_ARCHIVE_DIR}: v${APP_VER} (Last ${MAX_BUILDS} builds)"
           git -c "$GIT_AUTH_ARG" push -f origin temp_clean_branch:"$STORAGE_BRANCH"
 
-          {
-            echo "### ✅ ${APP_TITLE} APK Built & Verified"
-            echo "- **Target / Channel:** \`${BUILD_TARGET}\` / \`${CHANNEL}\`"
-            echo "- **Version:** \`v${APP_VER}\`"
-            echo "- **Storage Repo:** \`${STORAGE_REPO}\`"
-            echo "- **Archive Folder:** \`${TARGET_ARCHIVE_DIR}/\`"
-            echo "- **Key Dir:** \`${STORAGE_DIR}/${APP_REPO_NAME}/\`"
-            echo "- **Signature Status:** \`${SIG_STATUS}\`"
-            echo "- **Signing SHA-256:** \`${SHA256_FP}\`"
-            echo "- **Signing SHA-1:** \`${SHA1_FP}\`"
-            echo "- **APK Size:** ${APK_SIZE}"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Write Summary (No External Storage Repo)
-        if: steps.cfg.outputs.storage_repo == ''
+      - name: Write Build Summary
         env:
-          BUILD_TARGET: ${{ steps.cfg.outputs.build_target }}
-          CHANNEL: ${{ steps.cfg.outputs.channel }}
+          SIGNING_MODE: ${{ steps.cfg.outputs.signing_mode }}
+          EFFECTIVE_TARGET: ${{ steps.keystore.outputs.effective_target }}
           KEY_SOURCE: ${{ steps.keystore.outputs.key_source }}
           SIG_STATUS: ${{ steps.keystore.outputs.sig_status }}
           SHA256_FP: ${{ steps.keystore.outputs.sha256 }}
           SHA1_FP: ${{ steps.keystore.outputs.sha1 }}
           APP_VER: ${{ steps.meta.outputs.version }}
-          APK_SIZE: ${{ steps.verify_apk.outputs.apk_size }}
-          IS_PRIVATE: ${{ github.event.repository.private }}
+          TARGET_ARCHIVE_DIR: ${{ steps.cfg.outputs.target_archive_dir }}
+          WANT_STORAGE: ${{ steps.cfg.outputs.want_storage }}
+          APK_SUMMARY: ${{ steps.apks.outputs.apk_summary }}
         run: |
           set -euo pipefail
           {
-            echo "### ✅ APK Built & Verified (Local / Secrets Mode)"
-            echo "- **Target / Channel:** \`${BUILD_TARGET}\` / \`${CHANNEL}\`"
-            echo "- **Version:** \`v${APP_VER}\`"
-            echo "- **Key Source:** \`${KEY_SOURCE}\`"
-            echo "- **Signature Status:** \`${SIG_STATUS}\`"
+            echo "### ✅ Build Complete (\`v${APP_VER}\`)"
+            echo "- **Target / Signing Mode:** \`${EFFECTIVE_TARGET}\` / \`${SIGNING_MODE}\`"
+            echo "- **Key Source / Status:** \`${KEY_SOURCE}\` / \`${SIG_STATUS}\`"
             echo "- **Signing SHA-256:** \`${SHA256_FP}\`"
             echo "- **Signing SHA-1:** \`${SHA1_FP}\`"
-            echo "- **APK Size:** ${APK_SIZE}"
+            echo "- **Storage Folder:** \`$([ "$WANT_STORAGE" = "true" ] && echo "$TARGET_ARCHIVE_DIR" || echo "Artifacts Only")\`"
+            echo "- **APKs:** ${APK_SUMMARY}"
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$KEY_SOURCE" = "generated_new" ] && [ "$IS_PRIVATE" != "true" ]; then
-            echo "::warning::A fresh keystore was generated without a private storage_repo. Because this repository is public, it was NOT uploaded as an artifact for security reasons. Configure a private storage_repo or RELEASE_KEYSTORE_BASE64 secret to persist it."
-          fi
 
-      - name: Upload Generated Keystore Artifact (Private Repo Only, No storage_repo)
+      - name: Upload APK Artifact(s)
+        if: steps.cfg.outputs.want_artifact == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.keystore.outputs.effective_target }}-${{ steps.meta.outputs.version }}-apks
+          path: out_apks/*.apk
+          compression-level: 0
+
+      - name: Upload Generated Keystore Artifact (Private Repo Only, No STORAGE_REPO)
         if: steps.keystore.outputs.key_source == 'generated_new' && steps.cfg.outputs.storage_repo == '' && github.event.repository.private == true
         uses: actions/upload-artifact@v4
         with:
@@ -978,10 +892,3 @@ jobs:
             ${{ env.KS_ALIAS_FILE }}
             ${{ env.KS_SHA256_FILE }}
           retention-days: 7
-
-      - name: Upload APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.cfg.outputs.build_target }}-${{ steps.meta.outputs.version }}-apk
-          path: ${{ steps.verify_apk.outputs.apk_path }}
-          compression-level: 0
