@@ -44,6 +44,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Restore Sticky Storage Config Cache
         uses: actions/cache/restore@v4
@@ -63,7 +64,7 @@ jobs:
           VAR_STORAGE_BRANCH: ${{ vars.STORAGE_BRANCH }}
           VAR_KEY_NAME: ${{ vars.SIGNING_KEY_NAME }}
           VAR_APK_BASE_DIR: ${{ vars.APK_STORAGE_DIR }}
-          HAS_STORAGE_TOKEN: ${{ secrets.STORAGE_REPO_TOKEN != '' || secrets.TESTER_REPO_TOKEN != '' }}
+          HAS_STORAGE_TOKEN: ${{ secrets.STORAGE_REPO_TOKEN != '' }}
           REPO_FULL: ${{ github.repository }}
           BRANCH_NAME: ${{ github.ref_name }}
         run: |
@@ -418,7 +419,7 @@ jobs:
         id: keystore
         env:
           GH_TOKEN: ${{ github.token }}
-          PAT_TOKEN: ${{ secrets.STORAGE_REPO_TOKEN || secrets.TESTER_REPO_TOKEN }}
+          PAT_TOKEN: ${{ secrets.STORAGE_REPO_TOKEN }}
           SECRET_KS_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           SECRET_KS_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           SECRET_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
@@ -480,6 +481,7 @@ jobs:
           TARGET_ARCHIVE_DIR="$INITIAL_TARGET_DIR"
 
           PAT_TOKEN="$(printf '%s' "${PAT_TOKEN:-}" | tr -d '[:space:]')"
+          git config --local --unset-all http.https://github.com/.extraheader 2>/dev/null || true
           GIT_AUTH_ARG=""
           if [ -n "$PAT_TOKEN" ]; then
             B64_AUTH="$(printf 'x-access-token:%s' "$PAT_TOKEN" | base64 -w0)"
@@ -1009,7 +1011,7 @@ jobs:
         if: (steps.cfg.outputs.apk_storage_mode == 'other_repo') || (steps.keystore.outputs.save_key_to_repo == 'true' && steps.cfg.outputs.key_storage_repo != '')
         env:
           GH_TOKEN: ${{ github.token }}
-          PAT_TOKEN: ${{ secrets.STORAGE_REPO_TOKEN || secrets.TESTER_REPO_TOKEN }}
+          PAT_TOKEN: ${{ secrets.STORAGE_REPO_TOKEN }}
           APP_REPO_NAME: ${{ steps.cfg.outputs.app_repo_name }}
           APP_TITLE: ${{ steps.apk.outputs.app_title }}
           APK_STORAGE_MODE: ${{ steps.cfg.outputs.apk_storage_mode }}
@@ -1028,9 +1030,10 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           export GIT_TERMINAL_PROMPT=0
+          git config --local --unset-all http.https://github.com/.extraheader 2>/dev/null || true
 
           PAT_TOKEN="$(printf '%s' "${PAT_TOKEN:-}" | tr -d '[:space:]')"
-          [ -z "$PAT_TOKEN" ] && { echo "::error::Missing STORAGE_REPO_TOKEN/TESTER_REPO_TOKEN for external repo push."; exit 1; }
+          [ -z "$PAT_TOKEN" ] && { echo "::error::Missing STORAGE_REPO_TOKEN for external repo push."; exit 1; }
           B64_AUTH="$(printf 'x-access-token:%s' "$PAT_TOKEN" | base64 -w0)"
           echo "::add-mask::$B64_AUTH"
           GIT_AUTH_ARG="http.https://github.com/.extraheader=AUTHORIZATION: basic ${B64_AUTH}"
@@ -1127,6 +1130,7 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           export GIT_TERMINAL_PROMPT=0
+          git config --local --unset-all http.https://github.com/.extraheader 2>/dev/null || true
 
           B64_GH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           echo "::add-mask::$B64_GH"

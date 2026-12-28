@@ -65,6 +65,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Validate & Build Sticky Config
         id: cfg
@@ -78,9 +80,9 @@ jobs:
           VAR_STORAGE_DIR: ${{ vars.STORAGE_DIR }}
           VAR_STORAGE_BRANCH: ${{ vars.STORAGE_BRANCH }}
           VAR_APK_BASE_DIR: ${{ vars.APK_STORAGE_DIR }}
-          HAS_STORAGE_TOKEN: ${{ secrets.STORAGE_REPO_TOKEN != '' || secrets.TESTER_REPO_TOKEN != '' }}
+          HAS_STORAGE_TOKEN: ${{ secrets.STORAGE_REPO_TOKEN != '' }}
           HAS_KS_SECRET: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
-          PAT_TOKEN: ${{ secrets.STORAGE_REPO_TOKEN || secrets.TESTER_REPO_TOKEN }}
+          PAT_TOKEN: ${{ secrets.STORAGE_REPO_TOKEN }}
           IS_PRIVATE_REPO: ${{ github.event.repository.private }}
           REPO_FULL: ${{ github.repository }}
           REPO_OWNER: ${{ github.repository_owner }}
@@ -171,7 +173,7 @@ jobs:
             fi
             validate_folder_path "$KEY_DIR_PART" "key_source_dir"
             if [ "$HAS_STORAGE_TOKEN" != "true" ]; then
-              echo "::error::STORAGE_REPO_TOKEN (or TESTER_REPO_TOKEN) secret is required to import your keystore from '${KEY_REPO_PART}'."
+              echo "::error::STORAGE_REPO_TOKEN secret is required to import your keystore from '${KEY_REPO_PART}'."
               exit 1
             fi
             KEY_STORAGE_REPO="$KEY_REPO_PART"
@@ -188,6 +190,7 @@ jobs:
           COMMIT_KEY_REPO=""
           COMMIT_KEY_DIR=""
           REPO_VISIBILITY_NOTE=""
+          git config --local --unset-all http.https://github.com/.extraheader 2>/dev/null || true
           PAT_CLEAN="$(printf '%s' "${PAT_TOKEN:-}" | tr -d '[:space:]')"
           GIT_AUTH_ARG=""
           if [ -n "$PAT_CLEAN" ]; then
@@ -211,7 +214,7 @@ jobs:
                 exit 1
               fi
               if [ "$HAS_STORAGE_TOKEN" != "true" ]; then
-                echo "::error::STORAGE_REPO_TOKEN (or TESTER_REPO_TOKEN) secret is required to push to '${APK_STORAGE_REPO}'."
+                echo "::error::STORAGE_REPO_TOKEN secret is required to push to '${APK_STORAGE_REPO}'."
                 exit 1
               fi
               if [ -n "$FOLDER_IN" ] && [ "$FOLDER_IN" = "$APK_STORAGE_REPO" ]; then
@@ -224,7 +227,7 @@ jobs:
 
               # Verify token & repo access immediately during setup
               if ! git -c "$GIT_AUTH_ARG" ls-remote "https://github.com/${APK_STORAGE_REPO}.git" >/dev/null; then
-                echo "::error::Could not access '${APK_STORAGE_REPO}' with STORAGE_REPO_TOKEN/TESTER_REPO_TOKEN."
+                echo "::error::Could not access '${APK_STORAGE_REPO}' with STORAGE_REPO_TOKEN."
                 exit 1
               fi
 
@@ -249,7 +252,7 @@ jobs:
           if [ -n "$KEY_STORAGE_REPO" ] && [ "$KEY_STORAGE_REPO" != "$APK_STORAGE_REPO" ]; then
             if ! git -c "$GIT_AUTH_ARG" ls-remote "https://github.com/${KEY_STORAGE_REPO}.git" >/dev/null; then
               if [ "$KEY_SRC_EXPLICIT" = "true" ]; then
-                echo "::error::Could not access key repo '${KEY_STORAGE_REPO}' with STORAGE_REPO_TOKEN/TESTER_REPO_TOKEN."
+                echo "::error::Could not access key repo '${KEY_STORAGE_REPO}' with STORAGE_REPO_TOKEN."
                 exit 1
               else
                 KEY_STORAGE_REPO=""
@@ -315,7 +318,7 @@ jobs:
         id: keyboot
         if: steps.cfg.outputs.key_storage_repo != '' && steps.cfg.outputs.key_storage_dir != ''
         env:
-          PAT_TOKEN: ${{ secrets.STORAGE_REPO_TOKEN || secrets.TESTER_REPO_TOKEN }}
+          PAT_TOKEN: ${{ secrets.STORAGE_REPO_TOKEN }}
           HAS_KS_SECRET: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
           EXISTING_ACTION: ${{ inputs.existing_secrets_action }}
           KEY_STORAGE_REPO: ${{ steps.cfg.outputs.key_storage_repo }}
@@ -329,6 +332,7 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           export GIT_TERMINAL_PROMPT=0
+          git config --local --unset-all http.https://github.com/.extraheader 2>/dev/null || true
 
           if [ "$HAS_KS_SECRET" = "true" ] && [ "$EXISTING_ACTION" != "Override with key folder" ]; then
             echo "Existing signing secrets detected and option is '${EXISTING_ACTION}' — keeping repo's own secrets untouched."
@@ -498,6 +502,7 @@ jobs:
         run: |
           set -euo pipefail
           export GIT_TERMINAL_PROMPT=0
+          git config --local --unset-all http.https://github.com/.extraheader 2>/dev/null || true
           B64_GH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           echo "::add-mask::$B64_GH"
           GIT_GH_AUTH="http.https://github.com/.extraheader=AUTHORIZATION: basic ${B64_GH}"
@@ -534,7 +539,7 @@ jobs:
       - name: Sync Folder Memory to Other Repo
         if: steps.cfg.outputs.apk_storage_mode == 'other_repo'
         env:
-          PAT_TOKEN: ${{ secrets.STORAGE_REPO_TOKEN || secrets.TESTER_REPO_TOKEN }}
+          PAT_TOKEN: ${{ secrets.STORAGE_REPO_TOKEN }}
           APK_STORAGE_REPO: ${{ steps.cfg.outputs.apk_storage_repo }}
           STORAGE_BRANCH: ${{ steps.cfg.outputs.storage_branch }}
           BASE_ARCHIVE_DIR: ${{ steps.cfg.outputs.base_archive_dir }}
@@ -543,6 +548,7 @@ jobs:
         run: |
           set -euo pipefail
           export GIT_TERMINAL_PROMPT=0
+          git config --local --unset-all http.https://github.com/.extraheader 2>/dev/null || true
           PAT_CLEAN="$(printf '%s' "${PAT_TOKEN:-}" | tr -d '[:space:]')"
           B64_AUTH="$(printf 'x-access-token:%s' "$PAT_CLEAN" | base64 -w0)"
           echo "::add-mask::$B64_AUTH"
