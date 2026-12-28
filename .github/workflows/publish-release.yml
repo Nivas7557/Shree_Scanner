@@ -1,4 +1,4 @@
-name: Publish LumenScan Release
+name: Publish Release
 
 on:
   workflow_dispatch:
@@ -11,6 +11,15 @@ on:
         options:
           - stable
           - beta
+      signing_key_type:
+        description: 'Select Signing Key'
+        required: true
+        type: choice
+        default: 'OFFICIAL'
+        options:
+          - 'OFFICIAL'
+          - 'DEFAULT'
+          - 'AUTO'
       release_notes:
         description: 'Optional release summary / changelog notes'
         required: false
@@ -52,8 +61,12 @@ jobs:
           set -euo pipefail
 
           # Read latest successful main CI build number as the original build suffix
-          ORIG_BUILD="$(gh api "repos/${REPO}/actions/workflows/android-apk.yml/runs?status=success&per_page=1" \
+          ORIG_BUILD="$(gh api "repos/${REPO}/actions/workflows/testing.yml/runs?status=success&per_page=1" \
             --jq '.workflow_runs[0].run_number // empty' 2>/dev/null || true)"
+          if [ -z "$ORIG_BUILD" ]; then
+            ORIG_BUILD="$(gh api "repos/${REPO}/actions/workflows/android-apk.yml/runs?status=success&per_page=1" \
+              --jq '.workflow_runs[0].run_number // empty' 2>/dev/null || true)"
+          fi
           if [ -z "$ORIG_BUILD" ]; then
             ORIG_BUILD="$(git rev-list --count HEAD)"
           fi
@@ -105,7 +118,7 @@ jobs:
             exit 1
           fi
 
-          # Duplicate guard 2: Same channel already released this exact commit SHA
+          # Duplicate guard 2: Same commit already published in this exact channel
           if [ -n "$LAST_SAME_SHA" ] && [ "$LAST_SAME_SHA" = "$COMMIT_SHA" ]; then
             echo "::error::Duplicate release blocked: ${CHANNEL_LABEL} release ${LAST_SAME_TAG} already targets commit ${COMMIT_SHA:0:7}."
             exit 1
@@ -206,14 +219,15 @@ jobs:
           export GIT_TERMINAL_PROMPT=0
           KS_DIR="$HOME/.android/lumenscan-release-keystore"
           mkdir -p "$KS_DIR"
-          KS_FILE="$KS_DIR/lumenscan_release.jks"
-          PASS_FILE="$KS_DIR/lumenscan_release.pass"
+          KS_FILE="$KS_DIR/release_keystore.jks"
+          PASS_FILE="$KS_DIR/release_keystore.pass"
 
           if [ -n "${SECRET_KS_B64:-}" ]; then
             echo "$SECRET_KS_B64" | base64 -d > "$KS_FILE"
             KS_PASS="${SECRET_KS_PASS}"
             KEY_ALIAS="${SECRET_KEY_ALIAS:-lumenscan}"
             KEY_PASS="${SECRET_KEY_PASS:-$SECRET_KS_PASS}"
+            echo "Using release keystore provided via repository secrets."
           else
             PAT_TOKEN="$(printf '%s' "${PAT_TOKEN:-}" | tr -d '[:space:]')"
             if [ -z "$PAT_TOKEN" ]; then
@@ -229,12 +243,85 @@ jobs:
             git -c "$GIT_AUTH_ARG" -C private_apk_repo_ks sparse-checkout init --cone
             git -c "$GIT_AUTH_ARG" -C private_apk_repo_ks sparse-checkout set _signing
             git -c "$GIT_AUTH_ARG" -C private_apk_repo_ks checkout "$PRIVATE_BRANCH"
-            cp private_apk_repo_ks/_signing/lumenscan_release.jks "$KS_FILE"
-            cp private_apk_repo_ks/_signing/lumenscan_release.pass "$PASS_FILE"
+
+            APP_REPO_NAME="$(echo "${GITHUB_REPOSITORY#*/}" | tr '[:upper:]' '[:lower:]' | tr '-' '_')"
+            OFFICIAL_KEY_NAME="${APP_REPO_NAME}_release_official_key"
+            DEFAULT_KEY_NAME="${APP_REPO_NAME}_default_release_key"
+
+            KEY_CHOICE="${{ inputs.signing_key_type || 'OFFICIAL' }}"
+            KEY_CHOICE="$(echo "$KEY_CHOICE" | cut -d' ' -f1 | tr '[:lower:]' '[:upper:]')"
+
+            MATCHED_KS=""
+            MATCHED_PASS=""
+            DETECTED_ALIAS=""
+
+            case "$KEY_CHOICE" in
+              OFFICIAL)
+                if [ -s "private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.pass" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.pass"
+                  DETECTED_ALIAS="${OFFICIAL_KEY_NAME}"
+                  echo "Using OFFICIAL release key (${OFFICIAL_KEY_NAME})."
+                elif [ -s "private_apk_repo_ks/_signing/${APP_REPO_NAME}_release_key.jks" ] && [ -s "private_apk_repo_ks/_signing/${APP_REPO_NAME}_release_key.pass" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/${APP_REPO_NAME}_release_key.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/${APP_REPO_NAME}_release_key.pass"
+                  DETECTED_ALIAS="${APP_REPO_NAME}_release_key"
+                  echo "Using existing ${APP_REPO_NAME}_release_key."
+                else
+                  echo "::error::Selected OFFICIAL signing key '${OFFICIAL_KEY_NAME}.jks' was not found in ${PRIVATE_REPO}/_signing/! Please generate it in your private repo."
+                  exit 1
+                fi
+                ;;
+              DEFAULT)
+                if [ -s "private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.pass" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.pass"
+                  DETECTED_ALIAS="${DEFAULT_KEY_NAME}"
+                  echo "Using DEFAULT release key (${DEFAULT_KEY_NAME})."
+                elif [ -s "private_apk_repo_ks/_signing/lumenscan_release.jks" ] && [ -s "private_apk_repo_ks/_signing/lumenscan_release.pass" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/lumenscan_release.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/lumenscan_release.pass"
+                  DETECTED_ALIAS="lumenscan"
+                  echo "Using legacy release key (lumenscan_release)."
+                else
+                  echo "::error::Selected DEFAULT signing key '${DEFAULT_KEY_NAME}.jks' was not found in ${PRIVATE_REPO}/_signing/."
+                  exit 1
+                fi
+                ;;
+              AUTO|*)
+                if [ -s "private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.pass" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.pass"
+                  DETECTED_ALIAS="${OFFICIAL_KEY_NAME}"
+                  echo "AUTO Mode: Found and using OFFICIAL release key (${OFFICIAL_KEY_NAME})."
+                elif [ -s "private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.pass" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.pass"
+                  DETECTED_ALIAS="${DEFAULT_KEY_NAME}"
+                  echo "AUTO Mode: Using DEFAULT release key (${DEFAULT_KEY_NAME})."
+                elif [ -s "private_apk_repo_ks/_signing/lumenscan_release.jks" ] && [ -s "private_apk_repo_ks/_signing/lumenscan_release.pass" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/lumenscan_release.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/lumenscan_release.pass"
+                  DETECTED_ALIAS="lumenscan"
+                  echo "AUTO Mode: Using legacy release key (lumenscan_release)."
+                elif [ -s "private_apk_repo_ks/_signing/${APP_REPO_NAME}_release_key.jks" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/${APP_REPO_NAME}_release_key.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/${APP_REPO_NAME}_release_key.pass"
+                  DETECTED_ALIAS="${APP_REPO_NAME}_release_key"
+                  echo "AUTO Mode: Using existing ${APP_REPO_NAME}_release_key."
+                else
+                  echo "::error::No signing keystore found in ${PRIVATE_REPO}/_signing/ (neither ${OFFICIAL_KEY_NAME}.jks nor ${DEFAULT_KEY_NAME}.jks)."
+                  exit 1
+                fi
+                ;;
+            esac
+
+            cp "$MATCHED_KS" "$KS_FILE"
+            cp "$MATCHED_PASS" "$PASS_FILE"
             rm -rf private_apk_repo_ks
             KS_PASS="$(tr -d '[:space:]' < "$PASS_FILE")"
-            KEY_ALIAS="lumenscan"
-            KEY_PASS="$KS_PASS"
+            KEY_ALIAS="${SECRET_KEY_ALIAS:-$DETECTED_ALIAS}"
+            KEY_PASS="${SECRET_KEY_PASS:-$KS_PASS}"
           fi
 
           echo "::add-mask::$KS_PASS"
@@ -306,7 +393,11 @@ jobs:
             echo "::error::No valid APK generated."
             exit 1
           fi
-          OUT_APK="${RELEASE_DIR}/LumenScan-${TAG_NAME}.apk"
+
+          APP_NAME_STR="$(sed -n 's/.*<string name="app_name">\([^<]*\)<\/string>.*/\1/p' app/src/main/res/values/strings.xml 2>/dev/null | tr -d ' ' || true)"
+          APP_TITLE="${APP_NAME_STR:-LumenScan}"
+
+          OUT_APK="${RELEASE_DIR}/${APP_TITLE}-${TAG_NAME}.apk"
           cp "$SRC_APK" "$OUT_APK"
           AAPT2="$(find "${ANDROID_HOME}/build-tools" -name "aapt2" | sort -V | tail -n 1 || true)"
           if [ -n "$AAPT2" ]; then
@@ -314,6 +405,7 @@ jobs:
           fi
           echo "apk_path=${OUT_APK}" >> "$GITHUB_OUTPUT"
           echo "apk_size=$(du -h "$OUT_APK" | cut -f1)" >> "$GITHUB_OUTPUT"
+          echo "app_title=${APP_TITLE}" >> "$GITHUB_OUTPUT"
 
       - name: Create & Publish GitHub Release
         env:
@@ -321,7 +413,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag_name }}
-          name: "LumenScan ${{ steps.ver.outputs.tag_name }} (${{ steps.ver.outputs.channel_label }})"
+          name: "${{ steps.apk.outputs.app_title }} ${{ steps.ver.outputs.tag_name }} (${{ steps.ver.outputs.channel_label }})"
           prerelease: ${{ steps.ver.outputs.prerelease }}
           generate_release_notes: true
           target_commitish: ${{ github.sha }}

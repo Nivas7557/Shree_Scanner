@@ -2,13 +2,22 @@
 # - Preserve all existing repository folders and rotated builds in private storage while keeping history bloat-free.
 # - Abort build if private storage clone fails so the persistent signing keystore is never overwritten.
 # - Always re-clone private storage fresh right before force-pushing to prevent race-condition overwrites from other repos.
-name: Build LumenScan Android APK
+name: Testing
 
 on:
   push:
     branches: [ main, master ]
   workflow_dispatch:
     inputs:
+      signing_key_type:
+        description: 'Select Signing Key'
+        required: true
+        type: choice
+        default: 'OFFICIAL'
+        options:
+          - 'OFFICIAL'
+          - 'DEFAULT'
+          - 'AUTO'
       build_all_abis:
         description: 'Build 32-bit (armeabi-v7a) + Universal APKs too (slower)'
         type: boolean
@@ -119,8 +128,8 @@ jobs:
 
           KS_DIR="$HOME/.android/lumenscan-release-keystore"
           mkdir -p "$KS_DIR"
-          KS_FILE="$KS_DIR/lumenscan_release.jks"
-          PASS_FILE="$KS_DIR/lumenscan_release.pass"
+          KS_FILE="$KS_DIR/release_keystore.jks"
+          PASS_FILE="$KS_DIR/release_keystore.pass"
           NEW_KS="false"
 
           PAT_TOKEN="$(printf '%s' "${PAT_TOKEN:-}" | tr -d '[:space:]')"
@@ -163,29 +172,97 @@ jobs:
               fi
             fi
 
-            if [ -s private_apk_repo_ks/_signing/lumenscan_release.jks ] && [ -s private_apk_repo_ks/_signing/lumenscan_release.pass ]; then
-              cp private_apk_repo_ks/_signing/lumenscan_release.jks "$KS_FILE"
-              cp private_apk_repo_ks/_signing/lumenscan_release.pass "$PASS_FILE"
+            APP_REPO_NAME="$(echo "${GITHUB_REPOSITORY#*/}" | tr '[:upper:]' '[:lower:]' | tr '-' '_')"
+            OFFICIAL_KEY_NAME="${APP_REPO_NAME}_release_official_key"
+            DEFAULT_KEY_NAME="${APP_REPO_NAME}_default_release_key"
+
+            KEY_CHOICE="${{ inputs.signing_key_type || 'OFFICIAL' }}"
+            KEY_CHOICE="$(echo "$KEY_CHOICE" | cut -d' ' -f1 | tr '[:lower:]' '[:upper:]')"
+
+            MATCHED_KS=""
+            MATCHED_PASS=""
+            DETECTED_ALIAS=""
+
+            case "$KEY_CHOICE" in
+              OFFICIAL)
+                if [ -s "private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.pass" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.pass"
+                  DETECTED_ALIAS="${OFFICIAL_KEY_NAME}"
+                  echo "Using OFFICIAL release key (${OFFICIAL_KEY_NAME})."
+                elif [ -s "private_apk_repo_ks/_signing/${APP_REPO_NAME}_release_key.jks" ] && [ -s "private_apk_repo_ks/_signing/${APP_REPO_NAME}_release_key.pass" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/${APP_REPO_NAME}_release_key.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/${APP_REPO_NAME}_release_key.pass"
+                  DETECTED_ALIAS="${APP_REPO_NAME}_release_key"
+                  echo "Using existing ${APP_REPO_NAME}_release_key."
+                else
+                  echo "::error::Selected OFFICIAL signing key '${OFFICIAL_KEY_NAME}.jks' was not found in ${PRIVATE_REPO}/_signing/! Please generate it in your private repo."
+                  exit 1
+                fi
+                ;;
+              DEFAULT)
+                if [ -s "private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.pass" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.pass"
+                  DETECTED_ALIAS="${DEFAULT_KEY_NAME}"
+                  echo "Using DEFAULT release key (${DEFAULT_KEY_NAME})."
+                elif [ -s "private_apk_repo_ks/_signing/lumenscan_release.jks" ] && [ -s "private_apk_repo_ks/_signing/lumenscan_release.pass" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/lumenscan_release.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/lumenscan_release.pass"
+                  DETECTED_ALIAS="lumenscan"
+                  echo "Using legacy release key (lumenscan_release)."
+                fi
+                ;;
+              AUTO|*)
+                if [ -s "private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.pass" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.pass"
+                  DETECTED_ALIAS="${OFFICIAL_KEY_NAME}"
+                  echo "AUTO Mode: Found and using OFFICIAL release key (${OFFICIAL_KEY_NAME})."
+                elif [ -s "private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.pass" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.pass"
+                  DETECTED_ALIAS="${DEFAULT_KEY_NAME}"
+                  echo "AUTO Mode: Using DEFAULT release key (${DEFAULT_KEY_NAME})."
+                elif [ -s "private_apk_repo_ks/_signing/lumenscan_release.jks" ] && [ -s "private_apk_repo_ks/_signing/lumenscan_release.pass" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/lumenscan_release.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/lumenscan_release.pass"
+                  DETECTED_ALIAS="lumenscan"
+                  echo "AUTO Mode: Using legacy release key (lumenscan_release)."
+                elif [ -s "private_apk_repo_ks/_signing/${APP_REPO_NAME}_release_key.jks" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/${APP_REPO_NAME}_release_key.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/${APP_REPO_NAME}_release_key.pass"
+                  DETECTED_ALIAS="${APP_REPO_NAME}_release_key"
+                  echo "AUTO Mode: Using existing ${APP_REPO_NAME}_release_key."
+                fi
+                ;;
+            esac
+
+            if [ -n "$MATCHED_KS" ]; then
+              cp "$MATCHED_KS" "$KS_FILE"
+              cp "$MATCHED_PASS" "$PASS_FILE"
               KS_PASS="$(tr -d '[:space:]' < "$PASS_FILE")"
-              echo "Restored persistent LumenScan release keystore from private storage."
+              KEY_ALIAS="${SECRET_KEY_ALIAS:-$DETECTED_ALIAS}"
+              KEY_PASS="${SECRET_KEY_PASS:-$KS_PASS}"
+              echo "Restored persistent release keystore from private storage (${MATCHED_KS}, alias: ${KEY_ALIAS})."
             else
               KS_PASS="$(openssl rand -hex 16)"
               printf '%s' "$KS_PASS" > "$PASS_FILE"
+              KEY_ALIAS="${SECRET_KEY_ALIAS:-$DEFAULT_KEY_NAME}"
+              KEY_PASS="$KS_PASS"
               keytool -genkeypair -v \
                 -keystore "$KS_FILE" \
                 -storepass "$KS_PASS" \
-                -alias lumenscan \
+                -alias "$KEY_ALIAS" \
                 -keypass "$KS_PASS" \
                 -keyalg RSA \
                 -keysize 2048 \
                 -validity 10000 \
-                -dname "CN=LumenScan, OU=Mobile, O=LumenScan, L=IN, S=AP, C=IN" >/dev/null 2>&1
+                -dname "CN=${APP_REPO_NAME}, OU=Mobile, O=${APP_REPO_NAME}, L=IN, S=AP, C=IN" >/dev/null 2>&1
               NEW_KS="true"
-              echo "Generated new persistent LumenScan release keystore (will be saved to private storage after APK verification)."
+              echo "Generated new default persistent ${DEFAULT_KEY_NAME} release keystore (will be saved to private storage _signing/ folder)."
             fi
             rm -rf private_apk_repo_ks
-            KEY_ALIAS="lumenscan"
-            KEY_PASS="$KS_PASS"
           fi
 
           echo "::add-mask::$KS_PASS"
@@ -219,76 +296,55 @@ jobs:
           MAJOR=$((RUN_NUM / 100))
           MINOR=$(((RUN_NUM / 10) % 10))
           PATCH=$((RUN_NUM % 10))
-          VER="${MAJOR}.${MINOR}.${PATCH}"
-          echo "dt=$STAMP" >> "$GITHUB_OUTPUT"
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
-          echo "APP_VERSION_NAME=$VER" >> "$GITHUB_ENV"
-          echo "Building LumenScan v${VER} (versionCode=${RUN_NUM}, IST=${STAMP})"
+          VERSION="${MAJOR}.${MINOR}.${PATCH}"
+          echo "dt=${STAMP}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "APP_VERSION_NAME=${VERSION}" >> "$GITHUB_ENV"
+          echo "APP_VERSION_CODE=${RUN_NUM}" >> "$GITHUB_ENV"
 
-          CHANGELOG_TEXT="$(git log -n 6 --no-merges --pretty=format:'• %s' 2>/dev/null || true)"
-          if [ -z "${CHANGELOG_TEXT// }" ]; then
-            CHANGELOG_TEXT="• Latest CI build improvements"
-          fi
-          {
-            echo "BUILD_CHANGELOG<<EOF_CI_CHANGELOG_${GITHUB_RUN_ID}"
-            printf '%s\n' "$CHANGELOG_TEXT"
-            echo "EOF_CI_CHANGELOG_${GITHUB_RUN_ID}"
-          } >> "$GITHUB_ENV"
-
-      - name: Build Fast Release APK
+      - name: Build Signed Release APK
         env:
           BUILD_ALL_ABIS: ${{ inputs.build_all_abis || 'false' }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           REPORT_WEBHOOK_URL: ${{ secrets.REPORT_WEBHOOK_URL || '' }}
         run: gradle assembleRelease --build-cache --parallel --no-daemon --stacktrace
 
-      - name: Verify and Parse Generated APK
+      - name: Locate, Verify & Package Built APK
         id: verify_apk
         run: |
           set -euo pipefail
           RELEASE_DIR="app/build/outputs/apk/release"
-          APK_PATH=""
+
+          SRC_APK=""
           if [ -f "${RELEASE_DIR}/app-universal-release.apk" ]; then
-            APK_PATH="${RELEASE_DIR}/app-universal-release.apk"
+            SRC_APK="${RELEASE_DIR}/app-universal-release.apk"
           elif [ -f "${RELEASE_DIR}/app-release.apk" ]; then
-            APK_PATH="${RELEASE_DIR}/app-release.apk"
+            SRC_APK="${RELEASE_DIR}/app-release.apk"
           else
-            APK_PATH="$(find "${RELEASE_DIR}" -maxdepth 1 -name '*.apk' | sort | head -n 1 || true)"
+            SRC_APK="$(find "${RELEASE_DIR}" -maxdepth 1 -name '*.apk' | sort | head -n 1 || true)"
           fi
 
-          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
-            echo "::error::Build finished, but no Release APK file was generated! Existing APKs were NOT touched."
-            echo "### ❌ Build Failed: No APK Generated" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          if [ ! -s "$APK_PATH" ]; then
-            echo "::error::Generated APK is empty (0 bytes)! Existing APKs were NOT touched."
-            echo "### ❌ Build Failed: Empty APK File" >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$SRC_APK" ] || [ ! -s "$SRC_APK" ]; then
+            echo "::error::No valid APK generated in ${RELEASE_DIR}."
             exit 1
           fi
 
           AAPT2="$(find "${ANDROID_HOME}/build-tools" -name "aapt2" | sort -V | tail -n 1 || true)"
           if [ -n "$AAPT2" ]; then
-            if ! "$AAPT2" dump badging "$APK_PATH" > /dev/null 2>&1; then
-              echo "::error::APK Parse Failed! Existing APKs were NOT replaced."
-              echo "### ❌ APK Parse Error: Corrupt Package" >> "$GITHUB_STEP_SUMMARY"
-              exit 1
-            fi
+            "$AAPT2" dump badging "$SRC_APK" >/dev/null
           fi
 
-          APK_SIZE="$(du -h "$APK_PATH" | cut -f1)"
-          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
-          echo "apk_size=$APK_SIZE" >> "$GITHUB_OUTPUT"
-          echo "::notice::Release APK verified and parsed successfully: ${APK_PATH} (${APK_SIZE})"
+          APP_SIZE="$(du -h "$SRC_APK" | cut -f1)"
+          echo "apk_path=${SRC_APK}" >> "$GITHUB_OUTPUT"
+          echo "apk_size=${APP_SIZE}" >> "$GITHUB_OUTPUT"
 
-      # Fresh re-clone right before rotating & force-pushing prevents race conditions with other repos sharing private storage.
-      - name: Rotate and Push APK to Private Storage Repo
+      - name: Rotate & Upload APK to Private Storage Repo
         env:
-          MAIN_MAX_BUILDS: 4
-          OTHER_MAX_BUILDS: 6
           PAT_TOKEN: ${{ secrets.TESTER_REPO_TOKEN }}
           PRIVATE_REPO: 'Nivas7557/My_Generated_Apks'
           PRIVATE_BRANCH: 'main'
+          MAIN_MAX_BUILDS: 3
+          OTHER_MAX_BUILDS: 1
           DT: ${{ steps.meta.outputs.dt }}
           APP_VER: ${{ steps.meta.outputs.version }}
           APK_PATH: ${{ steps.verify_apk.outputs.apk_path }}
@@ -336,13 +392,18 @@ jobs:
             fi
           fi
 
-          # Persist newly generated LumenScan release keystore only if remote does not already have one
-          if [ "$NEW_KEYSTORE" = "true" ] && [ ! -s private_apk_repo/_signing/lumenscan_release.jks ]; then
+          # Persist newly generated default release keystore to private storage _signing/ only if remote does not already have one
+          APP_REPO_NAME="$(echo "${GITHUB_REPOSITORY#*/}" | tr '[:upper:]' '[:lower:]' | tr '-' '_')"
+          DEFAULT_KEY_NAME="${APP_REPO_NAME}_default_release_key"
+          if [ "$NEW_KEYSTORE" = "true" ] && [ ! -s "private_apk_repo/_signing/${DEFAULT_KEY_NAME}.jks" ]; then
             mkdir -p private_apk_repo/_signing
-            cp "$RELEASE_KEYSTORE_PATH" private_apk_repo/_signing/lumenscan_release.jks
-            cp "$KS_PASS_FILE" private_apk_repo/_signing/lumenscan_release.pass
-            echo "Saved new persistent LumenScan release keystore to _signing/."
+            cp "$RELEASE_KEYSTORE_PATH" "private_apk_repo/_signing/${DEFAULT_KEY_NAME}.jks"
+            cp "$KS_PASS_FILE" "private_apk_repo/_signing/${DEFAULT_KEY_NAME}.pass"
+            echo "Saved new default persistent ${DEFAULT_KEY_NAME} release keystore to _signing/ in private storage repo."
           fi
+
+          APP_NAME_STR="$(sed -n 's/.*<string name="app_name">\([^<]*\)<\/string>.*/\1/p' app/src/main/res/values/strings.xml 2>/dev/null | tr -d ' ' || true)"
+          APP_TITLE="${APP_NAME_STR:-LumenScan}"
 
           mkdir -p "private_apk_repo/${TARGET_FOLDER}"
           (
@@ -350,8 +411,8 @@ jobs:
             cd "private_apk_repo/${TARGET_FOLDER}"
             OLDEST=$((MAX_BUILDS - 1))
 
-            for f in LumenScan_old_*.apk; do
-              num="$(printf '%s' "$f" | sed -n 's/^LumenScan_old_\([0-9]\+\)_.*\.apk$/\1/p')"
+            for f in ${APP_TITLE}_old_*.apk; do
+              num="$(printf '%s' "$f" | sed -n "s/^${APP_TITLE}_old_\\([0-9]\\+\\)_.*\\.apk$/\\1/p")"
               if [ -n "$num" ] && [ "$num" -ge "$OLDEST" ]; then
                 rm -f "$f"
               fi
@@ -359,21 +420,21 @@ jobs:
 
             for ((i=OLDEST-1; i>=1; i--)); do
               next=$((i + 1))
-              for f in LumenScan_old_${i}_*.apk; do
-                mv "$f" "${f/LumenScan_old_${i}_/LumenScan_old_${next}_}"
+              for f in ${APP_TITLE}_old_${i}_*.apk; do
+                mv "$f" "${f/${APP_TITLE}_old_${i}_/${APP_TITLE}_old_${next}_}"
               done
             done
 
             if [ "$OLDEST" -ge 1 ]; then
-              for f in LumenScan_new_*.apk; do
-                mv "$f" "${f/LumenScan_new_/LumenScan_old_1_}"
+              for f in ${APP_TITLE}_new_*.apk; do
+                mv "$f" "${f/${APP_TITLE}_new_/${APP_TITLE}_old_1_}"
               done
             else
-              rm -f LumenScan_new_*.apk
+              rm -f ${APP_TITLE}_new_*.apk
             fi
           )
 
-          NEW_FILENAME="LumenScan_new_v${APP_VER}_${DT}.apk"
+          NEW_FILENAME="${APP_TITLE}_new_v${APP_VER}_${DT}.apk"
           cp "$APK_PATH" "private_apk_repo/${TARGET_FOLDER}/${NEW_FILENAME}"
 
           cd private_apk_repo
@@ -385,7 +446,7 @@ jobs:
           git -c "$GIT_AUTH_ARG" push -f origin temp_clean_branch:"$PRIVATE_BRANCH"
 
           {
-            echo "### ✅ LumenScan Release APK Built, Verified & Saved"
+            echo "### ✅ ${APP_TITLE} Release APK Built, Verified & Saved"
             echo "- **Version:** \`v${APP_VER}\`"
             echo "- **Private Repo:** \`${PRIVATE_REPO}\`"
             echo "- **Target Folder:** \`${TARGET_FOLDER}/\`"
@@ -398,6 +459,6 @@ jobs:
       - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LumenScan-release-apk-v${{ env.APP_VERSION_NAME }}
+          name: ${{ steps.meta.outputs.version }}-release-apk
           path: app/build/outputs/apk/release/*.apk
           compression-level: 0
