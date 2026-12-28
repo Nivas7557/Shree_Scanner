@@ -1,8 +1,7 @@
-# Clean Smart-Auto Release Publishing Workflow (official keys only, zero install conflicts, auto-changelog).
+# Ultra-clean Official Release Publishing workflow (2 inputs for mobile, all 3 ABIs, auto changelog).
+# - Storage repo, folders, and new-key backup are configured once in 'Setup Storage' (setup-storage.yml).
+# - Uses the EXACT SAME Official Release Key as testing.yml (zero install conflicts across test/beta/stable).
 # - Builds ALL 3 ABIs by default (arm64-v8a, armeabi-v7a, universal).
-# - Signing: Uses the EXACT SAME Official Release Key as testing.yml (from Secrets, Storage Repo, or generated once).
-# - Auto-Changelog: Automatically compiles git commit history from previous release tag into bullet points.
-# - Storage: Can save to Other Repo, Own Repo, or GitHub Releases only with sticky folder memory.
 name: Publish Release
 
 on:
@@ -16,60 +15,13 @@ on:
         options:
           - 'beta'
           - 'stable'
-      abi_mode:
-        description: 'APK variants (ABIs)'
-        required: true
-        type: choice
-        default: 'All 3 (v8 + v7 + universal)'
-        options:
-          - 'All 3 (v8 + v7 + universal)'
-          - 'v8 only (fast)'
-      save_target:
-        description: 'Where to save / publish release APK(s)'
-        required: true
-        type: choice
-        default: 'Auto (Keep Last + GH Release)'
-        options:
-          - 'Auto (Keep Last + GH Release)'
-          - 'Other Repo + GH Release'
-          - 'Own Repo + GH Release'
-          - 'Other Repo Only'
-          - 'Own Repo Only'
-          - 'GH Release Only'
-          - 'Artifacts Only'
-      save_folder:
-        description: 'Destination folder (stays locked after first choice)'
-        required: true
-        type: choice
-        default: 'Auto (Keep Last Folder)'
-        options:
-          - 'Auto (Keep Last Folder)'
-          - 'release/beta'
-          - 'release/stable'
-          - 'release'
-          - 'archive'
-          - 'Set New Custom Folder'
-      new_folder_path:
-        description: 'New folder path (only for Set New Custom Folder, e.g. releases/v1)'
+      build_all_abis:
+        description: 'Generate all 3 variants (v7, v8, universal)'
         required: false
-        type: string
-        default: ''
-      key_backup_target:
-        description: 'Where to backup newly generated official key (if none existed)'
-        required: true
-        type: choice
-        default: 'Auto (Storage Repo if set, else Artifact)'
-        options:
-          - 'Auto (Storage Repo if set, else Artifact)'
-          - 'Private Storage Repo'
-          - 'Download as Zip Artifact'
-      other_repo:
-        description: 'Other repo owner/repo (optional; blank keeps last or STORAGE_REPO var)'
-        required: false
-        type: string
-        default: ''
+        type: boolean
+        default: true
       release_notes:
-        description: 'Optional custom release notes (leave blank for 100% automated git changelog)'
+        description: 'Notes (optional — blank = auto changelog)'
         required: false
         type: string
         default: ''
@@ -93,24 +45,19 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Restore Sticky Release Storage Memory
+      - name: Restore Sticky Storage Config Cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.apk-storage-cache
-          key: apk-storage-state-release-exact-${{ github.run_id }}-${{ github.run_attempt }}
+          key: apk-storage-config-exact-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            apk-storage-state-release-
+            apk-storage-config-
 
-      - name: Resolve Smart-Auto Release Configuration
+      - name: Resolve Saved Storage & Release Config
         id: cfg
         env:
           IN_CHANNEL: ${{ inputs.channel }}
-          IN_ABI_MODE: ${{ inputs.abi_mode }}
-          IN_SAVE_TARGET: ${{ inputs.save_target }}
-          IN_SAVE_FOLDER: ${{ inputs.save_folder }}
-          IN_NEW_FOLDER_PATH: ${{ inputs.new_folder_path }}
-          IN_KEY_BACKUP_TARGET: ${{ inputs.key_backup_target }}
-          IN_OTHER_REPO: ${{ inputs.other_repo }}
+          IN_BUILD_ALL_ABIS: ${{ inputs.build_all_abis }}
           VAR_STORAGE_REPO: ${{ vars.STORAGE_REPO }}
           VAR_STORAGE_DIR: ${{ vars.STORAGE_DIR }}
           VAR_STORAGE_BRANCH: ${{ vars.STORAGE_BRANCH }}
@@ -125,7 +72,6 @@ jobs:
           clean_rel_path() {
             printf '%s' "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s#^/*##; s#/*$##'
           }
-
           validate_folder_path() {
             local p="$1" label="$2"
             if [ -z "$p" ] || [ "$p" = "." ]; then
@@ -133,9 +79,13 @@ jobs:
               exit 1
             fi
             if printf '%s' "$p" | grep -Eq '(^|/)\.\.(/|$)|(^|/)\.git(/|$)|(^|/)\.github(/|$)|[^A-Za-z0-9._/-]'; then
-              echo "::error::Invalid ${label} '${p}'. Allowed: letters, numbers, '.', '_', '-', '/'. Cannot contain '..', '.git', or '.github'."
+              echo "::error::Invalid ${label} '${p}'."
               exit 1
             fi
+          }
+          read_kv() {
+            local file="$1" key="$2"
+            [ -s "$file" ] && sed -n "s/^${key}=//p" "$file" | head -n 1 || true
           }
 
           APP_REPO_NAME="$(printf '%s' "${REPO_FULL#*/}" | tr '[:upper:]' '[:lower:]' | tr '-' '_' | tr -cd 'a-z0-9_')"
@@ -144,7 +94,6 @@ jobs:
           SAFE_BRANCH="${SAFE_BRANCH:-main}"
 
           VAR_REPO_CLEAN="$(printf '%s' "${VAR_STORAGE_REPO:-}" | tr -d '[:space:]')"
-          IN_REPO_CLEAN="$(printf '%s' "${IN_OTHER_REPO:-}" | tr -d '[:space:]')"
           STORAGE_DIR="$(clean_rel_path "${VAR_STORAGE_DIR:-_signing}")"
           STORAGE_DIR="${STORAGE_DIR:-_signing}"
           STORAGE_BRANCH="$(printf '%s' "${VAR_STORAGE_BRANCH:-main}" | tr -d '[:space:]')"
@@ -154,104 +103,63 @@ jobs:
 
           validate_folder_path "$STORAGE_DIR" "STORAGE_DIR variable"
           validate_folder_path "$BASE_ARCHIVE_DIR" "APK_STORAGE_DIR variable"
+          if [ -n "$VAR_REPO_CLEAN" ] && ! printf '%s' "$VAR_REPO_CLEAN" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
+            echo "::error::Invalid STORAGE_REPO variable '${VAR_REPO_CLEAN}'."
+            exit 1
+          fi
           if ! printf '%s' "$STORAGE_BRANCH" | grep -Eq '^[A-Za-z0-9._/-]+$'; then
             echo "::error::Invalid STORAGE_BRANCH variable '${STORAGE_BRANCH}'."
             exit 1
           fi
-          if [ -n "$VAR_REPO_CLEAN" ] && ! printf '%s' "$VAR_REPO_CLEAN" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
-            echo "::error::Invalid STORAGE_REPO variable '${VAR_REPO_CLEAN}'. Expected owner/repo."
-            exit 1
-          fi
-          if [ -n "$IN_REPO_CLEAN" ] && ! printf '%s' "$IN_REPO_CLEAN" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
-            echo "::error::Invalid other_repo input '${IN_REPO_CLEAN}'. Expected owner/repo."
-            exit 1
-          fi
 
           CHANNEL="$(printf '%s' "${IN_CHANNEL:-beta}" | tr '[:upper:]' '[:lower:]')"
-          BUILD_TARGET="official"
-
-          if [ "${IN_ABI_MODE:-All 3 (v8 + v7 + universal)}" = "All 3 (v8 + v7 + universal)" ]; then
-            BUILD_ALL_ABIS="true"
-          else
+          if [ "${IN_BUILD_ALL_ABIS:-true}" = "false" ]; then
             BUILD_ALL_ABIS="false"
+          else
+            BUILD_ALL_ABIS="true"
           fi
+          WANT_RELEASE="true"
 
-          SAVE_TARGET="${IN_SAVE_TARGET:-Auto (Keep Last + GH Release)}"
-          SAVE_FOLDER="${IN_SAVE_FOLDER:-Auto (Keep Last Folder)}"
-          NEW_FOLDER_CLEAN="$(clean_rel_path "${IN_NEW_FOLDER_PATH:-}")"
-          KEY_BACKUP_CHOICE="${IN_KEY_BACKUP_TARGET:-Auto (Storage Repo if set, else Artifact)}"
+          OWN_CFG=".apk-storage/config.env"
+          CACHE_CFG="$HOME/.apk-storage-cache/config.env"
 
-          CACHE_STATE_FILE="$HOME/.apk-storage-cache/state_release.env"
-          OWN_STATE_FILE=".apk-storage/state_release.env"
-          read_kv() {
-            local file="$1" key="$2"
-            [ -s "$file" ] && sed -n "s/^${key}=//p" "$file" | head -n 1 || true
-          }
+          CFG_MODE="$(read_kv "$OWN_CFG" "APK_STORAGE_MODE")"
+          CFG_REPO="$(read_kv "$OWN_CFG" "APK_STORAGE_REPO")"
+          CFG_FOLDER="$(read_kv "$OWN_CFG" "RELEASE_FOLDER")"
+          CFG_KEY_BACKUP="$(read_kv "$OWN_CFG" "KEY_BACKUP_MODE")"
 
-          CACHED_MODE="$(read_kv "$CACHE_STATE_FILE" "LAST_MODE")"
-          CACHED_OTHER_REPO="$(read_kv "$CACHE_STATE_FILE" "LAST_OTHER_REPO")"
-          CACHED_FOLDER="$(read_kv "$CACHE_STATE_FILE" "LAST_FOLDER")"
-          OWN_SAVED_MODE="$(read_kv "$OWN_STATE_FILE" "LAST_MODE")"
-          OWN_SAVED_FOLDER="$(read_kv "$OWN_STATE_FILE" "LAST_FOLDER")"
+          [ -z "$CFG_MODE" ] && CFG_MODE="$(read_kv "$CACHE_CFG" "APK_STORAGE_MODE")"
+          [ -z "$CFG_REPO" ] && CFG_REPO="$(read_kv "$CACHE_CFG" "APK_STORAGE_REPO")"
+          [ -z "$CFG_FOLDER" ] && CFG_FOLDER="$(read_kv "$CACHE_CFG" "RELEASE_FOLDER")"
+          [ -z "$CFG_KEY_BACKUP" ] && CFG_KEY_BACKUP="$(read_kv "$CACHE_CFG" "KEY_BACKUP_MODE")"
 
-          if [ -n "$CACHED_OTHER_REPO" ] && ! printf '%s' "$CACHED_OTHER_REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
-            CACHED_OTHER_REPO=""
-          fi
-
-          if [ -n "$IN_REPO_CLEAN" ] && [ "$SAVE_TARGET" = "Auto (Keep Last + GH Release)" ]; then
-            SAVE_TARGET="Other Repo + GH Release"
+          if [ -n "$CFG_REPO" ] && ! printf '%s' "$CFG_REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
+            CFG_REPO=""
           fi
 
           APK_STORAGE_MODE="none"
           APK_STORAGE_REPO=""
-          WANT_RELEASE="false"
-          WANT_ARTIFACT="false"
 
-          case "$SAVE_TARGET" in
-            "Other Repo + GH Release")
-              WANT_RELEASE="true"
-              APK_STORAGE_MODE="other_repo"
-              APK_STORAGE_REPO="${IN_REPO_CLEAN:-${CACHED_OTHER_REPO:-$VAR_REPO_CLEAN}}"
-              if [ -z "$APK_STORAGE_REPO" ] || [ "$HAS_STORAGE_TOKEN" != "true" ]; then
-                echo "::error::'Other Repo + GH Release' selected, but repo (other_repo input / STORAGE_REPO var) or STORAGE_REPO_TOKEN/TESTER_REPO_TOKEN secret is missing."
-                exit 1
-              fi
-              ;;
-            "Own Repo + GH Release")
-              WANT_RELEASE="true"
+          case "${CFG_MODE:-}" in
+            "own_repo")
               APK_STORAGE_MODE="own_repo"
               ;;
-            "Other Repo Only")
-              APK_STORAGE_MODE="other_repo"
-              APK_STORAGE_REPO="${IN_REPO_CLEAN:-${CACHED_OTHER_REPO:-$VAR_REPO_CLEAN}}"
-              if [ -z "$APK_STORAGE_REPO" ] || [ "$HAS_STORAGE_TOKEN" != "true" ]; then
-                echo "::error::'Other Repo Only' selected, but repo (other_repo input / STORAGE_REPO var) or STORAGE_REPO_TOKEN/TESTER_REPO_TOKEN secret is missing."
-                exit 1
+            "other_repo")
+              APK_STORAGE_REPO="${CFG_REPO:-$VAR_REPO_CLEAN}"
+              if [ -n "$APK_STORAGE_REPO" ] && [ "$HAS_STORAGE_TOKEN" = "true" ]; then
+                APK_STORAGE_MODE="other_repo"
+              else
+                echo "::warning::Saved target is 'other_repo', but repo or STORAGE_REPO_TOKEN is missing. Publishing GitHub Release only."
+                APK_STORAGE_MODE="none"
               fi
               ;;
-            "Own Repo Only")
-              APK_STORAGE_MODE="own_repo"
-              ;;
-            "GH Release Only")
-              WANT_RELEASE="true"
-              APK_STORAGE_MODE="none"
-              ;;
-            "Artifacts Only")
-              WANT_ARTIFACT="true"
+            "none")
               APK_STORAGE_MODE="none"
               ;;
             *)
-              WANT_RELEASE="true"
-              if [ "$CACHED_MODE" = "own_repo" ]; then
-                APK_STORAGE_MODE="own_repo"
-              elif [ "$CACHED_MODE" = "other_repo" ] && [ "$HAS_STORAGE_TOKEN" = "true" ] && [ -n "${CACHED_OTHER_REPO:-$VAR_REPO_CLEAN}" ]; then
-                APK_STORAGE_MODE="other_repo"
-                APK_STORAGE_REPO="${CACHED_OTHER_REPO:-$VAR_REPO_CLEAN}"
-              elif [ -n "$VAR_REPO_CLEAN" ] && [ "$HAS_STORAGE_TOKEN" = "true" ]; then
+              if [ -n "$VAR_REPO_CLEAN" ] && [ "$HAS_STORAGE_TOKEN" = "true" ]; then
                 APK_STORAGE_MODE="other_repo"
                 APK_STORAGE_REPO="$VAR_REPO_CLEAN"
-              elif [ "$OWN_SAVED_MODE" = "own_repo" ] || [ -n "$OWN_SAVED_FOLDER" ]; then
-                APK_STORAGE_MODE="own_repo"
               else
                 APK_STORAGE_MODE="own_repo"
               fi
@@ -267,94 +175,61 @@ jobs:
             fi
           fi
 
-          FOLDER_MODE="auto"
-          TARGET_ARCHIVE_DIR=""
-          if [ "$SAVE_FOLDER" = "Set New Custom Folder" ]; then
-            if [ -z "$NEW_FOLDER_CLEAN" ]; then
-              echo "::error::'Set New Custom Folder' selected, but new_folder_path is empty. Enter a folder path like 'releases/v1'."
-              exit 1
-            fi
-            validate_folder_path "$NEW_FOLDER_CLEAN" "new_folder_path"
-            FOLDER_MODE="custom"
-            TARGET_ARCHIVE_DIR="$NEW_FOLDER_CLEAN"
-          elif [ -n "$NEW_FOLDER_CLEAN" ] && [ "$SAVE_FOLDER" = "Auto (Keep Last Folder)" ]; then
-            validate_folder_path "$NEW_FOLDER_CLEAN" "new_folder_path"
-            FOLDER_MODE="custom"
-            TARGET_ARCHIVE_DIR="$NEW_FOLDER_CLEAN"
-          elif [ "$SAVE_FOLDER" = "Auto (Keep Last Folder)" ]; then
-            FOLDER_MODE="auto"
-            if [ "$APK_STORAGE_MODE" = "own_repo" ]; then
-              if [ -n "$OWN_SAVED_FOLDER" ]; then
-                validate_folder_path "$OWN_SAVED_FOLDER" "saved own-repo folder"
-                TARGET_ARCHIVE_DIR="$OWN_SAVED_FOLDER"
-              elif [ -n "$CACHED_FOLDER" ] && [ "$CACHED_MODE" = "own_repo" ]; then
-                validate_folder_path "$CACHED_FOLDER" "cached folder"
-                TARGET_ARCHIVE_DIR="$CACHED_FOLDER"
-              else
-                TARGET_ARCHIVE_DIR="apks/release/${CHANNEL}"
-              fi
-            elif [ "$APK_STORAGE_MODE" = "other_repo" ]; then
-              if [ -n "$CACHED_FOLDER" ] && [ "$CACHED_MODE" = "other_repo" ]; then
-                validate_folder_path "$CACHED_FOLDER" "cached folder"
-                TARGET_ARCHIVE_DIR="$CACHED_FOLDER"
-              else
-                TARGET_ARCHIVE_DIR="${BASE_ARCHIVE_DIR}/release/${CHANNEL}"
-              fi
+          append_channel() {
+            local base="$1"
+            case "$base" in
+              */beta|*/stable|beta|stable) printf '%s' "$base" ;;
+              *) printf '%s/%s' "$base" "$CHANNEL" ;;
+            esac
+          }
+
+          CFG_FOLDER="$(clean_rel_path "${CFG_FOLDER:-}")"
+          if [ "$APK_STORAGE_MODE" = "other_repo" ]; then
+            if [ -n "$CFG_FOLDER" ] && [ "$CFG_FOLDER" != "github_release" ]; then
+              validate_folder_path "$CFG_FOLDER" "RELEASE_FOLDER"
+              TARGET_ARCHIVE_DIR="$(append_channel "$CFG_FOLDER")"
             else
-              TARGET_ARCHIVE_DIR="none"
+              TARGET_ARCHIVE_DIR="${BASE_ARCHIVE_DIR}/release/${CHANNEL}"
+            fi
+          elif [ "$APK_STORAGE_MODE" = "own_repo" ]; then
+            if [ -n "$CFG_FOLDER" ] && [ "$CFG_FOLDER" != "github_release" ]; then
+              validate_folder_path "$CFG_FOLDER" "RELEASE_FOLDER"
+              TARGET_ARCHIVE_DIR="$(append_channel "$CFG_FOLDER")"
+            else
+              TARGET_ARCHIVE_DIR="apks/release/${CHANNEL}"
             fi
           else
-            FOLDER_MODE="preset"
-            if [ "$APK_STORAGE_MODE" = "own_repo" ]; then
-              case "$SAVE_FOLDER" in
-                "release/beta")   TARGET_ARCHIVE_DIR="apks/release/beta" ;;
-                "release/stable") TARGET_ARCHIVE_DIR="apks/release/stable" ;;
-                "release")        TARGET_ARCHIVE_DIR="apks/release" ;;
-                "archive")        TARGET_ARCHIVE_DIR="apks/archive/${CHANNEL}" ;;
-                *)                TARGET_ARCHIVE_DIR="apks/release/${CHANNEL}" ;;
-              esac
-            else
-              case "$SAVE_FOLDER" in
-                "release/beta")   TARGET_ARCHIVE_DIR="${BASE_ARCHIVE_DIR}/release/beta" ;;
-                "release/stable") TARGET_ARCHIVE_DIR="${BASE_ARCHIVE_DIR}/release/stable" ;;
-                "release")        TARGET_ARCHIVE_DIR="${BASE_ARCHIVE_DIR}/release" ;;
-                "archive")        TARGET_ARCHIVE_DIR="${BASE_ARCHIVE_DIR}/archive/${CHANNEL}" ;;
-                *)                TARGET_ARCHIVE_DIR="${BASE_ARCHIVE_DIR}/release/${CHANNEL}" ;;
-              esac
-            fi
+            TARGET_ARCHIVE_DIR="github_release"
           fi
 
+          KEY_BACKUP_MODE="${CFG_KEY_BACKUP:-auto}"
           RAW_KEY_NAME="$(printf '%s' "${VAR_KEY_NAME:-}" | tr -d '[:space:]')"
           RAW_KEY_NAME="${RAW_KEY_NAME%.jks}"
           if [ -n "$RAW_KEY_NAME" ] && ! printf '%s' "$RAW_KEY_NAME" | grep -Eq '^[A-Za-z0-9._-]+$'; then
             echo "::error::Invalid SIGNING_KEY_NAME variable '${RAW_KEY_NAME}'."
             exit 1
           fi
-
           EFFECTIVE_KEY_NAME="${RAW_KEY_NAME:-${APP_REPO_NAME}_official_key}"
 
           {
             echo "app_repo_name=${APP_REPO_NAME}"
             echo "channel=${CHANNEL}"
-            echo "build_target=${BUILD_TARGET}"
             echo "build_all_abis=${BUILD_ALL_ABIS}"
-            echo "save_target=${SAVE_TARGET}"
             echo "apk_storage_mode=${APK_STORAGE_MODE}"
             echo "apk_storage_repo=${APK_STORAGE_REPO}"
             echo "key_storage_repo=${KEY_STORAGE_REPO}"
-            echo "key_backup_choice=${KEY_BACKUP_CHOICE}"
-            echo "folder_mode=${FOLDER_MODE}"
+            echo "key_backup_mode=${KEY_BACKUP_MODE}"
             echo "want_release=${WANT_RELEASE}"
-            echo "want_artifact=${WANT_ARTIFACT}"
             echo "storage_dir=${STORAGE_DIR}"
             echo "storage_branch=${STORAGE_BRANCH}"
             echo "base_archive_dir=${BASE_ARCHIVE_DIR}"
             echo "target_archive_dir=${TARGET_ARCHIVE_DIR}"
             echo "custom_key_name=${RAW_KEY_NAME}"
             echo "effective_key_name=${EFFECTIVE_KEY_NAME}"
+            echo "has_saved_folder=$([ -n "$CFG_FOLDER" ] && echo true || echo false)"
           } >> "$GITHUB_OUTPUT"
 
-          echo "Release config: channel=${CHANNEL}, all_abis=${BUILD_ALL_ABIS}, apk_storage=${APK_STORAGE_MODE} (${APK_STORAGE_REPO:-own}/${TARGET_ARCHIVE_DIR}), key_repo=${KEY_STORAGE_REPO:-<none>}, folder_mode=${FOLDER_MODE}, gh_release=${WANT_RELEASE}, artifact=${WANT_ARTIFACT}"
+          echo "Release Config: channel=${CHANNEL}, all_abis=${BUILD_ALL_ABIS}, storage=${APK_STORAGE_MODE} (${APK_STORAGE_REPO:-own}/${TARGET_ARCHIVE_DIR}), key_repo=${KEY_STORAGE_REPO:-<none>}, key_backup=${KEY_BACKUP_MODE}"
 
       - name: Compute Independent Stable/Beta Version & Prevent Duplicates
         id: ver
@@ -510,7 +385,7 @@ jobs:
           path: app/.cxx
           key: lumenscan-cxx-${{ env.ANDROID_NDK_VERSION }}-${{ env.ANDROID_CMAKE_VERSION }}-${{ steps.cfg.outputs.build_all_abis }}-${{ hashFiles('app/src/main/cpp/**') }}
 
-      - name: Resolve Official Signing Key, Sticky Folder & Verify Continuity
+      - name: Resolve Official Signing Key & Verify Continuity
         id: keystore
         env:
           PAT_TOKEN: ${{ secrets.STORAGE_REPO_TOKEN || secrets.TESTER_REPO_TOKEN }}
@@ -521,12 +396,11 @@ jobs:
           REPO_FULL: ${{ github.repository }}
           APP_REPO_NAME: ${{ steps.cfg.outputs.app_repo_name }}
           CHANNEL: ${{ steps.cfg.outputs.channel }}
-          BUILD_TARGET: ${{ steps.cfg.outputs.build_target }}
           APK_STORAGE_MODE: ${{ steps.cfg.outputs.apk_storage_mode }}
           APK_STORAGE_REPO: ${{ steps.cfg.outputs.apk_storage_repo }}
           KEY_STORAGE_REPO: ${{ steps.cfg.outputs.key_storage_repo }}
-          KEY_BACKUP_CHOICE: ${{ steps.cfg.outputs.key_backup_choice }}
-          FOLDER_MODE: ${{ steps.cfg.outputs.folder_mode }}
+          KEY_BACKUP_MODE: ${{ steps.cfg.outputs.key_backup_mode }}
+          HAS_SAVED_FOLDER: ${{ steps.cfg.outputs.has_saved_folder }}
           STORAGE_DIR: ${{ steps.cfg.outputs.storage_dir }}
           STORAGE_BRANCH: ${{ steps.cfg.outputs.storage_branch }}
           BASE_ARCHIVE_DIR: ${{ steps.cfg.outputs.base_archive_dir }}
@@ -546,6 +420,13 @@ jobs:
           is_valid_rel_path() {
             local p="$1"
             [ -n "$p" ] && [ "$p" != "." ] && ! printf '%s' "$p" | grep -Eq '(^|/)\.\.(/|$)|(^|/)\.git(/|$)|(^|/)\.github(/|$)|[^A-Za-z0-9._/-]'
+          }
+          append_channel() {
+            local base="$1"
+            case "$base" in
+              */beta|*/stable|beta|stable) printf '%s' "$base" ;;
+              *) printf '%s/%s' "$base" "$CHANNEL" ;;
+            esac
           }
 
           KS_DIR="$HOME/.android/app-release-keystore"
@@ -618,11 +499,10 @@ jobs:
             fi
             APK_META_AVAILABLE="true"
 
-            if [ "$FOLDER_MODE" = "auto" ] && [ -s "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.last_selected_folder_release" ]; then
+            if [ "$HAS_SAVED_FOLDER" != "true" ] && [ -s "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.last_selected_folder_release" ]; then
               SAVED_F="$(clean_rel_path "$(cat "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.last_selected_folder_release")")"
               if is_valid_rel_path "$SAVED_F"; then
-                TARGET_ARCHIVE_DIR="$SAVED_F"
-                echo "Restored sticky release folder from ${APK_STORAGE_REPO}: ${TARGET_ARCHIVE_DIR}"
+                TARGET_ARCHIVE_DIR="$(append_channel "$SAVED_F")"
               fi
             fi
 
@@ -746,7 +626,7 @@ jobs:
             PREV_SHA256_SOURCE="${TARGET_ARCHIVE_DIR}/.last_cert_sha256"
           fi
 
-          # Smart Priority: 1. GitHub Secrets -> 2. Private Storage Repo -> 3. Auto-generate ONLY if missing
+          # Priority: 1. GitHub Secrets -> 2. Private Storage Repo -> 3. Auto-generate ONLY if missing
           if [ -n "${SECRET_KS_B64:-}" ]; then
             printf '%s' "$SECRET_KS_B64" | base64 -d > "$KS_FILE"
             KS_PASS="${SECRET_KS_PASS:-}"
@@ -774,17 +654,16 @@ jobs:
           if [ "$KEY_SOURCE" = "unknown" ]; then
             echo "No existing official key found. Generating fresh persistent official release key..."
             generate_new_official_key "$EFFECTIVE_KEY_NAME"
-
-            case "$KEY_BACKUP_CHOICE" in
-              "Private Storage Repo")
+            case "$KEY_BACKUP_MODE" in
+              "storage_repo")
                 if [ "$KEY_STORAGE_AVAILABLE" = "true" ]; then
                   SAVE_KEY_TO_REPO="true"
                 else
-                  echo "::warning::Private Storage Repo selected for key backup, but STORAGE_REPO variable or secret is not set. Falling back to downloadable artifact."
+                  echo "::warning::Key backup set to storage_repo, but no external repo token/name found. Saving as downloadable artifact."
                   UPLOAD_KEY_ARTIFACT="true"
                 fi
                 ;;
-              "Download as Zip Artifact")
+              "artifact")
                 UPLOAD_KEY_ARTIFACT="true"
                 ;;
               *)
@@ -837,7 +716,6 @@ jobs:
           } >> "$GITHUB_ENV"
 
           {
-            echo "effective_target=${BUILD_TARGET}"
             echo "effective_vc=${EFFECTIVE_VC}"
             echo "save_key_to_repo=${SAVE_KEY_TO_REPO}"
             echo "upload_key_artifact=${UPLOAD_KEY_ARTIFACT}"
@@ -881,6 +759,7 @@ jobs:
 
       - name: Build Signed Release APK(s)
         env:
+          BUILD_ALL_ABIS: ${{ steps.cfg.outputs.build_all_abis }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           REPORT_WEBHOOK_URL: ${{ secrets.REPORT_WEBHOOK_URL || '' }}
         run: gradle assembleRelease --build-cache --parallel --no-daemon --stacktrace
@@ -1024,9 +903,8 @@ jobs:
               exit 1
             fi
             local key_dest_dir="${dest}/${STORAGE_DIR}/${APP_REPO_NAME}"
-            local dest_ks="${key_dest_dir}/${EFFECTIVE_KEY_NAME}.jks"
             mkdir -p "$key_dest_dir"
-            cp "$KS_FILE" "$dest_ks"
+            cp "$KS_FILE" "${key_dest_dir}/${EFFECTIVE_KEY_NAME}.jks"
             cp "$KS_PASS_FILE" "${key_dest_dir}/${EFFECTIVE_KEY_NAME}.pass"
             cp "$KS_ALIAS_FILE" "${key_dest_dir}/${EFFECTIVE_KEY_NAME}.alias"
             cp "$KS_SHA256_FILE" "${key_dest_dir}/${EFFECTIVE_KEY_NAME}.sha256"
@@ -1068,7 +946,7 @@ jobs:
             commit_and_push_orphan storage_repo_key_push "Save official signing key for ${APP_REPO_NAME}"
           fi
 
-      - name: Save Release APK(s) & Sticky Folder State to Own Repo Folder
+      - name: Save Release APK(s) to Own Repo Folder
         if: steps.cfg.outputs.apk_storage_mode == 'own_repo'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1100,10 +978,6 @@ jobs:
             printf '%s' "$SHA256_FP" > "${REL_DIR}/.last_cert_sha256"
 
             mkdir -p own_repo_push/.apk-storage
-            {
-              echo "LAST_MODE=own_repo"
-              echo "LAST_FOLDER=${TARGET_ARCHIVE_DIR}"
-            } > own_repo_push/.apk-storage/state_release.env
             printf '%s' "$SHA256_FP" > own_repo_push/.apk-storage/.last_official_sha256
             printf '%s' "$EFFECTIVE_VC" > own_repo_push/.apk-storage/.last_version_code
 
@@ -1129,36 +1003,6 @@ jobs:
             fi
             sleep 2
           done
-
-      - name: Update Sticky Release Storage Memory Cache
-        if: success() && steps.cfg.outputs.apk_storage_mode != 'none'
-        env:
-          APK_STORAGE_MODE: ${{ steps.cfg.outputs.apk_storage_mode }}
-          APK_STORAGE_REPO: ${{ steps.cfg.outputs.apk_storage_repo }}
-          TARGET_ARCHIVE_DIR: ${{ steps.keystore.outputs.final_target_dir }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$HOME/.apk-storage-cache"
-          {
-            echo "LAST_MODE=${APK_STORAGE_MODE}"
-            echo "LAST_OTHER_REPO=${APK_STORAGE_REPO}"
-            echo "LAST_FOLDER=${TARGET_ARCHIVE_DIR}"
-          } > "$HOME/.apk-storage-cache/state_release.env"
-
-      - name: Save Sticky Release Storage Memory Cache
-        if: success() && steps.cfg.outputs.apk_storage_mode != 'none'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.apk-storage-cache
-          key: apk-storage-state-release-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Upload APK Artifact(s)
-        if: steps.cfg.outputs.want_artifact == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.ver.outputs.tag_name }}-apks
-          path: out_apks/*.apk
-          compression-level: 0
 
       - name: Upload Newly Generated Official Key Files (Download Option)
         if: steps.keystore.outputs.upload_key_artifact == 'true'
@@ -1205,7 +1049,6 @@ jobs:
           APK_STORAGE_REPO: ${{ steps.cfg.outputs.apk_storage_repo }}
           TARGET_ARCHIVE_DIR: ${{ steps.keystore.outputs.final_target_dir }}
           REPO_FULL: ${{ github.repository }}
-          WANT_RELEASE: ${{ steps.cfg.outputs.want_release }}
           APK_SUMMARY: ${{ steps.apk.outputs.apk_summary }}
         run: |
           set -euo pipefail
@@ -1214,14 +1057,15 @@ jobs:
           elif [ "$APK_STORAGE_MODE" = "own_repo" ]; then
             LOC="${REPO_FULL}/${TARGET_ARCHIVE_DIR}"
           else
-            LOC="Not saved to repo"
+            LOC="GitHub Release only"
           fi
           {
             echo "### ✅ Release Complete (\`${TAG_NAME}\` — ${CHANNEL_LABEL})"
-            echo "- **Signing Mode:** \`Official Release Key\` (Zero Install Conflicts)"
+            echo "- **Signing:** \`Official Release Key\` (Zero Install Conflicts)"
             echo "- **Key Source / Status:** \`${KEY_SOURCE}\` / \`${SIG_STATUS}\`"
             echo "- **Signing SHA-256:** \`${SHA256_FP}\`"
-            echo "- **Saved Location (sticky default):** \`${LOC}\`"
-            echo "- **GitHub Release:** \`${WANT_RELEASE}\`"
+            echo "- **Saved Location:** \`${LOC}\`"
             echo "- **APKs:** ${APK_SUMMARY}"
+            echo ""
+            echo "_Tip: To change repo/folder/key-backup later, run **Setup Storage**._"
           } >> "$GITHUB_STEP_SUMMARY"
