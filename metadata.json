@@ -1,0 +1,8 @@
+{
+  "name": "LumenScan",
+  "description": "Document scanner and manager with camera capture, filters, and PDF export",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
