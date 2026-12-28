@@ -265,7 +265,9 @@ object NativeScannerEngine {
         val botAll = packPoints(listOf(br) + mesh.bottomPoints + listOf(bl))
         val leftAll = packPoints(listOf(bl) + mesh.leftPoints + listOf(tl))
 
-        if (!isLoaded) return null
+        if (!isLoaded) {
+            return FlatbedFallbackEngine.findBestNextEdgePoint(bitmap, mesh)
+        }
         val rgba = ensureArgb8888(bitmap)
         val raw = try {
             nativeFindBestNextEdgePoint(rgba, topAll, rightAll, botAll, leftAll)
@@ -439,7 +441,10 @@ object NativeScannerEngine {
     // Step 2 of 2-Step AI: Keeps the user's 4 corners 100% LOCKED and runs C++ Viterbi edge tracing
     // ONLY along the 4 sides between those exact fixed corners to place remaining curve/edge points!
     fun traceEdgeCurvesKeepingCorners(bitmap: Bitmap, lockedMesh: EdgeMesh): EdgeMesh {
-        if (!isLoaded || lockedMesh.corners.size != 4) return lockedMesh
+        if (lockedMesh.corners.size != 4) return lockedMesh
+        if (!isLoaded) {
+            return FlatbedFallbackEngine.traceEdgeCurvesKeepingCorners(bitmap, lockedMesh)
+        }
         val rgba = ensureArgb8888(bitmap)
         val cArr = FloatArray(8)
         for (i in 0 until 4) {
@@ -495,7 +500,7 @@ object NativeScannerEngine {
 
     //eng Runs C++ hybrid AI paper detection (or pure-Kotlin bright-sheet edge fallback when .so is absent).
     fun detectEdges(bitmap: Bitmap, neuralMask: NeuralMaskResult? = null): EdgeMesh {
-        if (!isLoaded) return FlatbedFallbackEngine.detectEdges(bitmap)
+        if (!isLoaded) return FlatbedFallbackEngine.detectEdges(bitmap, neuralMask)
         val rgba = ensureArgb8888(bitmap)
         val raw = try {
             nativeDetectEdges(
@@ -650,6 +655,38 @@ object NativeScannerEngine {
         }
     }
 
+    //eng Precomputes a lightweight downsampled edge field off the Main thread so Crop drags snap in <0.15ms.
+    fun buildEdgeSnapField(bitmap: Bitmap): EdgeSnapField? =
+        FlatbedFallbackEngine.buildEdgeSnapField(bitmap)
+
+    //eng Fast lock-free edge snap query against a precomputed EdgeSnapField (safe to call on every pointer move).
+    fun snapPointFromField(
+        field: EdgeSnapField?,
+        bitmap: Bitmap,
+        normX: Float,
+        normY: Float,
+        handleType: Int,
+        radiusNorm: Float = 0.026f,
+        edgeDirX: Float = 0f,
+        edgeDirY: Float = 0f
+    ): MagnetSnapResult {
+        if (normX < 0.01f || normX > 0.99f || normY < 0.01f || normY > 0.99f) {
+            return MagnetSnapResult(normX, normY, 0f, 0f)
+        }
+        if (field != null) {
+            return FlatbedFallbackEngine.snapFromField(
+                field = field,
+                normX = normX,
+                normY = normY,
+                radiusNorm = radiusNorm.coerceIn(0.012f, 0.038f),
+                handleType = handleType,
+                edgeDirX = edgeDirX,
+                edgeDirY = edgeDirY
+            )
+        }
+        return snapPointToEdge(bitmap, normX, normY, handleType, radiusNorm, edgeDirX, edgeDirY)
+    }
+
     // Precision Dual-Stage Magnetic Edge Snap Engine:
     // Stage 1: Controlled tight search captures nearby paper border without aggressively jumping across text.
     // Stage 2: Sub-pixel refinement locks onto exact edge peak without jitter.
@@ -668,7 +705,7 @@ object NativeScannerEngine {
         }
         //eng Use pure-Kotlin gradient peak snapping when the native .so library is not loaded.
         if (!isLoaded) {
-            return FlatbedFallbackEngine.snapPointToEdge(bitmap, normX, normY, radiusNorm, handleType)
+            return FlatbedFallbackEngine.snapPointToEdge(bitmap, normX, normY, radiusNorm, handleType, edgeDirX, edgeDirY)
         }
         val rgba = ensureArgb8888(bitmap)
         try {
@@ -860,7 +897,9 @@ object NativeScannerEngine {
                     sharpness = sharpness,
                     maxOutputDim = maxOutputDim,
                     flatbedDewarp = flatbedDewarp,
-                    dewarpMode = dewarpMode
+                    dewarpMode = dewarpMode,
+                    ocrSkewHintDeg = ocrSkewHintDeg,
+                    manualSkewDeg = manualSkewDeg
                 )
             }
             val sw = rgba.width.toFloat()

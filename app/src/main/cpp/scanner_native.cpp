@@ -552,8 +552,8 @@ void estimateLocalPaperBg(
         globalPaperFloor = clampf(histSamples[pIdx] * 0.72f, 92.0f, 215.0f);
     }
 
-    // Broad morphological dilation (~6.5% of shorter page edge) bridges over logos, stamps, and photo boxes
-    int maxR = std::max(5, std::min(lw, lh) / 15);
+    // Broad morphological dilation (~9% of shorter page edge) bridges over logos, stamps, photo boxes, and wide shadows
+    int maxR = std::max(6, std::min(lw, lh) / 11);
     std::vector<float> dilH(lw * lh, 255.0f);
     for (int y = 0; y < lh; ++y) {
         for (int x = 0; x < lw; ++x) {
@@ -584,14 +584,14 @@ void estimateLocalPaperBg(
     // Wide smooth illumination field via dual integral box filters (zero dark halos around objects!)
     std::vector<double> integ;
     buildIntegral(dilV, lw, lh, integ);
-    int smoothFineR = std::max(5, std::min(lw, lh) / 16);
-    int smoothCoarseR = std::max(smoothFineR + 3, std::min(lw, lh) / 7);
+    int smoothFineR = std::max(5, std::min(lw, lh) / 14);
+    int smoothCoarseR = std::max(smoothFineR + 4, std::min(lw, lh) / 5);
     bgLow.assign(lw * lh, 255.0f);
     for (int y = 0; y < lh; ++y) {
         for (int x = 0; x < lw; ++x) {
             float fineV = static_cast<float>(queryIntegralMean(integ, lw, lh, x, y, smoothFineR));
             float coarseV = static_cast<float>(queryIntegralMean(integ, lw, lh, x, y, smoothCoarseR));
-            float blended = std::max(globalPaperFloor, fineV * 0.55f + coarseV * 0.45f);
+            float blended = std::max(globalPaperFloor, fineV * 0.45f + coarseV * 0.55f);
             bgLow[y * lw + x] = std::max(85.0f, blended);
         }
     }
@@ -3352,10 +3352,20 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
         }
     });
 
+    // Release large Stage 1-4 intermediate buffers before Stage 5 stroke polish
+    std::vector<float>().swap(warpedRGB);
+    std::vector<double>().swap(integral);
+    std::vector<double>().swap(sqIntegral);
+    std::vector<float>().swap(localBg);
+    std::vector<float>().swap(localBgR);
+    std::vector<float>().swap(localBgG);
+    std::vector<float>().swap(localBgB);
+
     // Stage 5: Safe 2px crop fringe cleanup, B&W dust suppression & Edge-Directed Ink Stroke Polish
     if (filterMode == 5 || filterMode == 2 || filterMode == 4) {
         cleanOuterBorderShadows(filteredRGB, gray, dw, dh);
     }
+    std::vector<float>().swap(gray);
     if (filterMode == 2) {
         despeckleIsolatedDust(filteredRGB, dw, dh);
     }

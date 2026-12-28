@@ -26,7 +26,8 @@ import java.util.Locale
 // Zero extra dependencies: uses built-in DocumentsContract, Environment, and PdfRenderer.
 object FolderImportUtils {
 
-    private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
+    private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "bmp", "heic", "heif")
+    private val thumbnailSemaphore = java.util.concurrent.Semaphore(2)
 
     // Strict ignore list to guarantee Camera photos, Screenshots, messaging media, and system junk never appear
     private val IGNORED_FOLDER_NAMES = setOf(
@@ -518,36 +519,38 @@ object FolderImportUtils {
         item: ExternalImportFile,
         targetPx: Int = 160
     ): Bitmap? {
-        return runCatching {
-            if (item.isPdf) {
-                val pfd: ParcelFileDescriptor? = when {
-                    !item.contentUriString.isNullOrEmpty() ->
-                        context.contentResolver.openFileDescriptor(Uri.parse(item.contentUriString), "r")
-                    !item.filePath.isNullOrEmpty() ->
-                        ParcelFileDescriptor.open(File(item.filePath), ParcelFileDescriptor.MODE_READ_ONLY)
-                    else -> null
-                }
-                pfd?.use { descriptor ->
-                    PdfRenderer(descriptor).use { renderer ->
-                        if (renderer.pageCount <= 0) return@runCatching null
-                        renderer.openPage(0).use { page ->
-                            val scale = (targetPx.toFloat() / maxOf(page.width, page.height).coerceAtLeast(1))
-                                .coerceIn(0.15f, 1.5f)
-                            val w = (page.width * scale).toInt().coerceAtLeast(48)
-                            val h = (page.height * scale).toInt().coerceAtLeast(48)
-                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                            try {
-                                val canvas = Canvas(bmp)
-                                canvas.drawColor(Color.WHITE)
-                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                bmp
-                            } catch (t: Throwable) {
-                                bmp.recycle()
-                                throw t
+        thumbnailSemaphore.acquire()
+        return try {
+            runCatching {
+                if (item.isPdf) {
+                    val pfd: ParcelFileDescriptor? = when {
+                        !item.contentUriString.isNullOrEmpty() ->
+                            context.contentResolver.openFileDescriptor(Uri.parse(item.contentUriString), "r")
+                        !item.filePath.isNullOrEmpty() ->
+                            ParcelFileDescriptor.open(File(item.filePath), ParcelFileDescriptor.MODE_READ_ONLY)
+                        else -> null
+                    }
+                    pfd?.use { descriptor ->
+                        PdfRenderer(descriptor).use { renderer ->
+                            if (renderer.pageCount <= 0) return@runCatching null
+                            renderer.openPage(0).use { page ->
+                                val scale = (targetPx.toFloat() / maxOf(page.width, page.height).coerceAtLeast(1))
+                                    .coerceIn(0.15f, 1.5f)
+                                val w = (page.width * scale).toInt().coerceAtLeast(48)
+                                val h = (page.height * scale).toInt().coerceAtLeast(48)
+                                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                try {
+                                    val canvas = Canvas(bmp)
+                                    canvas.drawColor(Color.WHITE)
+                                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                    bmp
+                                } catch (t: Throwable) {
+                                    bmp.recycle()
+                                    throw t
+                                }
                             }
                         }
                     }
-                }
             } else {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 when {
@@ -577,6 +580,9 @@ object FolderImportUtils {
                 }
             }
         }.getOrNull()
+        } finally {
+            thumbnailSemaphore.release()
+        }
     }
 
     private fun isSupportedDocumentFile(name: String, mime: String): Boolean {
@@ -591,6 +597,9 @@ object FolderImportUtils {
             "pdf" -> "application/pdf"
             "png" -> "image/png"
             "webp" -> "image/webp"
+            "bmp" -> "image/bmp"
+            "heic" -> "image/heic"
+            "heif" -> "image/heif"
             else -> "image/jpeg"
         }
     }

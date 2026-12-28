@@ -203,6 +203,13 @@ fun CropMeshCanvas(
     val currentIsBusy by rememberUpdatedState(scanningEdges || applying)
 
     val imageBitmap = remember(sourceBitmap) { sourceBitmap.asImageBitmap() }
+    var snapField by remember(sourceBitmap) { mutableStateOf<shree.lumenscan.nativebridge.EdgeSnapField?>(null) }
+    LaunchedEffect(sourceBitmap) {
+        snapField = withContext(Dispatchers.Default) {
+            runCatching { NativeScannerEngine.buildEdgeSnapField(sourceBitmap) }.getOrNull()
+        }
+    }
+    val currentSnapField by rememberUpdatedState(snapField)
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val glossPalette = LocalGlossPalette.current
@@ -636,7 +643,8 @@ fun CropMeshCanvas(
                                 val snap = if (isOutsidePhoto) {
                                     shree.lumenscan.nativebridge.MagnetSnapResult(rawNorm.x, rawNorm.y, 0f, 0f)
                                 } else {
-                                    NativeScannerEngine.snapPointToEdge(
+                                    NativeScannerEngine.snapPointFromField(
+                                        field = currentSnapField,
                                         bitmap = sourceBitmap,
                                         normX = rawNorm.x,
                                         normY = rawNorm.y,
@@ -1328,7 +1336,8 @@ fun CropMeshCanvas(
                                 }
                                 scope.launch {
                                     val snap = withContext(Dispatchers.Default) {
-                                        NativeScannerEngine.snapPointToEdge(
+                                        NativeScannerEngine.snapPointFromField(
+                                            field = currentSnapField,
                                             bitmap = sourceBitmap,
                                             normX = midX,
                                             normY = midY,

@@ -190,9 +190,6 @@ object LocalFileManagerEngine {
             if (q.isNotEmpty() && !name.lowercase(Locale.US).contains(q)) continue
 
             if (child.isDirectory) {
-                val count = runCatching {
-                    child.listFiles()?.count { showHidden || !it.name.startsWith(".") } ?: 0
-                }.getOrDefault(0)
                 folders += LocalFsItem(
                     file = child,
                     name = name,
@@ -203,7 +200,7 @@ object LocalFileManagerEngine {
                     extension = "",
                     isPdf = false,
                     isImage = false,
-                    childCount = count
+                    childCount = -1
                 )
             } else if (child.isFile) {
                 val ext = child.extension.lowercase(Locale.US)
@@ -246,7 +243,9 @@ object LocalFileManagerEngine {
         return sortedFolders to sortedFiles
     }
 
-    //eng Loads cached image or first-page PDF thumbnail off the main thread.
+    private val thumbnailSemaphore = java.util.concurrent.Semaphore(2)
+
+    //eng Loads cached image or first-page PDF thumbnail off the main thread with bounded concurrency.
     fun loadThumbnail(file: File, targetPx: Int = 200): Bitmap? {
         if (!file.exists() || !file.isFile) return null
         val key = "${file.absolutePath}_${file.lastModified()}_$targetPx"
@@ -255,13 +254,21 @@ object LocalFileManagerEngine {
             thumbCache.remove(key)
         }
         val ext = file.extension.lowercase(Locale.US)
-        val bmp = runCatching {
-            when {
-                ext == "pdf" -> renderPdfPage(file, 0, targetPx)
-                ext in imageExtensions -> decodeSampledImageWithExif(file, targetPx)
-                else -> null
+        thumbnailSemaphore.acquire()
+        val bmp = try {
+            thumbCache.get(key)?.let { cached ->
+                if (!cached.isRecycled) return cached
             }
-        }.getOrNull()
+            runCatching {
+                when {
+                    ext == "pdf" -> renderPdfPage(file, 0, targetPx)
+                    ext in imageExtensions -> decodeSampledImageWithExif(file, targetPx)
+                    else -> null
+                }
+            }.getOrNull()
+        } finally {
+            thumbnailSemaphore.release()
+        }
         if (bmp != null) {
             thumbCache.put(key, bmp)
         }

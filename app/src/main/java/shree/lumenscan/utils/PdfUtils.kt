@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
@@ -39,12 +40,16 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.Locale
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+class PdfEncryptedException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 // Real-time export size & clarity telemetry returned to Export Hub UI as user slides 50..100% or enters custom KB
 data class ExportSizeEstimate(
@@ -73,54 +78,105 @@ object PdfUtils {
      * Guards maxDim against zero or negative values to prevent infinite sampling loops.
      */
     fun decodeUriWithExif(context: Context, uri: Uri, maxDim: Int = 2600): Bitmap? {
-        val orientation = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                ExifInterface(stream).getAttributeInt(
+        val targetDim = maxDim.coerceAtLeast(64)
+        var tempFile: File? = null
+        val sourceFile: File = if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
+            File(uri.path!!)
+        } else {
+            val spooled = File(context.cacheDir, "img_import_${UUID.randomUUID()}.bin")
+            val copied = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(spooled).use { output -> input.copyTo(output) }
+                } ?: 0L
+            }.getOrDefault(0L)
+            if (copied <= 0L) {
+                spooled.delete()
+                return null
+            }
+            tempFile = spooled
+            spooled
+        }
+
+        return try {
+            if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() <= 0L) return null
+            val orientation = runCatching {
+                ExifInterface(sourceFile.absolutePath).getAttributeInt(
                     ExifInterface.TAG_ORIENTATION,
                     ExifInterface.ORIENTATION_NORMAL
                 )
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(sourceFile.absolutePath, boundsOpts)
+            if (boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+                var sample = 1
+                while (boundsOpts.outWidth / sample > targetDim || boundsOpts.outHeight / sample > targetDim) {
+                    sample *= 2
+                }
+                var decoded: Bitmap? = null
+                var attempt = 0
+                while (attempt < 3 && decoded == null) {
+                    val decodeOpts = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    decoded = try {
+                        BitmapFactory.decodeFile(sourceFile.absolutePath, decodeOpts)
+                    } catch (_: OutOfMemoryError) {
+                        sample *= 2
+                        null
+                    }
+                    attempt++
+                }
+                if (decoded != null) {
+                    val matrix = Matrix()
+                    //eng Handle all 8 EXIF orientations including transpose and transverse so scans never import sideways or mirrored.
+                    when (orientation) {
+                        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+                        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+                        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+                        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+                        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+                        ExifInterface.ORIENTATION_TRANSPOSE -> {
+                            matrix.postRotate(90f)
+                            matrix.postScale(-1f, 1f)
+                        }
+                        ExifInterface.ORIENTATION_TRANSVERSE -> {
+                            matrix.postRotate(270f)
+                            matrix.postScale(-1f, 1f)
+                        }
+                        else -> return decoded
+                    }
+                    val corrected = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                    if (corrected !== decoded) decoded.recycle()
+                    return corrected
+                }
             }
-        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL) ?: ExifInterface.ORIENTATION_NORMAL
 
-        val targetDim = maxDim.coerceAtLeast(64)
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
-        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
-        var sample = 1
-        while (boundsOpts.outWidth / sample > targetDim || boundsOpts.outHeight / sample > targetDim) {
-            sample *= 2
-        }
-
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val decoded = context.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, decodeOpts)
-        } ?: return null
-
-        val matrix = Matrix()
-        //eng Handle all 8 EXIF orientations including transpose and transverse so scans never import sideways or mirrored.
-        when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
-            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
-            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
-            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
-            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
-            ExifInterface.ORIENTATION_TRANSPOSE -> {
-                matrix.postRotate(90f)
-                matrix.postScale(-1f, 1f)
+            // Fallback for formats like HEIC/HEIF/WebP when BitmapFactory cannot decode directly on Android 9+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                runCatching {
+                    val src = ImageDecoder.createSource(sourceFile)
+                    ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                        val w = info.size.width
+                        val h = info.size.height
+                        val longest = max(w, h)
+                        if (longest > targetDim && longest > 0) {
+                            val scale = targetDim.toFloat() / longest.toFloat()
+                            decoder.setTargetSize(
+                                max(1, (w * scale).roundToInt()),
+                                max(1, (h * scale).roundToInt())
+                            )
+                        }
+                    }
+                }.getOrNull()
+            } else {
+                null
             }
-            ExifInterface.ORIENTATION_TRANSVERSE -> {
-                matrix.postRotate(270f)
-                matrix.postScale(-1f, 1f)
-            }
-            else -> return decoded
+        } finally {
+            tempFile?.delete()
         }
-
-        val corrected = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-        if (corrected !== decoded) decoded.recycle()
-        return corrected
     }
 
     // Draws a subtle repeating diagonal privacy watermark across a Canvas (e.g. "FOR VERIFICATION ONLY")
@@ -1175,22 +1231,39 @@ object PdfUtils {
     }
 
     fun renderPdfFileToBitmaps(file: File, maxPages: Int = 16): List<Bitmap> {
+        if (!file.exists() || !file.isFile || file.length() <= 0L) return emptyList()
         val result = mutableListOf<Bitmap>()
         val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         pfd.use { fd ->
-            val renderer = PdfRenderer(fd)
+            val renderer = try {
+                PdfRenderer(fd)
+            } catch (se: SecurityException) {
+                throw PdfEncryptedException("This PDF is password-protected and cannot be imported.", se)
+            }
             renderer.use { pdf ->
-                val count = min(pdf.pageCount, maxPages)
+                val count = min(pdf.pageCount, maxPages.coerceAtLeast(1))
                 for (i in 0 until count) {
-                    pdf.openPage(i).use { page ->
-                        val maxSide = max(1, max(page.width, page.height))
-                        val scale = min(1.85f, 1650f / maxSide.toFloat()).coerceAtLeast(0.5f)
-                        val w = max(200, (page.width * scale).roundToInt())
-                        val h = max(200, (page.height * scale).roundToInt())
-                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                        Canvas(bmp).drawColor(Color.WHITE)
-                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        result.add(bmp)
+                    try {
+                        pdf.openPage(i).use { page ->
+                            val maxSide = max(1, max(page.width, page.height))
+                            val scale = min(1.85f, 1650f / maxSide.toFloat()).coerceAtLeast(0.5f)
+                            val w = max(200, (page.width * scale).roundToInt())
+                            val h = max(200, (page.height * scale).roundToInt())
+                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            try {
+                                Canvas(bmp).drawColor(Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                result.add(bmp)
+                            } catch (t: Throwable) {
+                                if (!bmp.isRecycled) bmp.recycle()
+                                throw t
+                            }
+                        }
+                    } catch (_: OutOfMemoryError) {
+                        break
+                    } catch (se: SecurityException) {
+                        result.forEach { if (!it.isRecycled) it.recycle() }
+                        throw PdfEncryptedException("This PDF is password-protected and cannot be imported.", se)
                     }
                 }
             }
@@ -1199,11 +1272,12 @@ object PdfUtils {
     }
 
     fun renderPdfUriToBitmaps(context: Context, uri: Uri, maxPages: Int = 16): List<Bitmap> {
-        val temp = File(context.cacheDir, "import_temp_${System.currentTimeMillis()}.pdf")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(temp).use { output -> input.copyTo(output) }
-        }
+        val temp = File(context.cacheDir, "import_temp_${UUID.randomUUID()}.pdf")
         return try {
+            val copied = context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(temp).use { output -> input.copyTo(output) }
+            } ?: 0L
+            if (copied <= 0L) return emptyList()
             renderPdfFileToBitmaps(temp, maxPages)
         } finally {
             temp.delete()

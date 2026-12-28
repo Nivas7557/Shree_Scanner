@@ -213,7 +213,8 @@ fun LibraryScreen(
     hasConnectedCloud: Boolean = false,
     onUploadPendingDocs: () -> Unit = {},
     expiryRemindersEnabled: Boolean = false,
-    onToggleExpiryReminders: (Boolean) -> Unit = {}
+    onToggleExpiryReminders: (Boolean) -> Unit = {},
+    onImportLocalFiles: ((List<File>) -> Unit)? = null
 ) {
     val glossPalette = LocalGlossPalette.current
     val isImportantLockedNow = importantLockEnabled && !importantUnlocked
@@ -1735,7 +1736,8 @@ fun LibraryScreen(
     if (showFileManagerDialog) {
         LumenFileManagerDialog(
             darkTheme = darkTheme,
-            onDismiss = { showFileManagerDialog = false }
+            onDismiss = { showFileManagerDialog = false },
+            onImportFiles = onImportLocalFiles
         )
     }
 

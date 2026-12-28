@@ -585,7 +585,7 @@ fun FilterStudioScreen(
                                 return@produceState
                             }
                             value = withContext(Dispatchers.IO) {
-                                ScanStorage.decodeSampledBitmap(slotPath, 2400)?.also {
+                                ScanStorage.decodeSampledBitmap(slotPath, 1600)?.also {
                                     BitmapPreviewCache.putDisplayBitmap(slotPath, 0, it)
                                 }
                             }

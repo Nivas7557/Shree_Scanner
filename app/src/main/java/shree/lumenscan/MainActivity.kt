@@ -169,6 +169,7 @@ import shree.lumenscan.ui.theme.LumenScanTheme
 import shree.lumenscan.ui.theme.LumenSkyDeep
 import shree.lumenscan.ui.theme.floatingGlassDock
 import shree.lumenscan.utils.AppConstants
+import shree.lumenscan.utils.PdfEncryptedException
 import shree.lumenscan.utils.AppIntegrityGuard
 import shree.lumenscan.utils.AppPreferences
 import shree.lumenscan.utils.AppUpdateManager
@@ -317,6 +318,11 @@ class MainActivity : ComponentActivity() {
                 appSettings = next
                 AppPreferences.save(this, next)
             }
+            fun updateSettingsTransform(transform: (AppSettings) -> AppSettings) {
+                val next = transform(appSettings)
+                appSettings = next
+                AppPreferences.save(this, next)
+            }
 
             var activeTab by remember { mutableStateOf(AppTab.LIBRARY) }
             var scannerStage by remember { mutableStateOf(ScannerStage.HUB) }
@@ -353,7 +359,10 @@ class MainActivity : ComponentActivity() {
             var idCardPendingMerge by remember { mutableStateOf(false) }
             var retakingPageIndex by remember { mutableStateOf<Int?>(null) }
             var retakeReturnStage by remember { mutableStateOf(ScannerStage.CROP) }
-            var libraryDocs by remember { mutableStateOf(ScanStorage.loadLibrary(this)) }
+            var libraryDocs by remember { mutableStateOf<List<SavedDocument>>(emptyList()) }
+            LaunchedEffect(Unit) {
+                libraryDocs = withContext(Dispatchers.IO) { ScanStorage.loadLibrary(this@MainActivity) }
+            }
 
             // Expiry Bin (Trash) + Built-in Android Screen Lock verification + Global Shredder state
             var showExpiryBinSheet by remember { mutableStateOf(false) }
@@ -1603,12 +1612,35 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            data class DecodedUriBatch(
+                val bitmaps: List<Bitmap>,
+                val encryptedPdfCount: Int = 0,
+                val failedCount: Int = 0
+            )
+
+            fun isPdfUri(uri: Uri): Boolean {
+                val mime = contentResolver.getType(uri).orEmpty()
+                if (mime.equals("application/pdf", ignoreCase = true) ||
+                    mime.equals("application/x-pdf", ignoreCase = true)
+                ) return true
+                if (uri.toString().endsWith(".pdf", ignoreCase = true) ||
+                    uri.path?.endsWith(".pdf", ignoreCase = true) == true
+                ) return true
+                return runCatching {
+                    contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            cursor.getString(0).orEmpty().endsWith(".pdf", ignoreCase = true)
+                        } else false
+                    } ?: false
+                }.getOrDefault(false)
+            }
+
             /**
              * Decodes multiple image or PDF URIs with complete EXIF auto-rotation and high-fidelity downsampling.
              * Accurately distinguishes PDFs even when calling apps send generic 'application/octet-stream' MIME types.
-             * Isolates exceptions per URI so a single corrupted file never aborts the entire import batch.
+             * Isolates exceptions per URI so a single corrupted or encrypted file reports status without crashing the batch.
              */
-            suspend fun decodeUrisToBitmaps(uris: List<Uri>): List<Bitmap> {
+            suspend fun decodeUrisDetailed(uris: List<Uri>): DecodedUriBatch {
                 val batchJobId = if (uris.size > 1) {
                     batchController.start(
                         title = "Reading Selected Files",
@@ -1619,6 +1651,8 @@ class MainActivity : ComponentActivity() {
                 return try {
                     withContext(Dispatchers.IO) {
                         val list = mutableListOf<Bitmap>()
+                        var encryptedCount = 0
+                        var failedCount = 0
                         try {
                             uris.forEachIndexed { idx, uri ->
                                 if (batchJobId >= 0L) {
@@ -1629,31 +1663,21 @@ class MainActivity : ComponentActivity() {
                                         "Decoding file ${idx + 1} of ${uris.size}…"
                                     )
                                 }
-                                runCatching {
-                                    val mime = contentResolver.getType(uri).orEmpty()
-                                    val isPdf = mime.equals("application/pdf", ignoreCase = true) ||
-                                        uri.toString().endsWith(".pdf", ignoreCase = true) ||
-                                        uri.path?.endsWith(".pdf", ignoreCase = true) == true ||
-                                        runCatching {
-                                            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                                                if (cursor.moveToFirst()) {
-                                                    val name = cursor.getString(0).orEmpty()
-                                                    name.endsWith(".pdf", ignoreCase = true)
-                                                } else false
-                                            } ?: false
-                                        }.getOrDefault(false)
-
-                                    if (isPdf) {
+                                try {
+                                    if (isPdfUri(uri)) {
                                         val rendered = PdfUtils.renderPdfUriToBitmaps(this@MainActivity, uri, maxPages = 24)
-                                        list.addAll(rendered)
+                                        if (rendered.isEmpty()) failedCount++ else list.addAll(rendered)
                                     } else {
-                                        PdfUtils.decodeUriWithExif(this@MainActivity, uri, activeMaxDim)?.let {
-                                            list.add(it)
-                                        }
+                                        val bmp = PdfUtils.decodeUriWithExif(this@MainActivity, uri, activeMaxDim)
+                                        if (bmp != null) list.add(bmp) else failedCount++
                                     }
+                                } catch (_: PdfEncryptedException) {
+                                    encryptedCount++
+                                } catch (_: Throwable) {
+                                    failedCount++
                                 }
                             }
-                            list
+                            DecodedUriBatch(list, encryptedCount, failedCount)
                         } catch (t: Throwable) {
                             list.forEach { if (!it.isRecycled) it.recycle() }
                             throw t
@@ -1663,6 +1687,8 @@ class MainActivity : ComponentActivity() {
                     if (batchJobId >= 0L) batchController.cancelQuietly(batchJobId)
                 }
             }
+
+            suspend fun decodeUrisToBitmaps(uris: List<Uri>): List<Bitmap> = decodeUrisDetailed(uris).bitmaps
 
             // Bulk imports external PDF/image files directly into Library preserving exact original filenames.
             // Supports both Direct Original Quality (lossless, no re-crop) and Re-Enhance (C++ dewarp + Printer Pro).
@@ -1675,6 +1701,7 @@ class MainActivity : ComponentActivity() {
                 if (items.isEmpty()) return 0
                 folderImportBusy = true
                 var importedDocsCount = 0
+                var encryptedPdfCount = 0
                 val newlyImportedKeys = mutableSetOf<String>()
                 val finalGroup = targetGroup.trim().ifEmpty { DocumentFolders.UNASSIGNED }
                 val batchJobId = if (items.size > 1) {
@@ -1689,9 +1716,10 @@ class MainActivity : ComponentActivity() {
                     if (createGroupIfMissing && !finalGroup.equals("All", ignoreCase = true)) {
                         val existingGroups = DocumentFolders.allFilterGroups(appSettings.customFolders)
                         if (existingGroups.none { it.equals(finalGroup, ignoreCase = true) }) {
-                            updateSettings(
-                                appSettings.copy(customFolders = appSettings.customFolders + finalGroup)
-                            )
+                            updateSettingsTransform { prev ->
+                                if (prev.customFolders.any { it.equals(finalGroup, ignoreCase = true) }) prev
+                                else prev.copy(customFolders = prev.customFolders + finalGroup)
+                            }
                         }
                     }
 
@@ -1708,7 +1736,14 @@ class MainActivity : ComponentActivity() {
                             yield()
                         }
                         val bitmaps = withContext(Dispatchers.IO) {
-                            FolderImportUtils.decodeExternalItemToBitmaps(this@MainActivity, item)
+                            try {
+                                FolderImportUtils.decodeExternalItemToBitmaps(this@MainActivity, item)
+                            } catch (_: PdfEncryptedException) {
+                                encryptedPdfCount++
+                                emptyList()
+                            } catch (_: Throwable) {
+                                emptyList()
+                            }
                         }
                         if (bitmaps.isEmpty()) continue
 
@@ -1796,13 +1831,13 @@ class MainActivity : ComponentActivity() {
                     }
 
                     if (newlyImportedKeys.isNotEmpty()) {
-                        updateSettings(
-                            appSettings.copy(
-                                importedSourceKeys = appSettings.importedSourceKeys + newlyImportedKeys
-                            )
-                        )
+                        updateSettingsTransform { prev ->
+                            prev.copy(importedSourceKeys = prev.importedSourceKeys + newlyImportedKeys)
+                        }
                     }
-                    if (batchJobId >= 0L) {
+                    if (importedDocsCount == 0 && encryptedPdfCount > 0) {
+                        showToast("Password-protected PDF cannot be imported directly", durationMs = 3200L)
+                    } else if (batchJobId >= 0L) {
                         batchController.finish(
                             batchJobId,
                             "Imported $importedDocsCount document(s)",
@@ -1866,7 +1901,7 @@ class MainActivity : ComponentActivity() {
                         sharedUris.map { uri -> FolderImportUtils.resolveUriImportFile(this@MainActivity, uri) }
                     }
                     if (resolved.isNotEmpty()) {
-                        pendingShareInItems = resolved
+                        pendingShareInItems = (pendingShareInItems + resolved).distinctBy { it.sourceKey }
                     }
                 }
             }
@@ -2005,9 +2040,15 @@ class MainActivity : ComponentActivity() {
                             FolderImportUtils.cleanTitleFromFilename(meta.displayName, "")
                         }.takeIf { it.isNotBlank() }
                     } else null
-                    val hasPdf = uris.any { contentResolver.getType(it) == "application/pdf" }
-                    val bitmaps = decodeUrisToBitmaps(uris)
-                    ingestBitmaps(bitmaps, firstTitle, openCrop = !hasPdf)
+                    val hasPdf = withContext(Dispatchers.IO) { uris.any { isPdfUri(it) } }
+                    val decoded = decodeUrisDetailed(uris)
+                    if (decoded.bitmaps.isNotEmpty()) {
+                        ingestBitmaps(decoded.bitmaps, firstTitle, openCrop = !hasPdf)
+                    } else if (decoded.encryptedPdfCount > 0) {
+                        showToast("Password-protected PDF cannot be imported directly", durationMs = 3200L)
+                    } else {
+                        showToast("Could not decode the selected file(s)")
+                    }
                 }
             }
 
@@ -2242,8 +2283,11 @@ class MainActivity : ComponentActivity() {
                                 expiresAt = existing?.expiresAt ?: documentExpiresAt,
                                 ocrSearchText = existing?.ocrSearchText.orEmpty()
                             )
-                            libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
-                            ScanStorage.saveDraft(this@MainActivity, null)
+                            libraryDocs = withContext(Dispatchers.IO) {
+                                val updatedDocs = ScanStorage.saveDocument(this@MainActivity, saved)
+                                ScanStorage.saveDraft(this@MainActivity, null)
+                                updatedDocs
+                            }
                             showToast("Uploaded ${uploaded.name} (${PdfUtils.formatBytes(pdfFile.length())}) to Google Drive")
                         } catch (_: GoogleDriveService.AuthExpiredException) {
                             driveToken = null
@@ -2294,8 +2338,11 @@ class MainActivity : ComponentActivity() {
                                 expiresAt = existing?.expiresAt ?: documentExpiresAt,
                                 ocrSearchText = existing?.ocrSearchText.orEmpty()
                             )
-                            libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
-                            ScanStorage.saveDraft(this@MainActivity, null)
+                            libraryDocs = withContext(Dispatchers.IO) {
+                                val updatedDocs = ScanStorage.saveDocument(this@MainActivity, saved)
+                                ScanStorage.saveDraft(this@MainActivity, null)
+                                updatedDocs
+                            }
                             showToast("Uploaded ${uploaded.name} (${PdfUtils.formatBytes(pdfFile.length())}) to MEGA Cloud")
                         } catch (_: MegaCloudService.MegaSessionExpiredException) {
                             MegaCloudService.clearSavedSession(this@MainActivity)
@@ -2449,21 +2496,32 @@ class MainActivity : ComponentActivity() {
 
             // Shared completion flow: saves active scan cleanly to Library, clears pending scanner state, returns Home
             fun finishExportAndGoHome() {
-                if (pages.isNotEmpty()) {
-                    val existing = libraryDocs.firstOrNull { it.id == activeDocId }
+                val snapshotPages = pages
+                val snapshotDocId = activeDocId
+                val snapshotTitle = documentTitle.trim().ifEmpty { "Scanned Document" }
+                val snapshotFolder = documentFolder
+                val snapshotImportant = documentImportant
+                val snapshotExpiresAt = documentExpiresAt
+                val existing = libraryDocs.firstOrNull { it.id == snapshotDocId }
+                if (snapshotPages.isNotEmpty()) {
                     val saved = SavedDocument(
-                        id = activeDocId,
-                        title = documentTitle.trim().ifEmpty { "Scanned Document" },
-                        pages = pages,
-                        folder = documentFolder,
-                        isImportant = documentImportant,
-                        expiresAt = documentExpiresAt,
+                        id = snapshotDocId,
+                        title = snapshotTitle,
+                        pages = snapshotPages,
+                        folder = snapshotFolder,
+                        isImportant = snapshotImportant,
+                        expiresAt = snapshotExpiresAt,
                         driveFileId = existing?.driveFileId,
                         ocrSearchText = existing?.ocrSearchText.orEmpty()
                     )
-                    libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
+                    scope.launch(Dispatchers.IO) {
+                        val updated = ScanStorage.saveDocument(this@MainActivity, saved)
+                        ScanStorage.saveDraft(this@MainActivity, null)
+                        withContext(Dispatchers.Main) { libraryDocs = updated }
+                    }
+                } else {
+                    scope.launch(Dispatchers.IO) { ScanStorage.saveDraft(this@MainActivity, null) }
                 }
-                ScanStorage.saveDraft(this@MainActivity, null)
                 editState.resetSession(emptyList())
                 cornerAdjustedPageIds = emptySet()
                 idCardPendingMerge = false
@@ -2867,7 +2925,9 @@ class MainActivity : ComponentActivity() {
                                                     documentImportant = false
                                                     documentExpiresAt = null
                                                     openedFromLibrary = false
-                                                    ScanStorage.saveDraft(this@MainActivity, null)
+                                                    scope.launch(Dispatchers.IO) {
+                                                        ScanStorage.saveDraft(this@MainActivity, null)
+                                                    }
                                                     showToast("Discarded in-progress scan")
                                                 },
                                                 onStartFreshScan = { saveDraftFirst ->
@@ -2883,8 +2943,16 @@ class MainActivity : ComponentActivity() {
                                                             driveFileId = existing?.driveFileId,
                                                             ocrSearchText = existing?.ocrSearchText.orEmpty()
                                                         )
-                                                        libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
+                                                        scope.launch(Dispatchers.IO) {
+                                                            val updated = ScanStorage.saveDocument(this@MainActivity, saved)
+                                                            ScanStorage.saveDraft(this@MainActivity, null)
+                                                            withContext(Dispatchers.Main) { libraryDocs = updated }
+                                                        }
                                                         showToast("Saved \"${saved.title}\" to Library")
+                                                    } else {
+                                                        scope.launch(Dispatchers.IO) {
+                                                            ScanStorage.saveDraft(this@MainActivity, null)
+                                                        }
                                                     }
                                                     editState.resetSession(emptyList())
                                                     activeDocId = UUID.randomUUID().toString()
@@ -2893,7 +2961,6 @@ class MainActivity : ComponentActivity() {
                                                     documentImportant = false
                                                     documentExpiresAt = null
                                                     openedFromLibrary = false
-                                                    ScanStorage.saveDraft(this@MainActivity, null)
                                                     scannerStage = ScannerStage.CAPTURE
                                                 },
                                                 onImportFiles = {
@@ -3348,7 +3415,11 @@ class MainActivity : ComponentActivity() {
                                             val existing = libraryDocs.firstOrNull { it.id == activeDocId }
                                             if (next.isEmpty()) {
                                                 if (existing != null) {
-                                                    libraryDocs = ScanStorage.moveDocumentsToTrash(this@MainActivity, listOf(activeDocId))
+                                                    val targetDocId = activeDocId
+                                                    scope.launch(Dispatchers.IO) {
+                                                        val trashed = ScanStorage.moveDocumentsToTrash(this@MainActivity, listOf(targetDocId))
+                                                        withContext(Dispatchers.Main) { libraryDocs = trashed }
+                                                    }
                                                     showToast("Moved scan to Expiry Bin")
                                                     activeTab = AppTab.LIBRARY
                                                 } else {
@@ -3358,7 +3429,10 @@ class MainActivity : ComponentActivity() {
                                             } else {
                                                 if (existing != null) {
                                                     val updated = existing.copy(pages = next, updatedAt = System.currentTimeMillis())
-                                                    libraryDocs = ScanStorage.saveDocument(this@MainActivity, updated)
+                                                    scope.launch(Dispatchers.IO) {
+                                                        val saved = ScanStorage.saveDocument(this@MainActivity, updated)
+                                                        withContext(Dispatchers.Main) { libraryDocs = saved }
+                                                    }
                                                 }
                                                 showToast("Deleted page ${idx + 1}")
                                             }
@@ -3782,8 +3856,11 @@ class MainActivity : ComponentActivity() {
                                                     ocrSearchText = existing?.ocrSearchText.orEmpty(),
                                                     tags = (baselineTags + existing?.tags.orEmpty()).distinct().take(5)
                                                 )
-                                                libraryDocs = ScanStorage.saveDocument(this@MainActivity, saved)
-                                                ScanStorage.saveDraft(this@MainActivity, null)
+                                                scope.launch(Dispatchers.IO) {
+                                                    val updated = ScanStorage.saveDocument(this@MainActivity, saved)
+                                                    ScanStorage.saveDraft(this@MainActivity, null)
+                                                    withContext(Dispatchers.Main) { libraryDocs = updated }
+                                                }
                                                 indexDocumentOcrInBackground(saved.id, saved.pages.firstOrNull()?.processedPath)
                                                 scannerStage = ScannerStage.EXPORT_HUB
                                             }
@@ -3917,7 +3994,10 @@ class MainActivity : ComponentActivity() {
                                                     val existing = libraryDocs.firstOrNull { it.id == activeDocId }
                                                     if (existing != null) {
                                                         val updated = existing.copy(pages = mutable, updatedAt = System.currentTimeMillis())
-                                                        libraryDocs = ScanStorage.saveDocument(this@MainActivity, updated)
+                                                        scope.launch(Dispatchers.IO) {
+                                                            val saved = ScanStorage.saveDocument(this@MainActivity, updated)
+                                                            withContext(Dispatchers.Main) { libraryDocs = saved }
+                                                        }
                                                     }
                                                 }
                                             },
@@ -3934,7 +4014,11 @@ class MainActivity : ComponentActivity() {
                                                 val existing = libraryDocs.firstOrNull { it.id == activeDocId }
                                                 if (next.isEmpty()) {
                                                     if (existing != null) {
-                                                        libraryDocs = ScanStorage.moveDocumentsToTrash(this@MainActivity, listOf(activeDocId))
+                                                        val targetDocId = activeDocId
+                                                        scope.launch(Dispatchers.IO) {
+                                                            val trashed = ScanStorage.moveDocumentsToTrash(this@MainActivity, listOf(targetDocId))
+                                                            withContext(Dispatchers.Main) { libraryDocs = trashed }
+                                                        }
                                                         showToast("Moved scan to Expiry Bin")
                                                         activeTab = AppTab.LIBRARY
                                                     } else {
@@ -3944,7 +4028,10 @@ class MainActivity : ComponentActivity() {
                                                 } else {
                                                     if (existing != null) {
                                                         val updated = existing.copy(pages = next, updatedAt = System.currentTimeMillis())
-                                                        libraryDocs = ScanStorage.saveDocument(this@MainActivity, updated)
+                                                        scope.launch(Dispatchers.IO) {
+                                                            val saved = ScanStorage.saveDocument(this@MainActivity, updated)
+                                                            withContext(Dispatchers.Main) { libraryDocs = saved }
+                                                        }
                                                     }
                                                     showToast("Deleted page ${idx + 1}")
                                                 }
@@ -4490,7 +4577,10 @@ class MainActivity : ComponentActivity() {
                                             pages = combinedPages,
                                             folder = selectedDocs.firstOrNull()?.folder ?: DocumentFolders.UNASSIGNED
                                         )
-                                        libraryDocs = ScanStorage.saveDocument(this@MainActivity, mergedDoc)
+                                        scope.launch(Dispatchers.IO) {
+                                            val saved = ScanStorage.saveDocument(this@MainActivity, mergedDoc)
+                                            withContext(Dispatchers.Main) { libraryDocs = saved }
+                                        }
                                         activeDocId = mergedDoc.id
                                         documentTitle = mergedDoc.title
                                         documentFolder = mergedDoc.folder
@@ -4502,7 +4592,10 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 onDeleteDocument = { docId ->
-                                    libraryDocs = ScanStorage.moveDocumentsToTrash(this@MainActivity, listOf(docId))
+                                    scope.launch(Dispatchers.IO) {
+                                        val trashed = ScanStorage.moveDocumentsToTrash(this@MainActivity, listOf(docId))
+                                        withContext(Dispatchers.Main) { libraryDocs = trashed }
+                                    }
                                     showToast("Moved scan to Expiry Bin")
                                 },
                                 onDeleteDocuments = { docIds ->
@@ -4511,7 +4604,10 @@ class MainActivity : ComponentActivity() {
                                         libraryDocs.firstOrNull { it.id == id }?.isImportant != true
                                     }
                                     if (safeIds.isNotEmpty()) {
-                                        libraryDocs = ScanStorage.moveDocumentsToTrash(this@MainActivity, safeIds)
+                                        scope.launch(Dispatchers.IO) {
+                                            val trashed = ScanStorage.moveDocumentsToTrash(this@MainActivity, safeIds)
+                                            withContext(Dispatchers.Main) { libraryDocs = trashed }
+                                        }
                                         val label = if (safeIds.size == 1) "1 scan" else "${safeIds.size} scans"
                                         showToast("Moved $label to Expiry Bin")
                                     }
@@ -4618,7 +4714,10 @@ class MainActivity : ComponentActivity() {
                                         isImportant = makeImportant,
                                         expiresAt = if (makeImportant) null else doc.expiresAt
                                     )
-                                    libraryDocs = ScanStorage.saveDocument(this@MainActivity, updatedDoc)
+                                    scope.launch(Dispatchers.IO) {
+                                        val saved = ScanStorage.saveDocument(this@MainActivity, updatedDoc)
+                                        withContext(Dispatchers.Main) { libraryDocs = saved }
+                                    }
                                     if (makeImportant) {
                                         showToast("Added \"${doc.title}\" to ⭐ Important")
                                     } else {
@@ -4634,7 +4733,10 @@ class MainActivity : ComponentActivity() {
                                                     expiresAt = null
                                                 )
                                                 if (restored != null) {
-                                                    libraryDocs = ScanStorage.saveDocument(this@MainActivity, restored)
+                                                    scope.launch(Dispatchers.IO) {
+                                                        val saved = ScanStorage.saveDocument(this@MainActivity, restored)
+                                                        withContext(Dispatchers.Main) { libraryDocs = saved }
+                                                    }
                                                     showToast("Restored \"${doc.title}\" to ⭐ Important")
                                                 }
                                             }
@@ -4646,7 +4748,10 @@ class MainActivity : ComponentActivity() {
                                         expiresAt = newExpiresAt,
                                         isImportant = if (newExpiresAt != null) false else doc.isImportant
                                     )
-                                    libraryDocs = ScanStorage.saveDocument(this@MainActivity, updatedDoc)
+                                    scope.launch(Dispatchers.IO) {
+                                        val saved = ScanStorage.saveDocument(this@MainActivity, updatedDoc)
+                                        withContext(Dispatchers.Main) { libraryDocs = saved }
+                                    }
                                     showToast(
                                         if (newExpiresAt == null) "Kept \"${doc.title}\" Permanent"
                                         else "Moved \"${doc.title}\" to ⏳ Short-Term"
@@ -4667,7 +4772,10 @@ class MainActivity : ComponentActivity() {
                                                 badge = "IMPORTANT"
                                             )
                                             globalShredTask = bmp to {
-                                                libraryDocs = ScanStorage.moveDocumentsToTrash(this@MainActivity, listOf(doc.id))
+                                                scope.launch(Dispatchers.IO) {
+                                                    val trashed = ScanStorage.moveDocumentsToTrash(this@MainActivity, listOf(doc.id))
+                                                    withContext(Dispatchers.Main) { libraryDocs = trashed }
+                                                }
                                                 showToast("Verified · Shredded & moved \"${doc.title}\" to Expiry Bin")
                                             }
                                         }
@@ -4697,7 +4805,9 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 )
                                             }
-                                            libraryDocs = ScanStorage.loadLibrary(this@MainActivity)
+                                            libraryDocs = withContext(Dispatchers.IO) {
+                                                ScanStorage.loadLibrary(this@MainActivity)
+                                            }
                                             if (batchJobId >= 0L) {
                                                 batchController.finish(
                                                     batchJobId,
@@ -4799,6 +4909,22 @@ class MainActivity : ComponentActivity() {
                                         showToast("Expiry reminder alerts turned ON")
                                     } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                         libraryNotifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                },
+                                onImportLocalFiles = { chosenFiles ->
+                                    val items = chosenFiles.filter { it.exists() && it.isFile }.map { file ->
+                                        val isPdf = file.extension.equals("pdf", ignoreCase = true)
+                                        ExternalImportFile(
+                                            sourceKey = FolderImportUtils.buildSourceKey(file.name, file.length(), file.lastModified()),
+                                            displayName = file.name,
+                                            mimeType = if (isPdf) "application/pdf" else "image/*",
+                                            sizeBytes = file.length(),
+                                            lastModified = file.lastModified(),
+                                            filePath = file.absolutePath
+                                        )
+                                    }
+                                    if (items.isNotEmpty()) {
+                                        pendingShareInItems = (pendingShareInItems + items).distinctBy { it.sourceKey }
                                     }
                                 }
                             )
@@ -5017,6 +5143,22 @@ class MainActivity : ComponentActivity() {
                                                     showToast(outcome.message)
                                                 }
                                             }
+                                        }
+                                    },
+                                    onImportLocalFiles = { chosenFiles ->
+                                        val items = chosenFiles.filter { it.exists() && it.isFile }.map { file ->
+                                            val isPdf = file.extension.equals("pdf", ignoreCase = true)
+                                            ExternalImportFile(
+                                                sourceKey = FolderImportUtils.buildSourceKey(file.name, file.length(), file.lastModified()),
+                                                displayName = file.name,
+                                                mimeType = if (isPdf) "application/pdf" else "image/*",
+                                                sizeBytes = file.length(),
+                                                lastModified = file.lastModified(),
+                                                filePath = file.absolutePath
+                                            )
+                                        }
+                                        if (items.isNotEmpty()) {
+                                            pendingShareInItems = (pendingShareInItems + items).distinctBy { it.sourceKey }
                                         }
                                     }
                                 )
@@ -5567,19 +5709,28 @@ class MainActivity : ComponentActivity() {
                         binValidityDays = appSettings.binValidityDays,
                         darkTheme = appSettings.darkTheme,
                         onRestoreDoc = { docId ->
-                            libraryDocs = ScanStorage.restoreDocumentsFromTrash(this@MainActivity, listOf(docId))
+                            scope.launch(Dispatchers.IO) {
+                                val restored = ScanStorage.restoreDocumentsFromTrash(this@MainActivity, listOf(docId))
+                                withContext(Dispatchers.Main) { libraryDocs = restored }
+                            }
                             showToast("Restored scan to Library")
                         },
                         onRestoreAll = {
                             val ids = trashedLibraryDocs.map { it.id }
                             if (ids.isNotEmpty()) {
-                                libraryDocs = ScanStorage.restoreDocumentsFromTrash(this@MainActivity, ids)
+                                scope.launch(Dispatchers.IO) {
+                                    val restored = ScanStorage.restoreDocumentsFromTrash(this@MainActivity, ids)
+                                    withContext(Dispatchers.Main) { libraryDocs = restored }
+                                }
                                 showToast("Restored ${ids.size} scan(s) to Library")
                             }
                         },
                         onPermanentlyDeleteDoc = { doc ->
                             // Individual Bin delete uses normal confirmation + shredder (no lock screen needed)
-                            libraryDocs = ScanStorage.permanentlyDeleteDocuments(this@MainActivity, listOf(doc.id))
+                            scope.launch(Dispatchers.IO) {
+                                val remaining = ScanStorage.permanentlyDeleteDocuments(this@MainActivity, listOf(doc.id))
+                                withContext(Dispatchers.Main) { libraryDocs = remaining }
+                            }
                             showToast("Shredded & permanently deleted \"${doc.title}\"")
                         },
                         onEmptyBin = {
@@ -5597,7 +5748,10 @@ class MainActivity : ComponentActivity() {
                                         badge = "EMPTY BIN"
                                     )
                                     globalShredTask = paperStackBmp to {
-                                        libraryDocs = ScanStorage.permanentlyDeleteDocuments(this@MainActivity, allTrashIds)
+                                        scope.launch(Dispatchers.IO) {
+                                            val remaining = ScanStorage.permanentlyDeleteDocuments(this@MainActivity, allTrashIds)
+                                            withContext(Dispatchers.Main) { libraryDocs = remaining }
+                                        }
                                         showToast("Shredded & emptied Expiry Bin")
                                     }
                                 }
@@ -5687,7 +5841,9 @@ class MainActivity : ComponentActivity() {
                         },
                         dismissButton = {
                             TextButton(onClick = {
-                                ScanStorage.saveDraft(this@MainActivity, null)
+                                scope.launch(Dispatchers.IO) {
+                                    ScanStorage.saveDraft(this@MainActivity, null)
+                                }
                                 recoverableDraft = null
                             }) {
                                 Text("Discard")
@@ -6001,21 +6157,28 @@ class MainActivity : ComponentActivity() {
                             val itemsToEdit = pendingShareInItems
                             pendingShareInItems = emptyList()
                             scope.launch {
-                                val uris = itemsToEdit.mapNotNull { it.contentUriString?.let(Uri::parse) }
-                                val bitmaps = decodeUrisToBitmaps(uris)
-                                if (bitmaps.isNotEmpty()) {
+                                val uris = itemsToEdit.mapNotNull { item ->
+                                    item.contentUriString?.let(Uri::parse)
+                                        ?: item.filePath?.let { path -> Uri.fromFile(File(path)) }
+                                }
+                                val decoded = decodeUrisDetailed(uris)
+                                if (decoded.bitmaps.isNotEmpty()) {
                                     editState.resetSession(emptyList())
                                     val titleHint = FolderImportUtils.cleanTitleFromFilename(
                                         itemsToEdit.first().displayName,
                                         "Shared Scan"
                                     )
-                                    val hasPdf = uris.any { contentResolver.getType(it) == "application/pdf" }
+                                    val hasPdf = withContext(Dispatchers.IO) { uris.any { isPdfUri(it) } }
                                     ingestBitmaps(
-                                        bitmaps = bitmaps,
+                                        bitmaps = decoded.bitmaps,
                                         titleHint = titleHint,
                                         openCrop = !hasPdf,
                                         folderHint = targetGroup
                                     )
+                                } else if (decoded.encryptedPdfCount > 0) {
+                                    showToast("Password-protected PDF cannot be imported directly", durationMs = 3200L)
+                                } else {
+                                    showToast("Could not decode selected file(s)")
                                 }
                             }
                         }

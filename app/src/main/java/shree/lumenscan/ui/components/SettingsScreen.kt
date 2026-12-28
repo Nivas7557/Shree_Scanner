@@ -194,7 +194,8 @@ fun SettingsScreen(
     readyUpdateTag: String? = null,
     updateStatusText: String? = null,
     onCheckForUpdates: () -> Unit = {},
-    onInstallReadyUpdate: () -> Unit = {}
+    onInstallReadyUpdate: () -> Unit = {},
+    onImportLocalFiles: ((List<java.io.File>) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2580,7 +2581,8 @@ fun SettingsScreen(
                 null
             },
             onDismiss = { showInBuiltFileManager = false },
-            onStatusMessage = onClearCacheFeedback
+            onStatusMessage = onClearCacheFeedback,
+            onImportFiles = onImportLocalFiles
         )
     }
 

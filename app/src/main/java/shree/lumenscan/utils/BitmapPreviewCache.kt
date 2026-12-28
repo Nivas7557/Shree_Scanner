@@ -12,10 +12,10 @@ import kotlin.math.roundToInt
  */
 object BitmapPreviewCache {
 
-    //eng Size cache conservatively (~1/12th of app heap, clamped 12-24 MB) and never recycle evicted bitmaps Compose may still draw.
+    //eng Size cache generously (~1/9th of app heap, clamped 18-36 MB) and never recycle evicted bitmaps Compose may still draw.
     private val maxCacheKb: Int = run {
         val maxKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt()
-        (maxKb / 12).coerceIn(12 * 1024, 24 * 1024)
+        (maxKb / 9).coerceIn(18 * 1024, 36 * 1024)
     }
 
     private val cache = object : LruCache<String, Bitmap>(maxCacheKb) {
@@ -33,12 +33,12 @@ object BitmapPreviewCache {
         return if (bmp != null && !bmp.isRecycled) bmp else null
     }
 
-    //eng Store a display-capped copy (<= 2200px) so transitions avoid main-thread disk decode without OOM.
+    //eng Store a display-capped copy (<= 1600px) so transitions avoid main-thread disk decode without OOM or neighbor eviction.
     fun putDisplayBitmap(path: String, rotation: Int = 0, source: Bitmap?) {
         if (path.isBlank() || source == null || source.isRecycled) return
         val maxSide = max(source.width, source.height)
-        val displayBmp = if (maxSide > 2200) {
-            val scale = 2200f / maxSide.toFloat()
+        val displayBmp = if (maxSide > 1600) {
+            val scale = 1600f / maxSide.toFloat()
             Bitmap.createScaledBitmap(
                 source,
                 max(1, (source.width * scale).roundToInt()),

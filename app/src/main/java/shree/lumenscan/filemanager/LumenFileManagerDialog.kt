@@ -135,7 +135,8 @@ fun LumenFileManagerDialog(
     darkTheme: Boolean,
     initialDirectory: File? = null,
     onDismiss: () -> Unit,
-    onStatusMessage: (String) -> Unit = {}
+    onStatusMessage: (String) -> Unit = {},
+    onImportFiles: ((List<File>) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -196,6 +197,11 @@ fun LumenFileManagerDialog(
         }
         if (importable.isEmpty()) {
             notify("Select PDF or image files to import")
+            return
+        }
+        if (onImportFiles != null) {
+            onImportFiles.invoke(importable)
+            onDismiss()
             return
         }
         val launched = LocalFileManagerEngine.importFilesIntoLumenScan(context, importable)
@@ -1157,7 +1163,7 @@ private fun FileManagerListRow(
                 overflow = TextOverflow.Ellipsis
             )
             val subtitle = if (item.isDirectory) {
-                "${item.childCount} item(s) · $dateLabel"
+                if (item.childCount >= 0) "${item.childCount} item(s) · $dateLabel" else "Folder · $dateLabel"
             } else {
                 "${LocalFileManagerEngine.formatBytesCompact(item.sizeBytes)} · $dateLabel"
             }
@@ -1384,7 +1390,11 @@ private fun FileManagerGridCard(
             overflow = TextOverflow.Ellipsis
         )
         Text(
-            text = if (item.isDirectory) "${item.childCount} item(s)" else LocalFileManagerEngine.formatBytesCompact(item.sizeBytes),
+            text = if (item.isDirectory) {
+                if (item.childCount >= 0) "${item.childCount} item(s)" else "Folder"
+            } else {
+                LocalFileManagerEngine.formatBytesCompact(item.sizeBytes)
+            },
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1
