@@ -261,7 +261,7 @@ jobs:
 
           echo "Release Config: channel=${CHANNEL}, all_abis=${BUILD_ALL_ABIS}, storage=${APK_STORAGE_MODE} (${APK_STORAGE_REPO:-own}/${TARGET_ARCHIVE_DIR}), key_repo=${KEY_STORAGE_REPO:-<none>}, key_backup=${KEY_BACKUP_MODE}"
 
-      - name: Compute Independent Stable/Beta Version & Prevent Duplicates
+      - name: Gather Stable/Beta Channel Counters & Duplicate Check
         id: ver
         env:
           GH_TOKEN: ${{ github.token }}
@@ -272,16 +272,6 @@ jobs:
         run: |
           set -euo pipefail
 
-          ORIG_BUILD="$(gh api "repos/${REPO}/actions/workflows/testing.yml/runs?status=success&per_page=1" \
-            --jq '.workflow_runs[0].run_number // empty' 2>/dev/null || true)"
-          if [ -z "$ORIG_BUILD" ]; then
-            ORIG_BUILD="$(gh api "repos/${REPO}/actions/workflows/android-apk.yml/runs?status=success&per_page=1" \
-              --jq '.workflow_runs[0].run_number // empty' 2>/dev/null || true)"
-          fi
-          [ -z "$ORIG_BUILD" ] && ORIG_BUILD="$(git rev-list --count HEAD)"
-          ORIG_BUILD="$(printf '%s' "$ORIG_BUILD" | tr -cd '0-9')"
-          ORIG_BUILD="${ORIG_BUILD:-1}"
-
           RELEASES_JSON="$(gh api "repos/${REPO}/releases?per_page=100" 2>/dev/null || echo '[]')"
 
           MAX_STABLE="$(printf '%s' "$RELEASES_JSON" | jq -r '
@@ -291,47 +281,39 @@ jobs:
               | tonumber]
             | max // 0
           ')"
+          MAX_BETA="$(printf '%s' "$RELEASES_JSON" | jq -r '
+            [.[].tag_name
+              | select(test("^v[0-9]+\\.(beta|b)[0-9]+\\.[0-9]+"))
+              | capture("^v[0-9]+\\.(?:beta|b)(?<b>[0-9]+)\\.[0-9]+").b
+              | tonumber]
+            | max // 0
+          ')"
+
+          if [ -s ".apk-storage/.last_stable_num" ]; then
+            LS="$(tr -cd '0-9' < ".apk-storage/.last_stable_num")"
+            [ -n "$LS" ] && [ "$LS" -gt "$MAX_STABLE" ] && MAX_STABLE="$LS"
+          fi
+          if [ -s ".apk-storage/.last_beta_num" ]; then
+            LB="$(tr -cd '0-9' < ".apk-storage/.last_beta_num")"
+            [ -n "$LB" ] && [ "$LB" -gt "$MAX_BETA" ] && MAX_BETA="$LB"
+          fi
 
           if [ "$CHANNEL" = "stable" ]; then
             LAST_SAME_TAG="$(printf '%s' "$RELEASES_JSON" | jq -r '[.[] | select(.prerelease == false)][0].tag_name // ""')"
             LAST_SAME_SHA="$(printf '%s' "$RELEASES_JSON" | jq -r '[.[] | select(.prerelease == false)][0].target_commitish // ""')"
-            NEXT_STABLE=$((MAX_STABLE + 1))
-            NEXT_BETA=0
-            VERSION_NAME="${NEXT_STABLE}.0.${ORIG_BUILD}"
-            TAG_NAME="v${VERSION_NAME}"
             PRERELEASE="false"
             CHANNEL_LABEL="Stable"
           else
             LAST_SAME_TAG="$(printf '%s' "$RELEASES_JSON" | jq -r '[.[] | select(.prerelease == true)][0].tag_name // ""')"
             LAST_SAME_SHA="$(printf '%s' "$RELEASES_JSON" | jq -r '[.[] | select(.prerelease == true)][0].target_commitish // ""')"
-            MAX_BETA="$(printf '%s' "$RELEASES_JSON" | jq -r --arg s "$MAX_STABLE" '
-              [.[].tag_name
-                | select(test("^v" + $s + "\\.b[0-9]+\\.[0-9]+"))
-                | capture("^v[0-9]+\\.b(?<b>[0-9]+)\\.[0-9]+").b
-                | tonumber]
-              | max // 0
-            ')"
-            NEXT_STABLE="$MAX_STABLE"
-            NEXT_BETA=$((MAX_BETA + 1))
-            VERSION_NAME="${NEXT_STABLE}.b${NEXT_BETA}.${ORIG_BUILD}"
-            TAG_NAME="v${VERSION_NAME}"
             PRERELEASE="true"
             CHANNEL_LABEL="Beta"
           fi
 
-          if [ "$WANT_RELEASE" = "true" ]; then
-            if printf '%s' "$RELEASES_JSON" | jq -e --arg t "$TAG_NAME" 'any(.[]; .tag_name == $t)' >/dev/null; then
-              echo "::error::Duplicate release blocked: ${TAG_NAME} already exists."
-              exit 1
-            fi
-            if [ -n "$LAST_SAME_SHA" ] && [ "$LAST_SAME_SHA" = "$COMMIT_SHA" ]; then
-              echo "::error::Duplicate release blocked: ${CHANNEL_LABEL} release ${LAST_SAME_TAG} already targets commit ${COMMIT_SHA:0:7}."
-              exit 1
-            fi
+          if [ "$WANT_RELEASE" = "true" ] && [ -n "$LAST_SAME_SHA" ] && [ "$LAST_SAME_SHA" = "$COMMIT_SHA" ]; then
+            echo "::error::Duplicate release blocked: ${CHANNEL_LABEL} release ${LAST_SAME_TAG} already targets commit ${COMMIT_SHA:0:7}."
+            exit 1
           fi
-
-          VERSION_CODE=$((NEXT_STABLE * 1000000 + NEXT_BETA * 1000 + (ORIG_BUILD % 1000)))
-          [ "$VERSION_CODE" -lt 1 ] && VERSION_CODE=1
 
           PREV_RELEASE_SHA256=""
           if [ "$CHANNEL" = "stable" ]; then
@@ -344,15 +326,10 @@ jobs:
           {
             echo "channel_label=${CHANNEL_LABEL}"
             echo "prerelease=${PRERELEASE}"
-            echo "version_name=${VERSION_NAME}"
-            echo "version_code=${VERSION_CODE}"
-            echo "tag_name=${TAG_NAME}"
+            echo "max_stable=${MAX_STABLE}"
+            echo "max_beta=${MAX_BETA}"
             echo "prev_release_sha256=${PREV_RELEASE_SHA256}"
           } >> "$GITHUB_OUTPUT"
-          {
-            echo "APP_VERSION_NAME=${VERSION_NAME}"
-            echo "APP_VERSION_CODE=${VERSION_CODE}"
-          } >> "$GITHUB_ENV"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -439,7 +416,9 @@ jobs:
           CUSTOM_KEY_NAME: ${{ steps.cfg.outputs.custom_key_name }}
           EFFECTIVE_KEY_NAME: ${{ steps.cfg.outputs.effective_key_name }}
           PREV_RELEASE_SHA256: ${{ steps.ver.outputs.prev_release_sha256 }}
-          COMPUTED_VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          MAX_STABLE_INIT: ${{ steps.ver.outputs.max_stable }}
+          MAX_BETA_INIT: ${{ steps.ver.outputs.max_beta }}
+          WANT_RELEASE: ${{ steps.cfg.outputs.want_release }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -739,19 +718,57 @@ jobs:
             fi
           fi
 
-          # 3. Cross-check ALL recent GitHub Releases (both beta & stable)
-          ALL_RELEASES_JSON="$(gh api "repos/${REPO_FULL}/releases?per_page=15" 2>/dev/null || echo '[]')"
+          # 3. Cross-check ALL recent GitHub Releases (both beta & stable) + channel counters
+          MAX_STABLE_NUM="$(printf '%s' "${MAX_STABLE_INIT:-0}" | tr -cd '0-9')"
+          MAX_STABLE_NUM="${MAX_STABLE_NUM:-0}"
+          MAX_BETA_NUM="$(printf '%s' "${MAX_BETA_INIT:-0}" | tr -cd '0-9')"
+          MAX_BETA_NUM="${MAX_BETA_NUM:-0}"
+          for meta_root in "${APK_META_DIR}/${BASE_ARCHIVE_DIR}" "storage_repo_ks/${BASE_ARCHIVE_DIR}"; do
+            if [ -s "${meta_root}/.last_stable_num" ]; then
+              v="$(tr -cd '0-9' < "${meta_root}/.last_stable_num")"
+              [ -n "$v" ] && [ "$v" -gt "$MAX_STABLE_NUM" ] && MAX_STABLE_NUM="$v"
+            fi
+            if [ -s "${meta_root}/.last_beta_num" ]; then
+              v="$(tr -cd '0-9' < "${meta_root}/.last_beta_num")"
+              [ -n "$v" ] && [ "$v" -gt "$MAX_BETA_NUM" ] && MAX_BETA_NUM="$v"
+            fi
+          done
+
+          ALL_RELEASES_JSON="$(gh api "repos/${REPO_FULL}/releases?per_page=100" 2>/dev/null || echo '[]')"
           while IFS=$'\t' read -r rtag rbody; do
             [ -z "$rtag" ] && continue
             EXTRACTED_SHA="$(printf '%s' "$rbody" | sed -nE 's/.*Signing SHA-256[^A-F0-9a-f]*([A-Fa-f0-9]{64}).*/\1/p' | head -n 1 | tr '[:lower:]' '[:upper:]')"
             [ -n "$EXTRACTED_SHA" ] && add_baseline "$EXTRACTED_SHA" "GitHub Release ${rtag}"
+            TAG_VC="$(printf '%s' "$rtag" | sed -nE 's/^v[0-9]+\.(0|(beta|b)[0-9]+)\.([0-9]{6,})$/\3/p' | head -n 1 || true)"
+            [ -n "$TAG_VC" ] && bump_last_vc "$TAG_VC"
           done < <(printf '%s' "$ALL_RELEASES_JSON" | jq -r '.[] | [.tag_name, (.body // "" | gsub("[\\r\\n]+"; " "))] | @tsv' 2>/dev/null || true)
 
-          EFFECTIVE_VC="${COMPUTED_VERSION_CODE:-1}"
-          if [ "$LAST_VC" -ge "$EFFECTIVE_VC" ]; then
+          # Shared strictly monotonic 6/7-digit versionCode across Testing, Beta & Stable
+          VC_FLOOR=100000
+          if [ "$LAST_VC" -gt "$VC_FLOOR" ]; then
             EFFECTIVE_VC=$((LAST_VC + 1))
-            echo "Bumped versionCode to ${EFFECTIVE_VC} (above previous max ${LAST_VC}) to prevent downgrade conflicts."
+          else
+            EFFECTIVE_VC=$((VC_FLOOR + 1))
           fi
+
+          if [ "$CHANNEL" = "stable" ]; then
+            FINAL_STABLE_NUM=$((MAX_STABLE_NUM + 1))
+            FINAL_BETA_NUM="$MAX_BETA_NUM"
+            VERSION_NAME="v${FINAL_STABLE_NUM}.0.${EFFECTIVE_VC}"
+          else
+            FINAL_STABLE_NUM="$MAX_STABLE_NUM"
+            FINAL_BETA_NUM=$((MAX_BETA_NUM + 1))
+            VERSION_NAME="v${FINAL_STABLE_NUM}.beta${FINAL_BETA_NUM}.${EFFECTIVE_VC}"
+          fi
+          TAG_NAME="$VERSION_NAME"
+
+          if [ "$WANT_RELEASE" = "true" ]; then
+            if printf '%s' "$ALL_RELEASES_JSON" | jq -e --arg t "$TAG_NAME" 'any(.[]; .tag_name == $t)' >/dev/null; then
+              echo "::error::Duplicate release blocked: ${TAG_NAME} already exists."
+              exit 1
+            fi
+          fi
+          echo "Assigned channel=${CHANNEL}, versionName=${VERSION_NAME}, strictly monotonic versionCode=${EFFECTIVE_VC} (prev max=${LAST_VC})"
 
           # Priority: 1. GitHub Secrets -> 2. Private Storage Repo -> 3. Auto-generate ONLY if NO baseline & NO key
           if [ -n "${SECRET_KS_B64:-}" ]; then
@@ -870,12 +887,17 @@ jobs:
             echo "ACTIVE_KS_PASS=$KS_PASS"
             echo "ACTIVE_KEY_ALIAS=$KEY_ALIAS"
             echo "ACTIVE_KEY_PASS=$KEY_PASS"
+            echo "APP_VERSION_NAME=$VERSION_NAME"
             echo "APP_VERSION_CODE=$EFFECTIVE_VC"
           } >> "$GITHUB_ENV"
 
           {
             echo "effective_vc=${EFFECTIVE_VC}"
             echo "last_version_code=${LAST_VC}"
+            echo "version_name=${VERSION_NAME}"
+            echo "tag_name=${TAG_NAME}"
+            echo "stable_num=${FINAL_STABLE_NUM}"
+            echo "beta_num=${FINAL_BETA_NUM}"
             echo "save_key_to_repo=${SAVE_KEY_TO_REPO}"
             echo "upload_key_artifact=${UPLOAD_KEY_ARTIFACT}"
             echo "key_source=${KEY_SOURCE}"
@@ -929,7 +951,7 @@ jobs:
           BUILD_ALL_ABIS: ${{ steps.cfg.outputs.build_all_abis }}
           EXPECTED_SHA256: ${{ steps.keystore.outputs.sha256 }}
           LAST_VC: ${{ steps.keystore.outputs.last_version_code }}
-          TAG_NAME: ${{ steps.ver.outputs.tag_name }}
+          TAG_NAME: ${{ steps.keystore.outputs.tag_name }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -1023,9 +1045,11 @@ jobs:
           TARGET_ARCHIVE_DIR: ${{ steps.keystore.outputs.final_target_dir }}
           EFFECTIVE_KEY_NAME: ${{ steps.cfg.outputs.effective_key_name }}
           EFFECTIVE_VC: ${{ steps.keystore.outputs.effective_vc }}
+          STABLE_NUM: ${{ steps.keystore.outputs.stable_num }}
+          BETA_NUM: ${{ steps.keystore.outputs.beta_num }}
           SAVE_KEY_TO_REPO: ${{ steps.keystore.outputs.save_key_to_repo }}
           SHA256_FP: ${{ steps.keystore.outputs.sha256 }}
-          TAG_NAME: ${{ steps.ver.outputs.tag_name }}
+          TAG_NAME: ${{ steps.keystore.outputs.tag_name }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -1106,6 +1130,8 @@ jobs:
             printf '%s' "$TARGET_ARCHIVE_DIR" > "storage_repo_push/${BASE_ARCHIVE_DIR}/.last_selected_folder_release"
             printf '%s' "$SHA256_FP" > "storage_repo_push/${BASE_ARCHIVE_DIR}/.last_official_sha256"
             printf '%s' "$EFFECTIVE_VC" > "storage_repo_push/${BASE_ARCHIVE_DIR}/.last_version_code"
+            printf '%s' "$STABLE_NUM" > "storage_repo_push/${BASE_ARCHIVE_DIR}/.last_stable_num"
+            printf '%s' "$BETA_NUM" > "storage_repo_push/${BASE_ARCHIVE_DIR}/.last_beta_num"
             commit_and_push_orphan storage_repo_push "Release ${TAG_NAME} -> ${TARGET_ARCHIVE_DIR}"
           fi
 
@@ -1124,8 +1150,10 @@ jobs:
           APP_TITLE: ${{ steps.apk.outputs.app_title }}
           TARGET_ARCHIVE_DIR: ${{ steps.keystore.outputs.final_target_dir }}
           EFFECTIVE_VC: ${{ steps.keystore.outputs.effective_vc }}
+          STABLE_NUM: ${{ steps.keystore.outputs.stable_num }}
+          BETA_NUM: ${{ steps.keystore.outputs.beta_num }}
           SHA256_FP: ${{ steps.keystore.outputs.sha256 }}
-          TAG_NAME: ${{ steps.ver.outputs.tag_name }}
+          TAG_NAME: ${{ steps.keystore.outputs.tag_name }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -1150,6 +1178,8 @@ jobs:
             mkdir -p own_repo_push/.apk-storage
             printf '%s' "$SHA256_FP" > own_repo_push/.apk-storage/.last_official_sha256
             printf '%s' "$EFFECTIVE_VC" > own_repo_push/.apk-storage/.last_version_code
+            printf '%s' "$STABLE_NUM" > own_repo_push/.apk-storage/.last_stable_num
+            printf '%s' "$BETA_NUM" > own_repo_push/.apk-storage/.last_beta_num
 
             cd own_repo_push
             git config user.name "github-actions[bot]"
@@ -1190,8 +1220,8 @@ jobs:
         if: steps.cfg.outputs.want_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.ver.outputs.tag_name }}
-          name: "${{ steps.apk.outputs.app_title }} ${{ steps.ver.outputs.tag_name }} (${{ steps.ver.outputs.channel_label }})"
+          tag_name: ${{ steps.keystore.outputs.tag_name }}
+          name: "${{ steps.apk.outputs.app_title }} ${{ steps.keystore.outputs.tag_name }} (${{ steps.ver.outputs.channel_label }})"
           prerelease: ${{ steps.ver.outputs.prerelease }}
           generate_release_notes: true
           target_commitish: ${{ github.sha }}
@@ -1203,14 +1233,15 @@ jobs:
             ${{ env.APK_ASSETS_MD }}
 
             - **Channel:** `${{ steps.ver.outputs.channel_label }}`
-            - **Version:** `${{ steps.ver.outputs.version_name }}`
+            - **Version:** `${{ steps.keystore.outputs.version_name }}`
+            - **Version Code:** `${{ steps.keystore.outputs.effective_vc }}`
             - **Signature Status:** `${{ steps.keystore.outputs.sig_status }}`
             - **Signing SHA-256:** `${{ steps.keystore.outputs.sha256 }}`
           files: out_apks/*.apk
 
       - name: Write Release Summary
         env:
-          TAG_NAME: ${{ steps.ver.outputs.tag_name }}
+          TAG_NAME: ${{ steps.keystore.outputs.tag_name }}
           CHANNEL_LABEL: ${{ steps.ver.outputs.channel_label }}
           KEY_SOURCE: ${{ steps.keystore.outputs.key_source }}
           SIG_STATUS: ${{ steps.keystore.outputs.sig_status }}

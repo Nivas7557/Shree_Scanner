@@ -757,28 +757,29 @@ jobs:
           gradle-version: '8.10.2'
           cache-read-only: false
 
-      - name: Get IST Time, Date & Strictly Monotonic App Version
+      - name: Get IST Time, Date & Shared Monotonic App Version
         id: meta
         env:
-          RUN_NUM: ${{ github.run_number }}
           LAST_VC: ${{ steps.keystore.outputs.last_version_code }}
         run: |
           set -euo pipefail
           STAMP=$(TZ='Asia/Kolkata' date +'%I-%M_%p_%d-%m')
-          MAJOR=$((RUN_NUM / 100))
-          MINOR=$(((RUN_NUM / 10) % 10))
-          PATCH=$((RUN_NUM % 10))
-          VERSION="${MAJOR}.${MINOR}.${PATCH}"
-          VERSION_CODE="$RUN_NUM"
-          if [ -n "${LAST_VC:-}" ] && [ "$LAST_VC" -ge "$VERSION_CODE" ]; then
-            VERSION_CODE=$((LAST_VC + 1))
+          VC_FLOOR=100000
+          PREV_VC="${LAST_VC:-0}"
+          PREV_VC="$(printf '%s' "$PREV_VC" | tr -cd '0-9')"
+          PREV_VC="${PREV_VC:-0}"
+          if [ "$PREV_VC" -gt "$VC_FLOOR" ]; then
+            VERSION_CODE=$((PREV_VC + 1))
+          else
+            VERSION_CODE=$((VC_FLOOR + 1))
           fi
+          VERSION="testing.${VERSION_CODE}"
           echo "dt=${STAMP}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "APP_VERSION_NAME=${VERSION}" >> "$GITHUB_ENV"
           echo "APP_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
-          echo "Assigned version=${VERSION}, strictly monotonic versionCode=${VERSION_CODE}"
+          echo "Assigned versionName=${VERSION}, strictly monotonic versionCode=${VERSION_CODE} (prev max=${PREV_VC})"
 
       - name: Build Official Test APK(s)
         env:
@@ -813,9 +814,9 @@ jobs:
             local src="$1" label="$2"
             local dest
             if [ -n "$label" ]; then
-              dest="out_apks/${APP_TITLE}_test_v${APP_VER}_${DT}_${label}.apk"
+              dest="out_apks/${APP_TITLE}_${APP_VER}_${DT}_${label}.apk"
             else
-              dest="out_apks/${APP_TITLE}_test_v${APP_VER}_${DT}.apk"
+              dest="out_apks/${APP_TITLE}_${APP_VER}_${DT}.apk"
             fi
             cp "$src" "$dest"
             if [ -n "$AAPT2" ]; then
@@ -949,7 +950,7 @@ jobs:
             (
               cd "${dest}/${TARGET_ARCHIVE_DIR}"
               OLDEST=$((MAX_BUILDS - 1))
-              for f in ${APP_TITLE}_test_*.apk; do
+              for f in ${APP_TITLE}_test_*.apk ${APP_TITLE}_testing.*.apk; do
                 num="$(printf '%s' "$f" | sed -n "s/^${APP_TITLE}_test_old_\\([0-9]\\+\\)_.*\\.apk$/\\1/p")"
                 [ -n "$num" ] && [ "$num" -ge "$OLDEST" ] && rm -f "$f"
               done
@@ -960,11 +961,11 @@ jobs:
                 done
               done
               if [ "$OLDEST" -ge 1 ]; then
-                for f in ${APP_TITLE}_test_v*.apk; do
-                  mv "$f" "${f/${APP_TITLE}_test_/${APP_TITLE}_test_old_1_}"
+                for f in ${APP_TITLE}_test_v*.apk ${APP_TITLE}_testing.*.apk; do
+                  mv "$f" "${APP_TITLE}_test_old_1_${f#${APP_TITLE}_}"
                 done
               else
-                rm -f ${APP_TITLE}_test_*.apk
+                rm -f ${APP_TITLE}_test_*.apk ${APP_TITLE}_testing.*.apk
               fi
             )
             cp out_apks/*.apk "${dest}/${TARGET_ARCHIVE_DIR}/"
@@ -1039,7 +1040,7 @@ jobs:
             (
               cd "own_repo_push/${TARGET_ARCHIVE_DIR}"
               OLDEST=$((MAX_BUILDS - 1))
-              for f in ${APP_TITLE}_test_*.apk; do
+              for f in ${APP_TITLE}_test_*.apk ${APP_TITLE}_testing.*.apk; do
                 num="$(printf '%s' "$f" | sed -n "s/^${APP_TITLE}_test_old_\\([0-9]\\+\\)_.*\\.apk$/\\1/p")"
                 [ -n "$num" ] && [ "$num" -ge "$OLDEST" ] && rm -f "$f"
               done
@@ -1050,11 +1051,11 @@ jobs:
                 done
               done
               if [ "$OLDEST" -ge 1 ]; then
-                for f in ${APP_TITLE}_test_v*.apk; do
-                  mv "$f" "${f/${APP_TITLE}_test_/${APP_TITLE}_test_old_1_}"
+                for f in ${APP_TITLE}_test_v*.apk ${APP_TITLE}_testing.*.apk; do
+                  mv "$f" "${APP_TITLE}_test_old_1_${f#${APP_TITLE}_}"
                 done
               else
-                rm -f ${APP_TITLE}_test_*.apk
+                rm -f ${APP_TITLE}_test_*.apk ${APP_TITLE}_testing.*.apk
               fi
             )
             cp out_apks/*.apk "own_repo_push/${TARGET_ARCHIVE_DIR}/"
@@ -1109,7 +1110,7 @@ jobs:
             LOC="Artifacts Only"
           fi
           {
-            echo "### ✅ Official Test Build Complete (\`v${APP_VER}\`)"
+            echo "### ✅ Official Test Build Complete (\`${APP_VER}\`)"
             echo "- **Signing:** \`Official Release Key\` (Zero Install Conflicts)"
             echo "- **Key Source / Status:** \`${KEY_SOURCE}\` / \`${SIG_STATUS}\`"
             echo "- **Signing SHA-256:** \`${SHA256_FP}\`"
@@ -1124,7 +1125,7 @@ jobs:
         if: steps.cfg.outputs.want_artifact == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: official-test-${{ steps.meta.outputs.version }}-apks
+          name: official-${{ steps.meta.outputs.version }}-apks
           path: out_apks/*.apk
           compression-level: 0
 
