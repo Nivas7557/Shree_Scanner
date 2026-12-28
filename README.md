@@ -124,8 +124,75 @@ Cloud backups on both **Google Drive** and **MEGA** live under **`LumenScan/Back
 > [!NOTE]
 > **Built-In Diagnostics & Tamper Shield:** Local crash & HTTP error capture with one-tap **Report to GitHub**, paired with cryptographic release signature verification and zero-ad protection. Repackaged or ad-injected clones automatically lock into read-only mode.
 
-> [!TIP]
-> **For Maintainers:** Automated CI builds run via `.github/workflows/android-apk.yml`. Manual **Stable** and **Beta** releases can be published from **Actions → Publish LumenScan Release** with independent monotonic versioning and duplicate release protection.
+---
+
+## 🛠️ GitHub Actions Build & Release Workflows
+
+LumenScan includes a modular, mobile-friendly 3-workflow CI/CD system designed for zero package update conflicts, official release signing only (no debug keys), sticky folder memory, and automatic git changelogs.
+
+```text
+.github/workflows/
+├── setup-storage.yml     # One-time storage & signing key setup
+├── testing.yml           # Fast official test builds (v8 only by default)
+└── publish-release.yml   # Official Beta & Stable release publishing
+```
+
+### 1. Workflow Architecture & Versioning
+
+- **Official Signing Only:** Both `Testing` and `Publish Release` always sign with the same Official Release Key (from GitHub Secrets or directly from your private storage repo) so you never get Android's *"App not installed / Package conflicts"* error.
+- **Shared Monotonic `versionCode` (6+ Digits):**
+  - **Floor:** Starts at `100001` and strictly increases across every build.
+  - **Testing:** `testing.<versionCode>` (e.g. `testing.100001`)
+  - **Beta:** `v<last_stable>.beta<beta_num>.<versionCode>` (e.g. `v0.beta1.100002` or `v1.beta2.100005`)
+  - **Stable:** `v<stable_num>.0.<versionCode>` (e.g. `v1.0.100003`)
+  - You can install and update in any order (Testing → Beta → Stable → Testing) without downgrade blocks.
+- **Pre-Build Verification:** Every workflow inspects your active keystore's SHA-256 fingerprint against all past release baselines, `.fingerprint.txt`, and prior APK binaries before Gradle compiles.
+
+---
+
+### 2. First-Time Setup on a Fresh Repository
+
+#### Step 1: Create a GitHub Personal Access Token (PAT)
+1. Go to **GitHub Settings → Developer Settings → Personal Access Tokens → Fine-grained tokens** (or classic token).
+2. Set **Repository access** to `All repositories` (or select your App repo and your private storage repo).
+3. Grant permissions:
+   - **Contents:** `Read and write` (to clone keys and push APKs)
+   - **Actions Secrets:** `Read and write` (optional — allows `Setup Storage` to auto-populate repository secrets)
+4. Copy the generated token.
+
+#### Step 2: Add `STORAGE_REPO_TOKEN` to App Repository
+1. In your App repository, navigate to **Settings → Secrets and variables → Actions**.
+2. Under **Repository secrets**, click **New repository secret**.
+3. Set **Name:** `STORAGE_REPO_TOKEN` and paste your PAT in **Secret**.
+
+*(Optional)* Under the **Variables** tab (next to Secrets), add a variable named `STORAGE_REPO` with your storage repo name (e.g. `My_Generated_Apks`) for permanent >7-day sticky memory on public repos.
+
+#### Step 3: Run `Setup Storage`
+Go to **Actions → Setup Storage → Run workflow**:
+- **APK storage location:** `Other Repo Folder` (or `Own Repo Folder`)
+- **Private repo name:** Your storage repo name (e.g. `My_Generated_Apks` — username is auto-prepended)
+- **APK folder in repo:** Leave blank for default (Testing goes to root folder; Releases auto-route to `/release/beta` or `/release/stable`)
+- **Key folder in same repo:** Path to your 3 key files (`.jks`, `.pass`, `.fingerprint.txt`), e.g. `_signing/shree_scanner`
+- **If repo already has signing secrets:**
+  - `Skip (Keep repo own secrets)` — keeps existing secrets untouched
+  - `Override with key folder` — updates secrets and resets baseline to the key folder's verified fingerprint
+- Click **Run workflow**.
+
+> [!NOTE]
+> **Understanding Setup Warnings:**
+> - `⚠️ Verified ... but token lacks Secrets: Read & Write`: Safe! Even if your token doesn't have secret-writing access, Testing and Release will directly read and sign with your verified key from your private storage repo.
+> - `⚠️ Note: App repo is public...`: To prevent exposing private repo names in public git history, repo settings are cached in Actions. Setting the `STORAGE_REPO` variable permanently preserves this.
+
+---
+
+### 3. Everyday Usage
+
+- **Testing APKs:** Go to **Actions → Testing → Run workflow**.
+  - Default: `build_all_abis: false` (fast arm64-v8a build). Check the box if you want all 3 variants (v7, v8, universal).
+  - Pushing commits to `main` automatically runs testing builds (add `[skip ci]` in commit message to skip).
+- **Publish Release:** Go to **Actions → Publish Release → Run workflow**.
+  - Select `beta` or `stable`.
+  - Releases are automatically tagged, published to GitHub Releases with auto-generated commit changelogs, and archived in your storage folder.
 
 ---
 

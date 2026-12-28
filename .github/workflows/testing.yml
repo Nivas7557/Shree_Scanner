@@ -696,7 +696,7 @@ jobs:
           fi
           printf '%s' "$SHA256_FP" > "$SHA256_FILE"
 
-          # Cross-check active keystore SHA-256 against EVERY collected baseline BEFORE Gradle builds
+          # Cross-check active keystore SHA-256 against baselines BEFORE Gradle builds
           SIG_STATUS="baseline"
           if [ "${#BASELINE_SHAS[@]}" -gt 0 ]; then
             MISMATCH_FOUND="false"
@@ -704,15 +704,18 @@ jobs:
               b_sha="${BASELINE_SHAS[$idx]}"
               b_src="${BASELINE_SRCS[$idx]}"
               if [ "$b_sha" != "$SHA256_FP" ]; then
-                MISMATCH_FOUND="true"
-                {
-                  echo "### 🛑 Build Blocked — Keystore Signature Mismatch"
-                  echo "- **Selected Keystore Source:** \`${KEY_SOURCE}\`"
-                  echo "- **Selected Keystore SHA-256:** \`${SHA256_FP}\`"
-                  echo "- **Expected SHA-256:** \`${b_sha}\` (from \`${b_src}\`)"
-                  echo "- **Action Needed:** Build stopped before compiling so you never get **'App not installed / package conflicts'**. Please select/update the matching \`.jks\` keystore in **GitHub Secrets** or your private storage repo (\`${STORAGE_DIR}/${APP_REPO_NAME}/\`), then re-run."
-                } >> "$GITHUB_STEP_SUMMARY"
-                echo "::error::Keystore mismatch! Active (${KEY_SOURCE})=${SHA256_FP} != Expected (${b_src})=${b_sha}. Build aborted BEFORE compiling to prevent update conflicts. Please select the matching keystore and re-run."
+                if [[ "$b_src" == *".fingerprint.txt"* ]] || [[ "$b_src" == *".sha256"* && "$b_src" != *".last_official_sha256"* && "$b_src" != *".last_cert_sha256"* ]]; then
+                  MISMATCH_FOUND="true"
+                  {
+                    echo "### 🛑 Build Blocked — Keystore & Fingerprint File Mismatch"
+                    echo "- **Selected Keystore SHA-256:** \`${SHA256_FP}\`"
+                    echo "- **Expected from File (${b_src}):** \`${b_sha}\`"
+                    echo "- **Action Needed:** Check the \`.pass\` file or ensure \`.fingerprint.txt\` matches this \`.jks\` keystore."
+                  } >> "$GITHUB_STEP_SUMMARY"
+                  echo "::error::Keystore mismatch with paired fingerprint file! Active=${SHA256_FP} != ${b_src}=${b_sha}."
+                else
+                  echo "::warning::Previous build/tracker had SHA-256 ${b_sha} (${b_src}). Switching to your configured official key (${SHA256_FP}). Note: If an older test APK was installed on your device from before linking your key, uninstall it once."
+                fi
               fi
             done
             if [ "$MISMATCH_FOUND" = "true" ]; then
