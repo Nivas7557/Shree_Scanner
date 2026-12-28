@@ -124,15 +124,28 @@ jobs:
           CFG_REPO="$(read_kv "$OWN_CFG" "APK_STORAGE_REPO")"
           CFG_FOLDER="$(read_kv "$OWN_CFG" "TESTING_FOLDER")"
           CFG_KEY_BACKUP="$(read_kv "$OWN_CFG" "KEY_BACKUP_MODE")"
+          CFG_KEY_REPO="$(read_kv "$OWN_CFG" "KEY_STORAGE_REPO")"
+          CFG_KEY_DIR="$(read_kv "$OWN_CFG" "KEY_STORAGE_DIR")"
 
           [ -z "$CFG_MODE" ] && CFG_MODE="$(read_kv "$CACHE_CFG" "APK_STORAGE_MODE")"
           [ -z "$CFG_REPO" ] && CFG_REPO="$(read_kv "$CACHE_CFG" "APK_STORAGE_REPO")"
           [ -z "$CFG_FOLDER" ] && CFG_FOLDER="$(read_kv "$CACHE_CFG" "TESTING_FOLDER")"
           [ -z "$CFG_KEY_BACKUP" ] && CFG_KEY_BACKUP="$(read_kv "$CACHE_CFG" "KEY_BACKUP_MODE")"
+          [ -z "$CFG_KEY_REPO" ] && CFG_KEY_REPO="$(read_kv "$CACHE_CFG" "KEY_STORAGE_REPO")"
+          [ -z "$CFG_KEY_DIR" ] && CFG_KEY_DIR="$(read_kv "$CACHE_CFG" "KEY_STORAGE_DIR")"
 
           CFG_REPO="$(normalize_repo "${CFG_REPO:-}")"
           if [ -n "$CFG_REPO" ] && ! printf '%s' "$CFG_REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
             CFG_REPO=""
+          fi
+          CFG_KEY_REPO="$(normalize_repo "${CFG_KEY_REPO:-}")"
+          if [ -n "$CFG_KEY_REPO" ] && ! printf '%s' "$CFG_KEY_REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
+            CFG_KEY_REPO=""
+          fi
+          CFG_KEY_DIR="$(clean_rel_path "${CFG_KEY_DIR:-}")"
+          if [ -n "$CFG_KEY_DIR" ]; then
+            validate_folder_path "$CFG_KEY_DIR" "KEY_STORAGE_DIR"
+            STORAGE_DIR="$CFG_KEY_DIR"
           fi
 
           APK_STORAGE_MODE="own_repo"
@@ -174,7 +187,9 @@ jobs:
 
           KEY_STORAGE_REPO=""
           if [ "$HAS_STORAGE_TOKEN" = "true" ]; then
-            if [ -n "$VAR_REPO_CLEAN" ]; then
+            if [ -n "$CFG_KEY_REPO" ]; then
+              KEY_STORAGE_REPO="$CFG_KEY_REPO"
+            elif [ -n "$VAR_REPO_CLEAN" ]; then
               KEY_STORAGE_REPO="$VAR_REPO_CLEAN"
             elif [ -n "$APK_STORAGE_REPO" ]; then
               KEY_STORAGE_REPO="$APK_STORAGE_REPO"
@@ -438,11 +453,20 @@ jobs:
                 return 0
               fi
             done
-            if [ -z "$CUSTOM_KEY_NAME" ] && [ -d "$app_dir" ]; then
-              local found=("$app_dir"/*.jks)
-              if [ "${#found[@]}" -eq 1 ] && [ -s "${found[0]}" ]; then
-                MATCHED_KS="${found[0]}"
-                return 0
+            if [ -z "$CUSTOM_KEY_NAME" ]; then
+              if [ -d "$app_dir" ]; then
+                local found=("$app_dir"/*.jks)
+                if [ "${#found[@]}" -eq 1 ] && [ -s "${found[0]}" ]; then
+                  MATCHED_KS="${found[0]}"
+                  return 0
+                fi
+              fi
+              if [ -d "$base_dir" ]; then
+                local base_found=("$base_dir"/*.jks)
+                if [ "${#base_found[@]}" -eq 1 ] && [ -s "${base_found[0]}" ]; then
+                  MATCHED_KS="${base_found[0]}"
+                  return 0
+                fi
               fi
             fi
           }
@@ -458,8 +482,14 @@ jobs:
               KS_PASS="$SECRET_KS_PASS"
               printf '%s' "$KS_PASS" > "$PASS_FILE"
             else
-              echo "::error::Missing password file for '${ks_path}' and RELEASE_KEYSTORE_PASSWORD secret is empty."
-              exit 1
+              local dir_pass=("$(dirname "$ks_path")"/*.pass)
+              if [ "${#dir_pass[@]}" -eq 1 ] && [ -s "${dir_pass[0]}" ]; then
+                cp "${dir_pass[0]}" "$PASS_FILE"
+                KS_PASS="$(tr -d '[:space:]' < "$PASS_FILE")"
+              else
+                echo "::error::Missing password file for '${ks_path}' and RELEASE_KEYSTORE_PASSWORD secret is empty."
+                exit 1
+              fi
             fi
             if [ -s "${stem}.alias" ]; then
               KEY_ALIAS="$(tr -d '[:space:]' < "${stem}.alias")"
@@ -472,9 +502,17 @@ jobs:
             fi
             printf '%s' "$KEY_ALIAS" > "$ALIAS_FILE"
             KEY_PASS="${SECRET_KEY_PASS:-$KS_PASS}"
-            if [ -z "$PREV_SHA256" ] && [ -s "${stem}.sha256" ]; then
-              PREV_SHA256="$(tr -d ':[:space:]' < "${stem}.sha256" | tr '[:lower:]' '[:upper:]')"
-              PREV_SHA256_SOURCE="${stem}.sha256"
+            if [ -s "${stem}.sha256" ]; then
+              KEY_FP_RAW="$(tr -d ':[:space:]' < "${stem}.sha256" | tr '[:lower:]' '[:upper:]')"
+              if printf '%s' "$KEY_FP_RAW" | grep -Eq '^[A-F0-9]{64}$'; then
+                add_baseline "$KEY_FP_RAW" "${stem}.sha256"
+              fi
+            fi
+            if [ -s "${stem}.fingerprint.txt" ]; then
+              KEY_FP_TXT="$(sed -nE 's/.*([A-Fa-f0-9]{2}(:[A-Fa-f0-9]{2}){31}|[A-Fa-f0-9]{64}).*/\1/p' "${stem}.fingerprint.txt" | head -n 1 | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')"
+              if printf '%s' "$KEY_FP_TXT" | grep -Eq '^[A-F0-9]{64}$'; then
+                add_baseline "$KEY_FP_TXT" "${stem}.fingerprint.txt"
+              fi
             fi
           }
 
@@ -495,28 +533,92 @@ jobs:
             KEY_SOURCE="generated_new_official"
           }
 
-          LAST_VC=""
+          AAPT2_BIN="$(find "${ANDROID_HOME}/build-tools" -name "aapt2" 2>/dev/null | sort -V | tail -n 1 || true)"
+          APKSIGNER_BIN="$(find "${ANDROID_HOME}/build-tools" -name "apksigner" 2>/dev/null | sort -V | tail -n 1 || true)"
+
+          BASELINE_SHAS=()
+          BASELINE_SRCS=()
+          add_baseline() {
+            local fp="$1" src="$2"
+            fp="$(printf '%s' "$fp" | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')"
+            if printf '%s' "$fp" | grep -Eq '^[A-F0-9]{64}$'; then
+              BASELINE_SHAS+=("$fp")
+              BASELINE_SRCS+=("$src")
+            fi
+          }
+
+          LAST_VC=0
+          bump_last_vc() {
+            local v="$1"
+            v="$(printf '%s' "$v" | tr -cd '0-9')"
+            if [ -n "$v" ] && [ "$v" -gt "$LAST_VC" ]; then
+              LAST_VC="$v"
+            fi
+          }
+
+          scan_prev_apks() {
+            local dir="$1" label="$2"
+            [ -d "$dir" ] || return 0
+            local apk_files=("$dir"/*.apk)
+            for p_apk in "${apk_files[@]}"; do
+              [ -s "$p_apk" ] || continue
+              if [ -n "$AAPT2_BIN" ]; then
+                local avc
+                avc="$("$AAPT2_BIN" dump badging "$p_apk" 2>/dev/null | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p" | head -n 1 || true)"
+                bump_last_vc "$avc"
+              fi
+              if [ -n "$APKSIGNER_BIN" ]; then
+                local asha
+                asha="$("$APKSIGNER_BIN" verify --print-certs "$p_apk" 2>/dev/null | awk -F'SHA-256 digest: ' '/SHA-256 digest:/{print $2; exit}' | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]' || true)"
+                add_baseline "$asha" "${label}/$(basename "$p_apk")"
+              fi
+            done
+          }
+
+          # 1. Cross-check OWN repo metadata & existing APKs (always, even if switching to other_repo)
+          if [ -s ".apk-storage/.last_version_code" ]; then
+            bump_last_vc "$(cat ".apk-storage/.last_version_code")"
+          fi
+          if [ -s ".apk-storage/.last_official_sha256" ]; then
+            add_baseline "$(cat ".apk-storage/.last_official_sha256")" "${REPO_FULL}/.apk-storage/.last_official_sha256"
+          fi
+          if [ "$APK_STORAGE_MODE" = "own_repo" ]; then
+            if [ -s "${TARGET_ARCHIVE_DIR}/.last_cert_sha256" ]; then
+              add_baseline "$(cat "${TARGET_ARCHIVE_DIR}/.last_cert_sha256")" "${REPO_FULL}/${TARGET_ARCHIVE_DIR}/.last_cert_sha256"
+            fi
+            scan_prev_apks "${TARGET_ARCHIVE_DIR}" "${REPO_FULL}/${TARGET_ARCHIVE_DIR}"
+          fi
+
+          # 2. Cross-check EXTERNAL repo metadata & existing APKs (always when cloned)
           if [ "$APK_STORAGE_MODE" = "other_repo" ] && [ "$APK_META_AVAILABLE" = "true" ]; then
-            META_ROOT="${APK_META_DIR}/${BASE_ARCHIVE_DIR}"
-            META_LABEL="${APK_STORAGE_REPO}/${BASE_ARCHIVE_DIR}"
-          else
-            META_ROOT=".apk-storage"
-            META_LABEL="${REPO_FULL}/.apk-storage"
+            if [ -s "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.last_version_code" ]; then
+              bump_last_vc "$(cat "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.last_version_code")"
+            fi
+            if [ -s "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.last_official_sha256" ]; then
+              add_baseline "$(cat "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.last_official_sha256")" "${APK_STORAGE_REPO}/${BASE_ARCHIVE_DIR}/.last_official_sha256"
+            fi
+            if [ -s "${APK_META_DIR}/${TARGET_ARCHIVE_DIR}/.last_cert_sha256" ]; then
+              add_baseline "$(cat "${APK_META_DIR}/${TARGET_ARCHIVE_DIR}/.last_cert_sha256")" "${APK_STORAGE_REPO}/${TARGET_ARCHIVE_DIR}/.last_cert_sha256"
+            fi
+            scan_prev_apks "${APK_META_DIR}/${TARGET_ARCHIVE_DIR}" "${APK_STORAGE_REPO}/${TARGET_ARCHIVE_DIR}"
+          elif [ "$KEY_STORAGE_AVAILABLE" = "true" ]; then
+            if [ -s "storage_repo_ks/${BASE_ARCHIVE_DIR}/.last_version_code" ]; then
+              bump_last_vc "$(cat "storage_repo_ks/${BASE_ARCHIVE_DIR}/.last_version_code")"
+            fi
+            if [ -s "storage_repo_ks/${BASE_ARCHIVE_DIR}/.last_official_sha256" ]; then
+              add_baseline "$(cat "storage_repo_ks/${BASE_ARCHIVE_DIR}/.last_official_sha256")" "${KEY_STORAGE_REPO}/${BASE_ARCHIVE_DIR}/.last_official_sha256"
+            fi
           fi
 
-          if [ -s "${META_ROOT}/.last_version_code" ]; then
-            LAST_VC="$(tr -cd '0-9' < "${META_ROOT}/.last_version_code")"
-          fi
+          # 3. Cross-check ALL recent GitHub Releases (both beta & stable)
+          RELEASES_JSON="$(gh api "repos/${REPO_FULL}/releases?per_page=15" 2>/dev/null || echo '[]')"
+          while IFS=$'\t' read -r rtag rbody; do
+            [ -z "$rtag" ] && continue
+            EXTRACTED_SHA="$(printf '%s' "$rbody" | sed -nE 's/.*Signing SHA-256[^A-F0-9a-f]*([A-Fa-f0-9]{64}).*/\1/p' | head -n 1 | tr '[:lower:]' '[:upper:]')"
+            [ -n "$EXTRACTED_SHA" ] && add_baseline "$EXTRACTED_SHA" "GitHub Release ${rtag}"
+          done < <(printf '%s' "$RELEASES_JSON" | jq -r '.[] | [.tag_name, (.body // "" | gsub("[\\r\\n]+"; " "))] | @tsv' 2>/dev/null || true)
 
-          if [ -s "${META_ROOT}/.last_official_sha256" ]; then
-            PREV_SHA256="$(tr -d ':[:space:]' < "${META_ROOT}/.last_official_sha256" | tr '[:lower:]' '[:upper:]')"
-            PREV_SHA256_SOURCE="${META_LABEL}/.last_official_sha256"
-          elif [ -n "$APK_META_DIR" ] && [ -s "${APK_META_DIR}/${TARGET_ARCHIVE_DIR}/.last_cert_sha256" ]; then
-            PREV_SHA256="$(tr -d ':[:space:]' < "${APK_META_DIR}/${TARGET_ARCHIVE_DIR}/.last_cert_sha256" | tr '[:lower:]' '[:upper:]')"
-            PREV_SHA256_SOURCE="${TARGET_ARCHIVE_DIR}/.last_cert_sha256"
-          fi
-
-          # Priority: 1. GitHub Secrets -> 2. Private Storage Repo -> 3. Auto-generate ONLY if missing
+          # Priority: 1. GitHub Secrets -> 2. Private Storage Repo -> 3. Auto-generate ONLY if NO baseline & NO key
           if [ -n "${SECRET_KS_B64:-}" ]; then
             printf '%s' "$SECRET_KS_B64" | base64 -d > "$KS_FILE"
             KS_PASS="${SECRET_KS_PASS:-}"
@@ -541,8 +643,22 @@ jobs:
             fi
           fi
 
+          # Hard Guard: NEVER silently generate a brand-new key when previous builds already exist!
           if [ "$KEY_SOURCE" = "unknown" ]; then
-            echo "No existing official key found. Generating fresh persistent official signing key..."
+            if [ "${#BASELINE_SHAS[@]}" -gt 0 ]; then
+              EXPECTED_FP="${BASELINE_SHAS[0]}"
+              EXPECTED_SRC="${BASELINE_SRCS[0]}"
+              {
+                echo "### 🛑 Build Blocked — Existing Keystore Missing"
+                echo "- **Expected Signing SHA-256:** \`${EXPECTED_FP}\` (from \`${EXPECTED_SRC}\`)"
+                echo "- **Reason:** Previous APK/build already exists, and no keystore was found in GitHub Secrets or your private storage repo."
+                echo "- **Action Needed:** Select/upload the matching \`.jks\` keystore in **GitHub Secrets** (\`RELEASE_KEYSTORE_BASE64\`, \`RELEASE_KEYSTORE_PASSWORD\`, \`RELEASE_KEY_ALIAS\`, \`RELEASE_KEY_PASSWORD\`) OR place it in your private storage repo (\`${STORAGE_DIR}/${APP_REPO_NAME}/\`), then re-run."
+              } >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::Build blocked to prevent 'package conflicts' error! Existing build uses SHA-256 ${EXPECTED_FP} (${EXPECTED_SRC}), but no keystore was found. Please select/configure the matching keystore in GitHub Secrets or your private storage repo and re-run."
+              exit 1
+            fi
+
+            echo "First-time build with no existing baseline. Generating fresh persistent official signing key..."
             generate_new_official_key "$EFFECTIVE_KEY_NAME"
             case "$KEY_BACKUP_MODE" in
               "storage_repo")
@@ -572,30 +688,37 @@ jobs:
           SHA1_FP="$(keytool -list -v -keystore "$KS_FILE" -storepass "$KS_PASS" -alias "$KEY_ALIAS" | awk -F'SHA1: ' '/SHA1:/{print $2; exit}')"
           SHA256_FP="$(keytool -list -v -keystore "$KS_FILE" -storepass "$KS_PASS" -alias "$KEY_ALIAS" | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d ': ' | tr '[:lower:]' '[:upper:]')"
           if [ -z "$SHA256_FP" ]; then
-            echo "::error::Failed to read certificate SHA-256 from official keystore (alias '${KEY_ALIAS}')."
+            echo "::error::Failed to read certificate SHA-256 from official keystore (alias '${KEY_ALIAS}'). Please verify your keystore password and alias."
             exit 1
           fi
           printf '%s' "$SHA256_FP" > "$SHA256_FILE"
 
-          if [ -z "$PREV_SHA256" ]; then
-            RELEASES_JSON="$(gh api "repos/${REPO_FULL}/releases?per_page=10" 2>/dev/null || echo '[]')"
-            REL_BODY="$(printf '%s' "$RELEASES_JSON" | jq -r '.[0].body // ""')"
-            EXTRACTED_SHA="$(printf '%s' "$REL_BODY" | sed -nE 's/.*Signing SHA-256[^A-F0-9a-f]*([A-Fa-f0-9]{64}).*/\1/p' | head -n 1 | tr '[:lower:]' '[:upper:]')"
-            if [ -n "$EXTRACTED_SHA" ]; then
-              PREV_SHA256="$EXTRACTED_SHA"
-              PREV_SHA256_SOURCE="latest GitHub Release"
-            fi
-          fi
-
+          # Cross-check active keystore SHA-256 against EVERY collected baseline BEFORE Gradle builds
           SIG_STATUS="baseline"
-          if [ -n "$PREV_SHA256" ]; then
-            if [ "$PREV_SHA256" = "$SHA256_FP" ]; then
-              SIG_STATUS="matched"
-            else
-              echo "::error::Signature mismatch detected! Previous=${PREV_SHA256} (${PREV_SHA256_SOURCE}), Current=${SHA256_FP}. Aborting to prevent 'App not installed' conflict on your phone."
+          if [ "${#BASELINE_SHAS[@]}" -gt 0 ]; then
+            MISMATCH_FOUND="false"
+            for idx in "${!BASELINE_SHAS[@]}"; do
+              b_sha="${BASELINE_SHAS[$idx]}"
+              b_src="${BASELINE_SRCS[$idx]}"
+              if [ "$b_sha" != "$SHA256_FP" ]; then
+                MISMATCH_FOUND="true"
+                {
+                  echo "### 🛑 Build Blocked — Keystore Signature Mismatch"
+                  echo "- **Selected Keystore Source:** \`${KEY_SOURCE}\`"
+                  echo "- **Selected Keystore SHA-256:** \`${SHA256_FP}\`"
+                  echo "- **Expected SHA-256:** \`${b_sha}\` (from \`${b_src}\`)"
+                  echo "- **Action Needed:** Build stopped before compiling so you never get **'App not installed / package conflicts'**. Please select/update the matching \`.jks\` keystore in **GitHub Secrets** or your private storage repo (\`${STORAGE_DIR}/${APP_REPO_NAME}/\`), then re-run."
+                } >> "$GITHUB_STEP_SUMMARY"
+                echo "::error::Keystore mismatch! Active (${KEY_SOURCE})=${SHA256_FP} != Expected (${b_src})=${b_sha}. Build aborted BEFORE compiling to prevent update conflicts. Please select the matching keystore and re-run."
+              fi
+            done
+            if [ "$MISMATCH_FOUND" = "true" ]; then
               exit 1
             fi
+            SIG_STATUS="matched (${#BASELINE_SHAS[@]} source(s) verified)"
           fi
+
+          [ "$LAST_VC" -eq 0 ] && LAST_VC=""
 
           rm -rf storage_repo_ks storage_repo_meta
 
@@ -666,6 +789,7 @@ jobs:
         env:
           BUILD_ALL_ABIS: ${{ steps.cfg.outputs.build_all_abis }}
           EXPECTED_SHA256: ${{ steps.keystore.outputs.sha256 }}
+          LAST_VC: ${{ steps.keystore.outputs.last_version_code }}
           APP_VER: ${{ steps.meta.outputs.version }}
           DT: ${{ steps.meta.outputs.dt }}
         run: |
@@ -691,7 +815,15 @@ jobs:
               dest="out_apks/${APP_TITLE}_test_v${APP_VER}_${DT}.apk"
             fi
             cp "$src" "$dest"
-            [ -n "$AAPT2" ] && "$AAPT2" dump badging "$dest" >/dev/null
+            if [ -n "$AAPT2" ]; then
+              local badging built_vc
+              badging="$("$AAPT2" dump badging "$dest")"
+              built_vc="$(printf '%s' "$badging" | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p" | head -n 1 || true)"
+              if [ -n "${LAST_VC:-}" ] && [ -n "$built_vc" ] && [ "$built_vc" -le "$LAST_VC" ]; then
+                echo "::error::Version downgrade blocked for ${dest}: built versionCode=${built_vc} <= previous ${LAST_VC}."
+                exit 1
+              fi
+            fi
             if [ -n "$APKSIGNER" ]; then
               local actual
               actual="$("$APKSIGNER" verify --print-certs "$dest" | awk -F'SHA-256 digest: ' '/SHA-256 digest:/{print $2; exit}' | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')"
