@@ -965,6 +965,17 @@ fun ScannerScreen(
     val isSharp = (liveAnalysis?.sharpness ?: 0.35f) >= 0.24f
     val isLocked = hasDoc && isSharp && isHandSteady && stabilityCount >= 2
 
+    val edgeColor by animateColorAsState(
+        targetValue = when {
+            isLocked -> LumenEmerald
+            hasDoc -> glossPalette.accent
+            captureMode == UnifiedCaptureMode.ID_CARD -> LumenEmerald.copy(alpha = 0.72f)
+            else -> Color.White.copy(alpha = 0.55f)
+        },
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "edgeColor"
+    )
+
     // Pre-projects raw contour corners into unified view-space normalized coords (0..1)
     // before animating, eliminating jumps between resting brackets, YUV frames, and neural passes.
     val targetViewCorners = remember(hasDoc, activeDetectedCorners, mlKitConfidenceActive, neuralFrameAspect, liveAnalysis, overlaySize) {
@@ -1002,56 +1013,6 @@ fun ScannerScreen(
             Offset(vx.coerceIn(0.015f, 0.985f), vy.coerceIn(0.015f, 0.985f))
         }
     }
-
-    //eng Critically-damped spring tuned for smooth contour gliding without overshoot or micro-jitter.
-    val cornerSpring = remember {
-        spring<Offset>(dampingRatio = 0.90f, stiffness = 210f)
-    }
-    val animC0 by animateOffsetAsState(targetViewCorners[0], cornerSpring, label = "polyC0")
-    val animC1 by animateOffsetAsState(targetViewCorners[1], cornerSpring, label = "polyC1")
-    val animC2 by animateOffsetAsState(targetViewCorners[2], cornerSpring, label = "polyC2")
-    val animC3 by animateOffsetAsState(targetViewCorners[3], cornerSpring, label = "polyC3")
-    val overlayFillAlpha by animateFloatAsState(
-        targetValue = when {
-            isLocked -> 0.17f
-            hasDoc && mlKitConfidenceActive -> 0.13f
-            hasDoc -> 0.09f
-            else -> 0f
-        },
-        animationSpec = tween(260, easing = FastOutSlowInEasing),
-        label = "overlayFillAlpha"
-    )
-
-    val edgeColor by animateColorAsState(
-        targetValue = when {
-            isLocked -> LumenEmerald
-            hasDoc -> glossPalette.accent
-            captureMode == UnifiedCaptureMode.ID_CARD -> LumenEmerald.copy(alpha = 0.72f)
-            else -> Color.White.copy(alpha = 0.55f)
-        },
-        animationSpec = tween(220, easing = FastOutSlowInEasing),
-        label = "edgeColor"
-    )
-
-    val infiniteTransition = rememberInfiniteTransition(label = "scannerOverlayFX")
-    val sweepProgress by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "sweepProgress"
-    )
-    val cornerPulse by infiniteTransition.animateFloat(
-        initialValue = 0.86f,
-        targetValue = 1.24f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "cornerPulse"
-    )
 
     Box(
         modifier = Modifier
@@ -1096,165 +1057,18 @@ fun ScannerScreen(
                     }
             )
 
-            // Smooth animated polygon edge overlay, ML Kit 850ms corner ripple, edge-aligned braces & alignment grid.
-            //eng Reuse Path and PathEffect instances across 60fps overlay frames to avoid continuous GC allocations & jitter.
-            val reusableQuadPath = remember { Path() }
-            val reusableBracePath = remember { Path() }
-            val roundedCornerPx = with(density) { 14.dp.toPx() }
-            val reusableRoundedEffect = remember(roundedCornerPx) { PathEffect.cornerPathEffect(roundedCornerPx) }
-
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .onSizeChanged { overlaySize = it }
-            ) {
-                if (showGrid) {
-                    val gridTint = Color.White.copy(alpha = 0.16f)
-                    drawLine(gridTint, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), 1.dp.toPx())
-                    drawLine(gridTint, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), 1.dp.toPx())
-                    drawLine(gridTint, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), 1.dp.toPx())
-                    drawLine(gridTint, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), 1.dp.toPx())
-                }
-                if (captureMode == UnifiedCaptureMode.BOOK_SPLIT) {
-                    drawLine(
-                        color = glossPalette.accent,
-                        start = Offset(0f, size.height * 0.5f),
-                        end = Offset(size.width, size.height * 0.5f),
-                        strokeWidth = 2.5.dp.toPx()
-                    )
-                }
-
-                val p0 = Offset(animC0.x * size.width, animC0.y * size.height)
-                val p1 = Offset(animC1.x * size.width, animC1.y * size.height)
-                val p2 = Offset(animC2.x * size.width, animC2.y * size.height)
-                val p3 = Offset(animC3.x * size.width, animC3.y * size.height)
-                val corners = listOf(p0, p1, p2, p3)
-
-                reusableQuadPath.reset()
-                reusableQuadPath.moveTo(p0.x, p0.y)
-                reusableQuadPath.lineTo(p1.x, p1.y)
-                reusableQuadPath.lineTo(p2.x, p2.y)
-                reusableQuadPath.lineTo(p3.x, p3.y)
-                reusableQuadPath.close()
-
-                if (hasDoc) {
-                    drawPath(reusableQuadPath, color = edgeColor.copy(alpha = overlayFillAlpha))
-
-                    if (isLocked || mlKitConfidenceActive) {
-                        val sheenColor = edgeColor.copy(alpha = if (isLocked) 0.28f else 0.16f)
-                        val strokeW = 1.dp.toPx()
-                        listOf(1f / 3f, 2f / 3f).forEach { t ->
-                            val top = Offset(p0.x + (p1.x - p0.x) * t, p0.y + (p1.y - p0.y) * t)
-                            val bot = Offset(p3.x + (p2.x - p3.x) * t, p3.y + (p2.y - p3.y) * t)
-                            val left = Offset(p0.x + (p3.x - p0.x) * t, p0.y + (p3.y - p0.y) * t)
-                            val right = Offset(p1.x + (p2.x - p1.x) * t, p1.y + (p2.y - p1.y) * t)
-                            drawLine(sheenColor, top, bot, strokeWidth = strokeW)
-                            drawLine(sheenColor, left, right, strokeWidth = strokeW)
-                        }
-                    }
-
-                    drawPath(
-                        reusableQuadPath,
-                        color = edgeColor.copy(alpha = 0.26f),
-                        style = Stroke(
-                            width = 7.5.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                            pathEffect = reusableRoundedEffect
-                        )
-                    )
-                    drawPath(
-                        reusableQuadPath,
-                        color = edgeColor,
-                        style = Stroke(
-                            width = 2.6.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                            pathEffect = reusableRoundedEffect
-                        )
-                    )
-
-                    val braceLen = 22.dp.toPx()
-                    val braceStroke = Stroke(width = 3.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    fun drawEdgeBrace(origin: Offset, prev: Offset, next: Offset) {
-                        val dPrev = hypot(prev.x - origin.x, prev.y - origin.y).coerceAtLeast(1f)
-                        val dNext = hypot(next.x - origin.x, next.y - origin.y).coerceAtLeast(1f)
-                        val lenPrev = min(braceLen, dPrev * 0.30f)
-                        val lenNext = min(braceLen, dNext * 0.30f)
-                        reusableBracePath.reset()
-                        reusableBracePath.moveTo(origin.x + (prev.x - origin.x) / dPrev * lenPrev, origin.y + (prev.y - origin.y) / dPrev * lenPrev)
-                        reusableBracePath.lineTo(origin.x, origin.y)
-                        reusableBracePath.lineTo(origin.x + (next.x - origin.x) / dNext * lenNext, origin.y + (next.y - origin.y) / dNext * lenNext)
-                        drawPath(
-                            reusableBracePath,
-                            color = Color.White.copy(alpha = 0.92f),
-                            style = braceStroke
-                        )
-                    }
-                    for (i in 0 until 4) {
-                        drawEdgeBrace(corners[i], corners[(i + 3) % 4], corners[(i + 1) % 4])
-                    }
-
-                    // Corner beacons plus expanding ML Kit confirmation ripple triggered every 850ms refresh.
-                    val pulseR = if (isLocked) 11.5.dp.toPx() * cornerPulse else 8.5.dp.toPx()
-                    val rippleT = mlKitRippleProgress.value
-                    corners.forEach { corner ->
-                        if (mlKitConfidenceActive && rippleT < 1f) {
-                            val rippleRadius = (10.dp.toPx() + 24.dp.toPx() * rippleT)
-                            val rippleAlpha = (1f - rippleT) * 0.55f
-                            drawCircle(
-                                color = edgeColor.copy(alpha = rippleAlpha),
-                                radius = rippleRadius,
-                                center = corner,
-                                style = Stroke(width = 2.dp.toPx())
-                            )
-                        }
-                        drawCircle(
-                            color = edgeColor.copy(alpha = if (isLocked) 0.28f else 0.18f),
-                            radius = pulseR,
-                            center = corner
-                        )
-                        drawCircle(color = edgeColor, radius = 6.dp.toPx(), center = corner)
-                        drawCircle(color = Color.White, radius = 2.5.dp.toPx(), center = corner)
-                    }
-                } else {
-                    val bracketLen = min(size.width, size.height) * 0.085f
-                    val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                    drawPath(
-                        Path().apply {
-                            moveTo(p0.x, p0.y + bracketLen)
-                            lineTo(p0.x, p0.y)
-                            lineTo(p0.x + bracketLen, p0.y)
-                            moveTo(p1.x - bracketLen, p1.y)
-                            lineTo(p1.x, p1.y)
-                            lineTo(p1.x, p1.y + bracketLen)
-                            moveTo(p2.x, p2.y - bracketLen)
-                            lineTo(p2.x, p2.y)
-                            lineTo(p2.x - bracketLen, p2.y)
-                            moveTo(p3.x + bracketLen, p3.y)
-                            lineTo(p3.x, p3.y)
-                            lineTo(p3.x, p3.y - bracketLen)
-                        },
-                        color = edgeColor,
-                        style = stroke
-                    )
-                    val beamY = p0.y + (p3.y - p0.y) * sweepProgress
-                    drawLine(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                glossPalette.accent.copy(alpha = 0.65f),
-                                Color.Transparent
-                            ),
-                            startX = p0.x,
-                            endX = p1.x
-                        ),
-                        start = Offset(p0.x, beamY),
-                        end = Offset(p1.x, beamY),
-                        strokeWidth = 2.dp.toPx()
-                    )
-                }
-            }
+            ScannerLiveOverlay(
+                hasDoc = hasDoc,
+                isLocked = isLocked,
+                edgeColor = edgeColor,
+                mlKitConfidenceActive = mlKitConfidenceActive,
+                showGrid = showGrid,
+                captureMode = captureMode,
+                targetViewCorners = targetViewCorners,
+                glossAccent = glossPalette.accent,
+                mlKitRippleProgress = mlKitRippleProgress,
+                onOverlaySizeChanged = { overlaySize = it }
+            )
 
             // ID Card Front mini-preview while capturing Back side.
             val capturedFront = idFrontBitmap
@@ -1273,8 +1087,9 @@ fun ScannerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        val capturedFrontImg = remember(capturedFront) { capturedFront.asImageBitmap() }
                         Image(
-                            bitmap = capturedFront.asImageBitmap(),
+                            bitmap = capturedFrontImg,
                             contentDescription = "ID Front captured",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -1533,8 +1348,9 @@ fun ScannerScreen(
                                         .testTag("batch_thumb_$index")
                                 ) {
                                     if (!item.thumbnail.isRecycled) {
+                                        val thumbImg = remember(item.id, item.thumbnail) { item.thumbnail.asImageBitmap() }
                                         Image(
-                                            bitmap = item.thumbnail.asImageBitmap(),
+                                            bitmap = thumbImg,
                                             contentDescription = "Preview page ${index + 1}",
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -1601,7 +1417,7 @@ fun ScannerScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                itemsIndexed(UnifiedCaptureMode.entries) { _, mode ->
+                itemsIndexed(UnifiedCaptureMode.entries, key = { _, mode -> mode.name }) { _, mode ->
                     val selected = captureMode == mode
                     val bg by animateColorAsState(
                         targetValue = if (selected) glossPalette.accent else Color.White.copy(alpha = 0.12f),
@@ -1884,8 +1700,9 @@ fun ScannerScreen(
                     ) {
                         val bmp = fullBmp ?: entry.thumbnail
                         if (!bmp.isRecycled) {
+                            val previewImg = remember(bmp) { bmp.asImageBitmap() }
                             Image(
-                                bitmap = bmp.asImageBitmap(),
+                                bitmap = previewImg,
                                 contentDescription = "Batch page ${previewIdx + 1}",
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize()
@@ -1930,6 +1747,232 @@ fun ScannerScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+//eng Isolated 60fps overlay scope so contour springs, beam sweeps, and corner ripples never trigger parent ScannerScreen recomposition.
+@Composable
+private fun ScannerLiveOverlay(
+    hasDoc: Boolean,
+    isLocked: Boolean,
+    edgeColor: Color,
+    mlKitConfidenceActive: Boolean,
+    showGrid: Boolean,
+    captureMode: UnifiedCaptureMode,
+    targetViewCorners: List<Offset>,
+    glossAccent: Color,
+    mlKitRippleProgress: Animatable<Float, *>,
+    onOverlaySizeChanged: (IntSize) -> Unit
+) {
+    val density = LocalDensity.current
+    val cornerSpring = remember {
+        spring<Offset>(dampingRatio = 0.90f, stiffness = 210f)
+    }
+    val animC0 by animateOffsetAsState(targetViewCorners[0], cornerSpring, label = "polyC0")
+    val animC1 by animateOffsetAsState(targetViewCorners[1], cornerSpring, label = "polyC1")
+    val animC2 by animateOffsetAsState(targetViewCorners[2], cornerSpring, label = "polyC2")
+    val animC3 by animateOffsetAsState(targetViewCorners[3], cornerSpring, label = "polyC3")
+    val overlayFillAlpha by animateFloatAsState(
+        targetValue = when {
+            isLocked -> 0.17f
+            hasDoc && mlKitConfidenceActive -> 0.13f
+            hasDoc -> 0.09f
+            else -> 0f
+        },
+        animationSpec = tween(260, easing = FastOutSlowInEasing),
+        label = "overlayFillAlpha"
+    )
+
+    //eng Only run infinite sweep/pulse transitions while actually needed so locked or idle frames consume 0 GPU/UI wakes.
+    val sweepProgress = if (!hasDoc) {
+        val sweepTransition = rememberInfiniteTransition(label = "scannerSweep")
+        val anim by sweepTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2200, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "sweepProgress"
+        )
+        anim
+    } else {
+        0f
+    }
+
+    val cornerPulse = if (hasDoc && isLocked) {
+        val pulseTransition = rememberInfiniteTransition(label = "scannerCornerPulse")
+        val anim by pulseTransition.animateFloat(
+            initialValue = 0.86f,
+            targetValue = 1.24f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "cornerPulse"
+        )
+        anim
+    } else {
+        1f
+    }
+
+    val reusableQuadPath = remember { Path() }
+    val reusableBracePath = remember { Path() }
+    val reusableBracketPath = remember { Path() }
+    val thirdsFractions = remember { floatArrayOf(1f / 3f, 2f / 3f) }
+    val roundedCornerPx = with(density) { 14.dp.toPx() }
+    val reusableRoundedEffect = remember(roundedCornerPx) { PathEffect.cornerPathEffect(roundedCornerPx) }
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged(onOverlaySizeChanged)
+    ) {
+        if (showGrid) {
+            val gridTint = Color.White.copy(alpha = 0.16f)
+            val strokePx = 1.dp.toPx()
+            drawLine(gridTint, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), strokePx)
+            drawLine(gridTint, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), strokePx)
+            drawLine(gridTint, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), strokePx)
+            drawLine(gridTint, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), strokePx)
+        }
+        if (captureMode == UnifiedCaptureMode.BOOK_SPLIT) {
+            drawLine(
+                color = glossAccent,
+                start = Offset(0f, size.height * 0.5f),
+                end = Offset(size.width, size.height * 0.5f),
+                strokeWidth = 2.5.dp.toPx()
+            )
+        }
+
+        val p0 = Offset(animC0.x * size.width, animC0.y * size.height)
+        val p1 = Offset(animC1.x * size.width, animC1.y * size.height)
+        val p2 = Offset(animC2.x * size.width, animC2.y * size.height)
+        val p3 = Offset(animC3.x * size.width, animC3.y * size.height)
+
+        reusableQuadPath.reset()
+        reusableQuadPath.moveTo(p0.x, p0.y)
+        reusableQuadPath.lineTo(p1.x, p1.y)
+        reusableQuadPath.lineTo(p2.x, p2.y)
+        reusableQuadPath.lineTo(p3.x, p3.y)
+        reusableQuadPath.close()
+
+        if (hasDoc) {
+            drawPath(reusableQuadPath, color = edgeColor.copy(alpha = overlayFillAlpha))
+
+            if (isLocked || mlKitConfidenceActive) {
+                val sheenColor = edgeColor.copy(alpha = if (isLocked) 0.28f else 0.16f)
+                val strokeW = 1.dp.toPx()
+                for (t in thirdsFractions) {
+                    val top = Offset(p0.x + (p1.x - p0.x) * t, p0.y + (p1.y - p0.y) * t)
+                    val bot = Offset(p3.x + (p2.x - p3.x) * t, p3.y + (p2.y - p3.y) * t)
+                    val left = Offset(p0.x + (p3.x - p0.x) * t, p0.y + (p3.y - p0.y) * t)
+                    val right = Offset(p1.x + (p2.x - p1.x) * t, p1.y + (p2.y - p1.y) * t)
+                    drawLine(sheenColor, top, bot, strokeWidth = strokeW)
+                    drawLine(sheenColor, left, right, strokeWidth = strokeW)
+                }
+            }
+
+            drawPath(
+                reusableQuadPath,
+                color = edgeColor.copy(alpha = 0.26f),
+                style = Stroke(
+                    width = 7.5.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                    pathEffect = reusableRoundedEffect
+                )
+            )
+            drawPath(
+                reusableQuadPath,
+                color = edgeColor,
+                style = Stroke(
+                    width = 2.6.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                    pathEffect = reusableRoundedEffect
+                )
+            )
+
+            val braceLen = 22.dp.toPx()
+            val braceStroke = Stroke(width = 3.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            fun drawEdgeBrace(origin: Offset, prev: Offset, next: Offset) {
+                val dPrev = hypot(prev.x - origin.x, prev.y - origin.y).coerceAtLeast(1f)
+                val dNext = hypot(next.x - origin.x, next.y - origin.y).coerceAtLeast(1f)
+                val lenPrev = min(braceLen, dPrev * 0.30f)
+                val lenNext = min(braceLen, dNext * 0.30f)
+                reusableBracePath.reset()
+                reusableBracePath.moveTo(origin.x + (prev.x - origin.x) / dPrev * lenPrev, origin.y + (prev.y - origin.y) / dPrev * lenPrev)
+                reusableBracePath.lineTo(origin.x, origin.y)
+                reusableBracePath.lineTo(origin.x + (next.x - origin.x) / dNext * lenNext, origin.y + (next.y - origin.y) / dNext * lenNext)
+                drawPath(
+                    reusableBracePath,
+                    color = Color.White.copy(alpha = 0.92f),
+                    style = braceStroke
+                )
+            }
+            drawEdgeBrace(p0, p3, p1)
+            drawEdgeBrace(p1, p0, p2)
+            drawEdgeBrace(p2, p1, p3)
+            drawEdgeBrace(p3, p2, p0)
+
+            // Corner beacons plus expanding ML Kit confirmation ripple triggered every 850ms refresh.
+            val pulseR = if (isLocked) 11.5.dp.toPx() * cornerPulse else 8.5.dp.toPx()
+            val haloColor = edgeColor.copy(alpha = if (isLocked) 0.28f else 0.18f)
+            val coreR = 6.dp.toPx()
+            val centerDotR = 2.5.dp.toPx()
+            val rippleT = mlKitRippleProgress.value
+            val hasRipple = mlKitConfidenceActive && rippleT < 1f
+            val rippleRadius = if (hasRipple) (10.dp.toPx() + 24.dp.toPx() * rippleT) else 0f
+            val rippleColor = if (hasRipple) edgeColor.copy(alpha = (1f - rippleT) * 0.55f) else Color.Transparent
+            val rippleStroke = Stroke(width = 2.dp.toPx())
+
+            fun drawCornerBeacon(corner: Offset) {
+                if (hasRipple) {
+                    drawCircle(color = rippleColor, radius = rippleRadius, center = corner, style = rippleStroke)
+                }
+                drawCircle(color = haloColor, radius = pulseR, center = corner)
+                drawCircle(color = edgeColor, radius = coreR, center = corner)
+                drawCircle(color = Color.White, radius = centerDotR, center = corner)
+            }
+            drawCornerBeacon(p0)
+            drawCornerBeacon(p1)
+            drawCornerBeacon(p2)
+            drawCornerBeacon(p3)
+        } else {
+            val bracketLen = min(size.width, size.height) * 0.085f
+            val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+            reusableBracketPath.reset()
+            reusableBracketPath.moveTo(p0.x, p0.y + bracketLen)
+            reusableBracketPath.lineTo(p0.x, p0.y)
+            reusableBracketPath.lineTo(p0.x + bracketLen, p0.y)
+            reusableBracketPath.moveTo(p1.x - bracketLen, p1.y)
+            reusableBracketPath.lineTo(p1.x, p1.y)
+            reusableBracketPath.lineTo(p1.x, p1.y + bracketLen)
+            reusableBracketPath.moveTo(p2.x, p2.y - bracketLen)
+            reusableBracketPath.lineTo(p2.x, p2.y)
+            reusableBracketPath.lineTo(p2.x - bracketLen, p2.y)
+            reusableBracketPath.moveTo(p3.x + bracketLen, p3.y)
+            reusableBracketPath.lineTo(p3.x, p3.y)
+            reusableBracketPath.lineTo(p3.x, p3.y - bracketLen)
+            drawPath(reusableBracketPath, color = edgeColor, style = stroke)
+
+            val beamY = p0.y + (p3.y - p0.y) * sweepProgress
+            val spanW = (p1.x - p0.x).coerceAtLeast(1f)
+            val edgeFade = spanW * 0.18f
+            drawLine(
+                color = glossAccent.copy(alpha = 0.28f),
+                start = Offset(p0.x, beamY),
+                end = Offset(p1.x, beamY),
+                strokeWidth = 2.dp.toPx()
+            )
+            drawLine(
+                color = glossAccent.copy(alpha = 0.68f),
+                start = Offset(p0.x + edgeFade, beamY),
+                end = Offset(p1.x - edgeFade, beamY),
+                strokeWidth = 2.2.dp.toPx()
+            )
         }
     }
 }

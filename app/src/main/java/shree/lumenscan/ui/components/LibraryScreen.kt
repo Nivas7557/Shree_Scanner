@@ -109,6 +109,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -155,11 +156,14 @@ import shree.lumenscan.ui.theme.LumenSky
 import shree.lumenscan.ui.theme.LumenSkyDeep
 import shree.lumenscan.ui.theme.floatingGlassDock
 import shree.lumenscan.ui.theme.raisedAccentButton
+import shree.lumenscan.utils.BitmapPreviewCache
 import shree.lumenscan.utils.PdfUtils
 import shree.lumenscan.utils.ScanStorage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.DateFormat
 import java.text.SimpleDateFormat
@@ -167,6 +171,13 @@ import java.util.Date
 import java.util.Locale
 
 private const val DAY_MS_LIB = 86_400_000L
+
+private val libShortDateFmt: ThreadLocal<SimpleDateFormat> = ThreadLocal.withInitial {
+    SimpleDateFormat("dd MMM", Locale.getDefault())
+}
+private val libMediumDateFmt: ThreadLocal<DateFormat> = ThreadLocal.withInitial {
+    DateFormat.getDateInstance(DateFormat.MEDIUM)
+}
 
 // Ergonomic Home / Document Library Screen:
 // - Smart Tab Order: [ ⭐ Important ]  [ All (Default) ]  [ ⏳ Short-Term ]  [ Custom Groups... ]
@@ -294,6 +305,11 @@ fun LibraryScreen(
     }
     val now = liveNowMillis
     val duplicateIds = remember(documents) { findDuplicateDocIds(documents) }
+    val docSizeMap by produceState<Map<String, Long>>(initialValue = emptyMap(), documents) {
+        value = withContext(Dispatchers.IO) {
+            documents.associate { it.id to PdfUtils.scannedSizeBytes(it.pages) }
+        }
+    }
     val hasShortTermExpiringToday = remember(documents, now) {
         documents.any { d -> d.expiresAt != null && (d.expiresAt - now) <= DAY_MS_LIB }
     }
@@ -355,7 +371,7 @@ fun LibraryScreen(
                 return@filter false
             }
             if (filterState.onlyNotOnDrive && !doc.driveFileId.isNullOrBlank()) return@filter false
-            if (filterState.onlyLargeFiles && PdfUtils.scannedSizeBytes(doc.pages) < 5L * 1024L * 1024L) return@filter false
+            if (filterState.onlyLargeFiles && (docSizeMap[doc.id] ?: PdfUtils.scannedSizeBytes(doc.pages)) < 5L * 1024L * 1024L) return@filter false
             if (filterState.onlyExpiringSoon && (doc.expiresAt == null || (doc.expiresAt - now) > 30L * DAY_MS_LIB)) return@filter false
             if (filterState.onlyDuplicates && doc.id !in duplicateIds) return@filter false
             true
@@ -365,14 +381,14 @@ fun LibraryScreen(
             LibrarySortMode.NEWEST -> filtered.sortedByDescending { it.updatedAt }
             LibrarySortMode.OLDEST -> filtered.sortedBy { it.updatedAt }
             LibrarySortMode.NAME_AZ -> filtered.sortedBy { it.title.lowercase() }
-            LibrarySortMode.LARGEST -> filtered.sortedByDescending { PdfUtils.scannedSizeBytes(it.pages) }
+            LibrarySortMode.LARGEST -> filtered.sortedByDescending { docSizeMap[it.id] ?: PdfUtils.scannedSizeBytes(it.pages) }
             LibrarySortMode.MOST_PAGES -> filtered.sortedByDescending { it.pages.size }
         }
     }
 
     val currentGroup = allGroups.getOrElse(pagerState.currentPage) { DocumentFolders.ALL }
     val activeTargetFolder = if (DocumentFolders.isSystemTab(currentGroup)) DocumentFolders.UNASSIGNED else currentGroup
-    val currentVisibleDocs = remember(documents, searchQuery, filterState, currentGroup, duplicateIds) {
+    val currentVisibleDocs = remember(documents, searchQuery, filterState, currentGroup, duplicateIds, docSizeMap) {
         filterAndSortForGroup(currentGroup)
     }
 
@@ -394,8 +410,8 @@ fun LibraryScreen(
                 .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
         ) {
             if (filterState.hasNonDefaultState) {
-                val visibleBytes = remember(currentVisibleDocs) {
-                    currentVisibleDocs.sumOf { PdfUtils.scannedSizeBytes(it.pages) }
+                val visibleBytes = remember(currentVisibleDocs, docSizeMap) {
+                    currentVisibleDocs.sumOf { docSizeMap[it.id] ?: PdfUtils.scannedSizeBytes(it.pages) }
                 }
                 Row(
                     modifier = Modifier
@@ -435,7 +451,7 @@ fun LibraryScreen(
                         val dateChipText = if (filterState.datePreset == DateFilterPreset.CUSTOM &&
                             cStart != null && cEnd != null
                         ) {
-                            val fmt = SimpleDateFormat("dd MMM", Locale.getDefault())
+                            val fmt = libShortDateFmt.get()!!
                             "${fmt.format(Date(cStart))}–${fmt.format(Date(cEnd))}"
                         } else filterState.datePreset.label
                         ActiveFilterBadge(label = dateChipText, accent = LumenSky) {
@@ -936,6 +952,7 @@ fun LibraryScreen(
                                                 onCompressClick = { onCompressLargeDoc(doc) },
                                                 onDeleteClick = { deletingDoc = doc },
                                                 enableSharedElement = pageIdx == pagerState.currentPage,
+                                                cachedSizeBytes = docSizeMap[doc.id],
                                                 nowMillis = liveNowMillis
                                             )
                                         }
@@ -1039,6 +1056,7 @@ fun LibraryScreen(
                                         onCompressClick = { onCompressLargeDoc(doc) },
                                         onDeleteClick = { deletingDoc = doc },
                                         enableSharedElement = pageIdx == pagerState.currentPage,
+                                        cachedSizeBytes = docSizeMap[doc.id],
                                         nowMillis = liveNowMillis
                                     )
                                 }
@@ -1074,25 +1092,32 @@ fun LibraryScreen(
                     animationSpec = spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow),
                     label = "lockOrbTilt"
                 )
-                val pulseTransition = rememberInfiniteTransition(label = "lockOrbPulse")
-                val haloScale by pulseTransition.animateFloat(
-                    initialValue = 0.96f,
-                    targetValue = 1.16f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(1400),
-                        repeatMode = RepeatMode.Reverse
-                    ),
-                    label = "lockHaloScale"
-                )
-                val haloAlpha by pulseTransition.animateFloat(
-                    initialValue = 0.34f,
-                    targetValue = 0.08f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(1400),
-                        repeatMode = RepeatMode.Reverse
-                    ),
-                    label = "lockHaloAlpha"
-                )
+                val haloScale: Float
+                val haloAlpha: Float
+                if (importantLockEnabled) {
+                    val pulseTransition = rememberInfiniteTransition(label = "lockOrbPulse")
+                    haloScale = pulseTransition.animateFloat(
+                        initialValue = 0.96f,
+                        targetValue = 1.16f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(1400),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "lockHaloScale"
+                    ).value
+                    haloAlpha = pulseTransition.animateFloat(
+                        initialValue = 0.34f,
+                        targetValue = 0.08f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(1400),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "lockHaloAlpha"
+                    ).value
+                } else {
+                    haloScale = 1f
+                    haloAlpha = 0f
+                }
 
                 val orbBaseColor by animateColorAsState(
                     targetValue = when {
@@ -1249,7 +1274,7 @@ fun LibraryScreen(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            itemsIndexed(allGroups) { idx, group ->
+            itemsIndexed(allGroups, key = { _, group -> group }) { idx, group ->
                 val isSelected = pagerState.currentPage == idx
                 val isImportantTab = group == DocumentFolders.IMPORTANT
                 val isShortTermTab = group == DocumentFolders.SHORT_TERM
@@ -2074,7 +2099,7 @@ fun LibraryScreen(
                             }
                         }
                     }
-                    items(assignableGroups) { grp ->
+                    items(assignableGroups, key = { it }) { grp ->
                         val isCurrent = docToMove.folder.equals(grp, ignoreCase = true)
                         Row(
                             modifier = Modifier
@@ -2351,7 +2376,7 @@ fun LibraryScreen(
                             Text("All (No Group)", style = MaterialTheme.typography.bodyMedium)
                         }
                     }
-                    items(assignableGroups) { grp ->
+                    items(assignableGroups, key = { it }) { grp ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2548,24 +2573,28 @@ private fun LibraryDocCard(
     onDeleteClick: () -> Unit,
     enableSharedElement: Boolean = false,
     showCloudDot: Boolean = false,
+    cachedSizeBytes: Long? = null,
     nowMillis: Long = System.currentTimeMillis(),
     modifier: Modifier = Modifier
 ) {
     val coverPath = doc.pages.firstOrNull()?.processedPath
-    val cover by androidx.compose.runtime.produceState<Bitmap?>(initialValue = null, coverPath) {
+    val cover by produceState<Bitmap?>(
+        initialValue = coverPath?.let { BitmapPreviewCache.getCachedThumb(it, 320) },
+        coverPath
+    ) {
         value = if (coverPath != null) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                ScanStorage.decodeSampledBitmap(coverPath, 320)
+            withContext(Dispatchers.IO) {
+                BitmapPreviewCache.getOrDecodeThumb(coverPath, 320)
             }
         } else null
     }
-    val sizeBytes = remember(doc.id, doc.updatedAt, doc.pages.size) {
-        PdfUtils.scannedSizeBytes(doc.pages)
+    val sizeBytes = remember(doc.id, doc.updatedAt, doc.pages.size, cachedSizeBytes) {
+        cachedSizeBytes ?: PdfUtils.scannedSizeBytes(doc.pages)
     }
     val sizeText = remember(sizeBytes) { PdfUtils.formatBytes(sizeBytes) }
     val isLarge = sizeBytes >= 5L * 1024L * 1024L
     val dateStr = remember(doc.updatedAt) {
-        DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(doc.updatedAt))
+        libMediumDateFmt.get()!!.format(Date(doc.updatedAt))
     }
     val q = searchQuery.trim()
     val matchedInOcrOnly = q.isNotBlank() &&
@@ -2667,8 +2696,9 @@ private fun LibraryDocCard(
                 ) {
                     val coverBmp = cover
                     if (coverBmp != null) {
+                        val coverImg = remember(coverBmp) { coverBmp.asImageBitmap() }
                         Image(
-                            bitmap = coverBmp.asImageBitmap(),
+                            bitmap = coverImg,
                             contentDescription = doc.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()

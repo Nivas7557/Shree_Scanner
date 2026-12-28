@@ -186,9 +186,10 @@ fun IdCardMergeDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     val bmp = previewBmp
-                    if (bmp != null) {
+                    if (bmp != null && !bmp.isRecycled) {
+                        val previewImg = remember(bmp) { bmp.asImageBitmap() }
                         Image(
-                            bitmap = bmp.asImageBitmap(),
+                            bitmap = previewImg,
                             contentDescription = "ID sheet preview",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier

@@ -128,6 +128,10 @@ private data class PendingTransferClipboard(
     val isMove: Boolean
 )
 
+private val fmItemDateFmt: ThreadLocal<SimpleDateFormat> = ThreadLocal.withInitial {
+    SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
+}
+
 //eng Full-screen in-built local File Manager matching LumenScan's GDrive/MEGA liquid-glass design.
 //eng Supports browsing, GDrive/MEGA filter tabs, search, sort, built-in preview, folder/file ops, and direct import.
 @Composable
@@ -1071,7 +1075,7 @@ private fun FileManagerListRow(
         } else null
     }
     val dateLabel = remember(item.lastModified) {
-        SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(item.lastModified))
+        fmItemDateFmt.get()!!.format(Date(item.lastModified))
     }
 
     val rowBg = when {
@@ -1129,8 +1133,9 @@ private fun FileManagerListRow(
         ) {
             val bmp = thumb
             if (bmp != null && !bmp.isRecycled) {
+                val thumbImg = remember(bmp) { bmp.asImageBitmap() }
                 Image(
-                    bitmap = bmp.asImageBitmap(),
+                    bitmap = thumbImg,
                     contentDescription = item.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -1297,8 +1302,9 @@ private fun FileManagerGridCard(
         ) {
             val bmp = thumb
             if (bmp != null && !bmp.isRecycled) {
+                val thumbImg = remember(bmp) { bmp.asImageBitmap() }
                 Image(
-                    bitmap = bmp.asImageBitmap(),
+                    bitmap = thumbImg,
                     contentDescription = item.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -1504,7 +1510,7 @@ private fun LocalFilePreviewModal(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         contentPadding = PaddingValues(12.dp)
                     ) {
-                        items(pageCount) { pageIndex ->
+                        items(pageCount, key = { it }) { pageIndex ->
                             val pageBmp by produceState<Bitmap?>(initialValue = null, item.path, pageIndex) {
                                 value = withContext(Dispatchers.IO) {
                                     LocalFileManagerEngine.renderPdfPage(item.file, pageIndex, 1400)
@@ -1519,8 +1525,9 @@ private fun LocalFilePreviewModal(
                             ) {
                                 val bmp = pageBmp
                                 if (bmp != null && !bmp.isRecycled) {
+                                    val pageImg = remember(bmp) { bmp.asImageBitmap() }
                                     Image(
-                                        bitmap = bmp.asImageBitmap(),
+                                        bitmap = pageImg,
                                         contentDescription = "Page ${pageIndex + 1}",
                                         contentScale = ContentScale.FillWidth,
                                         modifier = Modifier.fillMaxWidth()
@@ -1551,8 +1558,9 @@ private fun LocalFilePreviewModal(
                     ) {
                         val bmp = imgBmp
                         if (bmp != null && !bmp.isRecycled) {
+                            val previewImg = remember(bmp) { bmp.asImageBitmap() }
                             Image(
-                                bitmap = bmp.asImageBitmap(),
+                                bitmap = previewImg,
                                 contentDescription = item.name,
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier

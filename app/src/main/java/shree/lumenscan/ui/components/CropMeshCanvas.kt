@@ -417,6 +417,11 @@ fun CropMeshCanvas(
                 }
             }
 
+            val reusablePolyPath = remember { Path() }
+            val reusableSegPath = remember { Path() }
+            val reusableOutFrameDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f) }
+            val thirdsFractions = remember { floatArrayOf(1f / 3f, 2f / 3f) }
+
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
@@ -771,7 +776,8 @@ fun CropMeshCanvas(
                     dstSize = IntSize(imageRect.width.roundToInt(), imageRect.height.roundToInt())
                 )
 
-                val polyPath = Path()
+                val polyPath = reusablePolyPath
+                polyPath.reset()
                 var started = false
                 for (side in EdgeSide.entries) {
                     val pts = sampleEdgeCurve(mesh, side, 36)
@@ -807,7 +813,7 @@ fun CropMeshCanvas(
                         size = Size(imageRect.width, imageRect.height),
                         style = Stroke(
                             width = 2f,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                            pathEffect = reusableOutFrameDashEffect
                         )
                     )
                 }
@@ -823,8 +829,7 @@ fun CropMeshCanvas(
                     val br = toScreen(mesh.corners[2])
                     val bl = toScreen(mesh.corners[3])
                     val gridColor = Color.White.copy(alpha = if (activeHandle != null) 0.42f else 0.20f)
-                    val fractions = listOf(1f / 3f, 2f / 3f)
-                    for (t in fractions) {
+                    for (t in thirdsFractions) {
                         val topPt = Offset(tl.x + (tr.x - tl.x) * t, tl.y + (tr.y - tl.y) * t)
                         val botPt = Offset(bl.x + (br.x - bl.x) * t, bl.y + (br.y - bl.y) * t)
                         drawLine(color = gridColor, start = topPt, end = botPt, strokeWidth = 1.2f)
@@ -844,7 +849,8 @@ fun CropMeshCanvas(
                 selectedSegment?.let { (selSide, selSegIdx) ->
                     val segPts = sampleSingleSegmentCurve(mesh, selSide, selSegIdx, 20)
                     if (segPts.size >= 2) {
-                        val segPath = Path()
+                        val segPath = reusableSegPath
+                        segPath.reset()
                         segPts.forEachIndexed { i, pt ->
                             val sp = toScreen(NormPoint(x = pt.x, y = pt.y))
                             if (i == 0) segPath.moveTo(sp.x, sp.y) else segPath.lineTo(sp.x, sp.y)
@@ -2325,6 +2331,8 @@ private fun UMagnetVectorIcon(
 ) {
     val bodyColor = if (active) activeColor else inactiveColor
     val tipColor = if (active) Color.White else inactiveColor.copy(alpha = 0.65f)
+    val uPath = remember { Path() }
+    val sparkPath = remember { Path() }
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
@@ -2337,16 +2345,15 @@ private fun UMagnetVectorIcon(
         val arcBottomY = h * 0.88f
 
         // Horseshoe U-arch body
-        val uPath = Path().apply {
-            moveTo(leftX, topY + h * 0.16f)
-            lineTo(leftX, arcTopY + (arcBottomY - arcTopY) * 0.38f)
-            cubicTo(
-                leftX, arcBottomY,
-                rightX, arcBottomY,
-                rightX, arcTopY + (arcBottomY - arcTopY) * 0.38f
-            )
-            lineTo(rightX, topY + h * 0.16f)
-        }
+        uPath.reset()
+        uPath.moveTo(leftX, topY + h * 0.16f)
+        uPath.lineTo(leftX, arcTopY + (arcBottomY - arcTopY) * 0.38f)
+        uPath.cubicTo(
+            leftX, arcBottomY,
+            rightX, arcBottomY,
+            rightX, arcTopY + (arcBottomY - arcTopY) * 0.38f
+        )
+        uPath.lineTo(rightX, topY + h * 0.16f)
         drawPath(
             path = uPath,
             color = bodyColor,
@@ -2369,10 +2376,9 @@ private fun UMagnetVectorIcon(
         )
         // Subtle magnetic field spark arc above poles when Magnet is ON
         if (active) {
-            val sparkPath = Path().apply {
-                moveTo(w * 0.38f, h * 0.08f)
-                quadraticTo(w * 0.50f, h * 0.01f, w * 0.62f, h * 0.08f)
-            }
+            sparkPath.reset()
+            sparkPath.moveTo(w * 0.38f, h * 0.08f)
+            sparkPath.quadraticTo(w * 0.50f, h * 0.01f, w * 0.62f, h * 0.08f)
             drawPath(
                 path = sparkPath,
                 color = activeColor.copy(alpha = 0.85f),

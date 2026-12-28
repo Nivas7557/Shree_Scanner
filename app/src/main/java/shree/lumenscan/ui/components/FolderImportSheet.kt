@@ -1111,7 +1111,7 @@ fun FolderImportHubDialog(
                                     )
                                 }
                             }
-                            items(assignableGroups) { group ->
+                            items(assignableGroups, key = { it }) { group ->
                                 val selected = chosenGroup.equals(group, ignoreCase = true)
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
@@ -1327,7 +1327,7 @@ fun ShareInImportDialog(
                                 )
                             }
                         }
-                        items(assignableGroups) { group ->
+                        items(assignableGroups, key = { it }) { group ->
                             val selected = targetGroup == group
                             Surface(
                                 shape = RoundedCornerShape(9.dp),
@@ -1549,9 +1549,10 @@ private fun ExternalImportFileRow(
                 contentAlignment = Alignment.Center
             ) {
                 val loadedThumb = thumb
-                if (loadedThumb != null) {
+                if (loadedThumb != null && !loadedThumb.isRecycled) {
+                    val thumbImg = remember(loadedThumb) { loadedThumb.asImageBitmap() }
                     Image(
-                        bitmap = loadedThumb.asImageBitmap(),
+                        bitmap = thumbImg,
                         contentDescription = item.displayName,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

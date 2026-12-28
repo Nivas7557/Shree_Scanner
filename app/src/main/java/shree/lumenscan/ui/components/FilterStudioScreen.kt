@@ -467,16 +467,18 @@ fun FilterStudioScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         // Right side: Enhanced (applies live GPU intensity filter during slider drags)
+                        val afterImg = remember(afterBmp) { afterBmp.asImageBitmap() }
                         Image(
-                            bitmap = afterBmp.asImageBitmap(),
+                            bitmap = afterImg,
                             contentDescription = "Enhanced",
                             contentScale = ContentScale.Fit,
                             colorFilter = liveIntensityColorFilter,
                             modifier = Modifier.fillMaxSize()
                         )
                         // Left side: Pixel-aligned Original clipped to splitRatio
+                        val beforeImg = remember(beforeBmp) { beforeBmp.asImageBitmap() }
                         Image(
-                            bitmap = beforeBmp.asImageBitmap(),
+                            bitmap = beforeImg,
                             contentDescription = "Original",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
@@ -610,8 +612,9 @@ fun FilterStudioScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             if (bmpToDraw != null) {
+                                val pageImg = remember(bmpToDraw) { bmpToDraw.asImageBitmap() }
                                 Image(
-                                    bitmap = bmpToDraw.asImageBitmap(),
+                                    bitmap = pageImg,
                                     contentDescription = documentTitle,
                                     contentScale = ContentScale.Fit,
                                     colorFilter = if (pageIdx == activeIndex) liveIntensityColorFilter else null,
@@ -1001,7 +1004,7 @@ fun FilterStudioScreen(
                                         }
                                     }
 
-                                    items(FilterMode.entries) { mode ->
+                                    items(FilterMode.entries, key = { it.name }) { mode ->
                                         val selected = activePage.filter == mode
                                         val tileScale by animateFloatAsState(
                                             targetValue = if (selected) 1.03f else 0.98f,
@@ -1037,8 +1040,9 @@ fun FilterStudioScreen(
                                             verticalArrangement = Arrangement.spacedBy(2.5.dp)
                                         ) {
                                             if (thumb != null) {
+                                                val thumbImg = remember(mode, thumb) { thumb.asImageBitmap() }
                                                 Image(
-                                                    bitmap = thumb.asImageBitmap(),
+                                                    bitmap = thumbImg,
                                                     contentDescription = mode.label,
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier

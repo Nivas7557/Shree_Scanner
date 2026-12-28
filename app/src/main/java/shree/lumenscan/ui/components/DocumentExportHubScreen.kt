@@ -126,6 +126,7 @@ import shree.lumenscan.ui.theme.LumenRose
 import shree.lumenscan.ui.theme.LumenSky
 import shree.lumenscan.ui.theme.LumenSkyDeep
 import shree.lumenscan.ui.theme.floatingGlassDock
+import shree.lumenscan.utils.BitmapPreviewCache
 import shree.lumenscan.utils.ExportSizeEstimate
 import shree.lumenscan.utils.PdfUtils
 import shree.lumenscan.utils.ScanStorage
@@ -505,9 +506,9 @@ fun DocumentExportHubScreen(
                         animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
                         label = "exportPageLift"
                     )
-                    val thumb by produceState<Bitmap?>(initialValue = null, page.processedPath) {
+                    val thumb by produceState<Bitmap?>(initialValue = BitmapPreviewCache.getCachedThumb(page.processedPath, 540), page.processedPath) {
                         value = withContext(Dispatchers.IO) {
-                            ScanStorage.decodeSampledBitmap(page.processedPath, 540)
+                            BitmapPreviewCache.getOrDecodeThumb(page.processedPath, 540)
                         }
                     }
                     Column(
@@ -556,9 +557,10 @@ fun DocumentExportHubScreen(
                                 )
                         ) {
                             val thumbBmp = thumb
-                            if (thumbBmp != null) {
+                            if (thumbBmp != null && !thumbBmp.isRecycled) {
+                                val thumbImg = remember(thumbBmp) { thumbBmp.asImageBitmap() }
                                 Image(
-                                    bitmap = thumbBmp.asImageBitmap(),
+                                    bitmap = thumbImg,
                                     contentDescription = "Page ${index + 1}",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()

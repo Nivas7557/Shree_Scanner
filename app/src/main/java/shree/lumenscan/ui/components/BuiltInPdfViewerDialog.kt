@@ -434,9 +434,10 @@ fun BuiltInPdfViewerDialog(
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 val bmp = pageBmp
-                                                if (bmp != null) {
+                                                if (bmp != null && !bmp.isRecycled) {
+                                                    val pageImg = remember(bmp) { bmp.asImageBitmap() }
                                                     Image(
-                                                        bitmap = bmp.asImageBitmap(),
+                                                        bitmap = pageImg,
                                                         contentDescription = "PDF Page ${index + 1}",
                                                         contentScale = ContentScale.FillBounds,
                                                         modifier = Modifier.fillMaxSize()

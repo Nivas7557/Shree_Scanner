@@ -1510,13 +1510,16 @@ fun DriveBrowserScreen(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        previewBitmaps.forEach { bmp ->
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = viewing.name,
-                                contentScale = ContentScale.FillWidth,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                        previewBitmaps.forEachIndexed { pageIdx, bmp ->
+                            if (!bmp.isRecycled) {
+                                val pageImg = remember(pageIdx, bmp) { bmp.asImageBitmap() }
+                                Image(
+                                    bitmap = pageImg,
+                                    contentDescription = viewing.name,
+                                    contentScale = ContentScale.FillWidth,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                     }
                 }

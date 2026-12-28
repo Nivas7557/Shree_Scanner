@@ -74,10 +74,20 @@ import shree.lumenscan.ui.theme.LumenEmerald
 import shree.lumenscan.ui.theme.LumenRose
 import shree.lumenscan.ui.theme.LumenSky
 import shree.lumenscan.ui.theme.LumenSkyDeep
-import shree.lumenscan.utils.ScanStorage
+import androidx.compose.runtime.produceState
+import shree.lumenscan.utils.BitmapPreviewCache
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private val gridShortDateFmt: ThreadLocal<SimpleDateFormat> = ThreadLocal.withInitial {
+    SimpleDateFormat("dd MMM", Locale.getDefault())
+}
+private val batchFmtCache = object : ThreadLocal<MutableMap<String, SimpleDateFormat>>() {
+    override fun initialValue(): MutableMap<String, SimpleDateFormat> = HashMap(4)
+}
 
 enum class BatchDateSuffix(val label: String, val pattern: String?) {
     NONE("No Date", null),
@@ -126,7 +136,8 @@ fun formatBatchRenamedTitle(
 
     dateSuffix.pattern?.let { fmt ->
         val ts = if (useTodayDate) nowMillis else doc.updatedAt
-        val formattedDate = SimpleDateFormat(fmt, Locale.US).format(Date(ts))
+        val formatter = batchFmtCache.get()!!.getOrPut(fmt) { SimpleDateFormat(fmt, Locale.US) }
+        val formattedDate = formatter.format(Date(ts))
         parts.add(formattedDate)
     }
 
@@ -515,16 +526,19 @@ fun LibraryDocGridCard(
     nowMillis: Long = System.currentTimeMillis(),
     modifier: Modifier = Modifier
 ) {
-    val firstPage = doc.pages.firstOrNull()
-    val thumb by androidx.compose.runtime.produceState<Bitmap?>(initialValue = null, firstPage?.processedPath) {
-        value = firstPage?.processedPath?.let { path ->
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                ScanStorage.decodeSampledBitmap(path, 380)
+    val firstPagePath = doc.pages.firstOrNull()?.processedPath
+    val thumb by produceState<Bitmap?>(
+        initialValue = firstPagePath?.let { BitmapPreviewCache.getCachedThumb(it, 380) },
+        firstPagePath
+    ) {
+        value = firstPagePath?.let { path ->
+            withContext(Dispatchers.IO) {
+                BitmapPreviewCache.getOrDecodeThumb(path, 380)
             }
         }
     }
     val shortDate = remember(doc.updatedAt) {
-        SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(doc.updatedAt))
+        gridShortDateFmt.get()!!.format(Date(doc.updatedAt))
     }
     val starScale by animateFloatAsState(
         targetValue = if (doc.isImportant) 1.12f else 1f,
@@ -597,8 +611,9 @@ fun LibraryDocGridCard(
         ) {
             val thumbBmp = thumb
             if (thumbBmp != null) {
+                val thumbImg = remember(thumbBmp) { thumbBmp.asImageBitmap() }
                 Image(
-                    bitmap = thumbBmp.asImageBitmap(),
+                    bitmap = thumbImg,
                     contentDescription = doc.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

@@ -111,6 +111,13 @@ import kotlin.math.ceil
 
 private const val DAY_MS = 86_400_000L
 
+private val timelineMonthFmt: ThreadLocal<SimpleDateFormat> = ThreadLocal.withInitial {
+    SimpleDateFormat("MMMM yyyy", Locale.getDefault())
+}
+private val retentionRangeDayFmt: ThreadLocal<SimpleDateFormat> = ThreadLocal.withInitial {
+    SimpleDateFormat("dd MMM", Locale.getDefault())
+}
+
 // Computes remaining milliseconds for a trashed document based on Bin Validity setting
 fun binRemainingMillis(doc: SavedDocument, binValidityDays: Int, now: Long = System.currentTimeMillis()): Long? {
     val delAt = doc.deletedAt ?: return null
@@ -154,7 +161,7 @@ fun formatTimelineBucket(timestampMs: Long, now: Long = System.currentTimeMillis
     return when {
         sameYear && nowCal.get(Calendar.DAY_OF_YEAR) == docCal.get(Calendar.DAY_OF_YEAR) -> "Today"
         dayDiff in 1..6 -> "This Week"
-        else -> SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(Date(timestampMs))
+        else -> timelineMonthFmt.get()!!.format(Date(timestampMs))
     }
 }
 
@@ -640,7 +647,7 @@ fun LibraryFilterSheet(
                             val lbl = if (filterState.datePreset == DateFilterPreset.CUSTOM &&
                                 filterState.customStartMillis != null && filterState.customEndMillis != null
                             ) {
-                                val fmt = SimpleDateFormat("dd MMM", Locale.getDefault())
+                                val fmt = retentionRangeDayFmt.get()!!
                                 "${fmt.format(Date(filterState.customStartMillis))} – ${fmt.format(Date(filterState.customEndMillis))}"
                             } else "Custom Range…"
                             Text(lbl, maxLines = 1)

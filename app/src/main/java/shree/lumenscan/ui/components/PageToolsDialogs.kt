@@ -52,12 +52,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -107,14 +112,25 @@ fun SignatureStampDialog(
     onApplyStampedBitmap: (Bitmap) -> Unit
 ) {
     val context = LocalContext.current
-    var savedSig by remember { mutableStateOf(ScanStorage.loadSignatureBitmap(context)) }
-    var drawingNewSig by remember { mutableStateOf(savedSig == null) }
+    val scope = rememberCoroutineScope()
+    var savedSig by remember { mutableStateOf<Bitmap?>(null) }
+    var drawingNewSig by remember { mutableStateOf(true) }
     var useBlueInk by remember { mutableStateOf(true) }
 
     // Stroke lists stored in normalized 0..1 signature pad coordinates
     val strokes = remember { mutableStateListOf<List<Offset>>() }
     var activeStroke by remember { mutableStateOf<List<Offset>>(emptyList()) }
     var padSize by remember { mutableStateOf(IntSize.Zero) }
+
+    LaunchedEffect(context) {
+        val loaded = withContext(Dispatchers.IO) { ScanStorage.loadSignatureBitmap(context) }
+        if (loaded != null && !loaded.isRecycled) {
+            savedSig = loaded
+            if (strokes.isEmpty() && activeStroke.isEmpty()) {
+                drawingNewSig = false
+            }
+        }
+    }
 
     // Placement coordinates on the target page (normalized 0..1)
     var sigCenterX by remember { mutableFloatStateOf(0.72f) }
@@ -124,31 +140,36 @@ fun SignatureStampDialog(
 
     val pageImg = remember(pageBitmap) { pageBitmap.asImageBitmap() }
 
-    // Renders drawn finger strokes into a crisp transparent PNG bitmap and saves for future reuse
-    fun buildSignatureFromStrokes(): Bitmap? {
-        if (strokes.isEmpty()) return null
-        val w = 720
-        val h = 280
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = AndroidCanvas(bmp)
-        val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
-            color = if (useBlueInk) AndroidColor.rgb(18, 52, 168) else AndroidColor.rgb(18, 22, 30)
-            style = AndroidPaint.Style.STROKE
-            strokeWidth = 9f
-            strokeCap = AndroidPaint.Cap.ROUND
-            strokeJoin = AndroidPaint.Join.ROUND
-        }
-        for (pts in strokes) {
-            if (pts.size < 2) continue
-            val path = AndroidPath()
-            path.moveTo(pts.first().x * w, pts.first().y * h)
-            for (i in 1 until pts.size) {
-                path.lineTo(pts[i].x * w, pts[i].y * h)
+    // Renders drawn finger strokes into a crisp transparent PNG bitmap off the main thread for future reuse
+    suspend fun buildAndSaveSignatureFromStrokes(): Bitmap? {
+        val snapshot = strokes.map { it.toList() }
+        if (snapshot.isEmpty()) return null
+        val blueInk = useBlueInk
+        return withContext(Dispatchers.IO) {
+            val w = 720
+            val h = 280
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = AndroidCanvas(bmp)
+            val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                color = if (blueInk) AndroidColor.rgb(18, 52, 168) else AndroidColor.rgb(18, 22, 30)
+                style = AndroidPaint.Style.STROKE
+                strokeWidth = 9f
+                strokeCap = AndroidPaint.Cap.ROUND
+                strokeJoin = AndroidPaint.Join.ROUND
             }
-            canvas.drawPath(path, paint)
+            val path = AndroidPath()
+            for (pts in snapshot) {
+                if (pts.size < 2) continue
+                path.reset()
+                path.moveTo(pts.first().x * w, pts.first().y * h)
+                for (i in 1 until pts.size) {
+                    path.lineTo(pts[i].x * w, pts[i].y * h)
+                }
+                canvas.drawPath(path, paint)
+            }
+            ScanStorage.saveSignatureBitmap(context, bmp)
+            bmp
         }
-        ScanStorage.saveSignatureBitmap(context, bmp)
-        return bmp
     }
 
     Dialog(
@@ -237,22 +258,25 @@ fun SignatureStampDialog(
                                     )
                                 }
                         ) {
+                            val sigReusablePath = remember { Path() }
+                            val sigStroke = remember { Stroke(width = 7f, cap = StrokeCap.Round, join = StrokeJoin.Round) }
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 val inkColor = if (useBlueInk) Color(0xFF1234A8) else Color(0xFF12161E)
-                                val all = strokes + if (activeStroke.isNotEmpty()) listOf(activeStroke) else emptyList()
-                                for (pts in all) {
-                                    if (pts.size < 2) continue
-                                    val path = Path()
-                                    path.moveTo(pts.first().x * size.width, pts.first().y * size.height)
+                                fun drawStroke(pts: List<Offset>) {
+                                    if (pts.size < 2) return
+                                    sigReusablePath.reset()
+                                    sigReusablePath.moveTo(pts.first().x * size.width, pts.first().y * size.height)
                                     for (i in 1 until pts.size) {
-                                        path.lineTo(pts[i].x * size.width, pts[i].y * size.height)
+                                        sigReusablePath.lineTo(pts[i].x * size.width, pts[i].y * size.height)
                                     }
                                     drawPath(
-                                        path = path,
+                                        path = sigReusablePath,
                                         color = inkColor,
-                                        style = Stroke(width = 7f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                        style = sigStroke
                                     )
                                 }
+                                for (pts in strokes) drawStroke(pts)
+                                drawStroke(activeStroke)
                             }
                             if (strokes.isEmpty() && activeStroke.isEmpty()) {
                                 Text(
@@ -278,10 +302,12 @@ fun SignatureStampDialog(
                             Button(
                                 enabled = strokes.isNotEmpty(),
                                 onClick = {
-                                    val built = buildSignatureFromStrokes()
-                                    if (built != null) {
-                                        savedSig = built
-                                        drawingNewSig = false
+                                    scope.launch {
+                                        val built = buildAndSaveSignatureFromStrokes()
+                                        if (built != null) {
+                                            savedSig = built
+                                            drawingNewSig = false
+                                        }
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = LumenSkyDeep),

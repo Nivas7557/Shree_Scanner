@@ -14,9 +14,17 @@ import shree.lumenscan.model.PageSizeOption
 import shree.lumenscan.model.PdfQuality
 import shree.lumenscan.model.UpdateChannel
 
+import java.util.concurrent.Executors
+
 // Persists user preferences in SharedPreferences across app restarts
 object AppPreferences {
     private const val PREFS_NAME = "lumenscan_prefs"
+    private val saveExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "LumenPrefsWriter").apply { isDaemon = true }
+    }
+    private val dayKeyFmt = ThreadLocal.withInitial {
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+    }
 
     fun load(context: Context): AppSettings {
         val defaults = AppDefaults.createDefaultSettings()
@@ -200,6 +208,14 @@ object AppPreferences {
             .apply()
     }
 
+    //eng Offload JSON serialization + SharedPreferences edit onto a single serialized background thread so toggles never hitch UI frames.
+    fun saveAsync(context: Context, settings: AppSettings) {
+        val appCtx = context.applicationContext ?: context
+        saveExecutor.execute {
+            runCatching { save(appCtx, settings) }
+        }
+    }
+
     private const val THIRTY_DAYS_MS = 30L * 24L * 60L * 60L * 1000L
 
     fun hasSeenQuickStartGuide(context: Context): Boolean {
@@ -257,8 +273,7 @@ object AppPreferences {
     }
 
     fun currentDayKey(): String {
-        return java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-            .format(java.util.Date())
+        return dayKeyFmt.get()!!.format(java.util.Date())
     }
 
     fun getLastAutoHintDay(context: Context): String {

@@ -25,12 +25,34 @@ object BitmapPreviewCache {
     }
 
     private fun cacheKey(path: String, rotation: Int): String = "$path|$rotation"
+    private fun thumbKey(path: String, maxDim: Int): String = "thumb|$maxDim|$path"
 
     //eng Retrieve cached display bitmap safely if still alive.
     fun get(path: String, rotation: Int = 0): Bitmap? {
         if (path.isBlank()) return null
         val bmp = cache.get(cacheKey(path, rotation))
         return if (bmp != null && !bmp.isRecycled) bmp else null
+    }
+
+    //eng Non-blocking memory-only thumbnail lookup for Composable initialValue (zero disk I/O on Main thread).
+    fun getCachedThumb(path: String, maxDim: Int): Bitmap? {
+        if (path.isBlank()) return null
+        val bmp = cache.get(thumbKey(path, maxDim))
+        return if (bmp != null && !bmp.isRecycled) bmp else null
+    }
+
+    //eng Retrieve a cached thumbnail or decode once off the main thread and retain in the LRU cache.
+    fun getOrDecodeThumb(path: String, maxDim: Int): Bitmap? {
+        if (path.isBlank()) return null
+        val key = thumbKey(path, maxDim)
+        val cached = cache.get(key)
+        if (cached != null && !cached.isRecycled) return cached
+        val decoded = ScanStorage.decodeSampledBitmap(path, maxDim) ?: return null
+        if (!decoded.isRecycled) {
+            cache.put(key, decoded)
+            return decoded
+        }
+        return null
     }
 
     //eng Store a display-capped copy (<= 1600px) so transitions avoid main-thread disk decode without OOM or neighbor eviction.
@@ -54,11 +76,13 @@ object BitmapPreviewCache {
         }
     }
 
-    //eng Remove stale cached entries if a file is overwritten or deleted.
+    //eng Remove stale cached display and thumbnail entries if a file is overwritten or deleted.
     fun invalidate(path: String) {
         if (path.isBlank()) return
-        listOf(0, 90, 180, 270).forEach { rot ->
-            cache.remove(cacheKey(path, rot))
+        cache.snapshot().keys.forEach { key ->
+            if (key.startsWith("$path|") || key.endsWith("|$path")) {
+                cache.remove(key)
+            }
         }
     }
 }

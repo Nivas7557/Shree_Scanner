@@ -228,8 +228,9 @@ fun ScannerHubScreen(
                         ) {
                             val bmp = thumbBmp
                             if (bmp != null) {
+                                val thumbImg = remember(bmp) { bmp.asImageBitmap() }
                                 Image(
-                                    bitmap = bmp.asImageBitmap(),
+                                    bitmap = thumbImg,
                                     contentDescription = inProgressTitle,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
