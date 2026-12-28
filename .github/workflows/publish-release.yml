@@ -510,8 +510,14 @@ jobs:
             fi
             APK_META_AVAILABLE="true"
 
-            if [ "$HAS_SAVED_FOLDER" != "true" ] && [ -s "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.last_selected_folder_release" ]; then
-              SAVED_F="$(clean_rel_path "$(cat "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.last_selected_folder_release")")"
+            if [ "$HAS_SAVED_FOLDER" != "true" ]; then
+              if [ -s "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.metadata/.last_selected_folder_release" ]; then
+                SAVED_F="$(clean_rel_path "$(cat "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.metadata/.last_selected_folder_release")")"
+              elif [ -s "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.last_selected_folder_release" ]; then
+                SAVED_F="$(clean_rel_path "$(cat "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.last_selected_folder_release")")"
+              else
+                SAVED_F=""
+              fi
               if is_valid_rel_path "$SAVED_F"; then
                 TARGET_ARCHIVE_DIR="$(append_channel "$SAVED_F")"
               fi
@@ -686,8 +692,12 @@ jobs:
             add_baseline "$(cat ".apk-storage/.last_official_sha256")" "${REPO_FULL}/.apk-storage/.last_official_sha256"
           fi
           if [ "$APK_STORAGE_MODE" = "own_repo" ]; then
-            if [ -s "${TARGET_ARCHIVE_DIR}/.last_cert_sha256" ]; then
+            if [ -s "${TARGET_ARCHIVE_DIR}/.metadata/.last_cert_sha256" ]; then
+              add_baseline "$(cat "${TARGET_ARCHIVE_DIR}/.metadata/.last_cert_sha256")" "${REPO_FULL}/${TARGET_ARCHIVE_DIR}/.metadata/.last_cert_sha256"
+            elif [ -s "${TARGET_ARCHIVE_DIR}/.last_cert_sha256" ]; then
               add_baseline "$(cat "${TARGET_ARCHIVE_DIR}/.last_cert_sha256")" "${REPO_FULL}/${TARGET_ARCHIVE_DIR}/.last_cert_sha256"
+            elif [ -s ".apk-storage/.last_cert_sha256" ]; then
+              add_baseline "$(cat ".apk-storage/.last_cert_sha256")" "${REPO_FULL}/.apk-storage/.last_cert_sha256"
             fi
             scan_prev_apks "${TARGET_ARCHIVE_DIR}" "${REPO_FULL}/${TARGET_ARCHIVE_DIR}"
             # Also check parent testing folder in own repo so release key matches testing key
@@ -699,21 +709,33 @@ jobs:
 
           # 2. Cross-check EXTERNAL repo metadata & existing APKs
           if [ "$APK_STORAGE_MODE" = "other_repo" ] && [ "$APK_META_AVAILABLE" = "true" ]; then
-            if [ -s "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.last_version_code" ]; then
+            if [ -s "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.metadata/.last_version_code" ]; then
+              bump_last_vc "$(cat "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.metadata/.last_version_code")"
+            elif [ -s "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.last_version_code" ]; then
               bump_last_vc "$(cat "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.last_version_code")"
             fi
-            if [ -s "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.last_official_sha256" ]; then
+            if [ -s "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.metadata/.last_official_sha256" ]; then
+              add_baseline "$(cat "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.metadata/.last_official_sha256")" "${APK_STORAGE_REPO}/${BASE_ARCHIVE_DIR}/.metadata/.last_official_sha256"
+            elif [ -s "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.last_official_sha256" ]; then
               add_baseline "$(cat "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.last_official_sha256")" "${APK_STORAGE_REPO}/${BASE_ARCHIVE_DIR}/.last_official_sha256"
             fi
-            if [ -s "${APK_META_DIR}/${TARGET_ARCHIVE_DIR}/.last_cert_sha256" ]; then
+            if [ -s "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.metadata/.last_cert_sha256" ]; then
+              add_baseline "$(cat "${APK_META_DIR}/${BASE_ARCHIVE_DIR}/.metadata/.last_cert_sha256")" "${APK_STORAGE_REPO}/${BASE_ARCHIVE_DIR}/.metadata/.last_cert_sha256"
+            elif [ -s "${APK_META_DIR}/${TARGET_ARCHIVE_DIR}/.metadata/.last_cert_sha256" ]; then
+              add_baseline "$(cat "${APK_META_DIR}/${TARGET_ARCHIVE_DIR}/.metadata/.last_cert_sha256")" "${APK_STORAGE_REPO}/${TARGET_ARCHIVE_DIR}/.metadata/.last_cert_sha256"
+            elif [ -s "${APK_META_DIR}/${TARGET_ARCHIVE_DIR}/.last_cert_sha256" ]; then
               add_baseline "$(cat "${APK_META_DIR}/${TARGET_ARCHIVE_DIR}/.last_cert_sha256")" "${APK_STORAGE_REPO}/${TARGET_ARCHIVE_DIR}/.last_cert_sha256"
             fi
             scan_prev_apks "${APK_META_DIR}/${TARGET_ARCHIVE_DIR}" "${APK_STORAGE_REPO}/${TARGET_ARCHIVE_DIR}"
           elif [ "$KEY_STORAGE_AVAILABLE" = "true" ]; then
-            if [ -s "storage_repo_ks/${BASE_ARCHIVE_DIR}/.last_version_code" ]; then
+            if [ -s "storage_repo_ks/${BASE_ARCHIVE_DIR}/.metadata/.last_version_code" ]; then
+              bump_last_vc "$(cat "storage_repo_ks/${BASE_ARCHIVE_DIR}/.metadata/.last_version_code")"
+            elif [ -s "storage_repo_ks/${BASE_ARCHIVE_DIR}/.last_version_code" ]; then
               bump_last_vc "$(cat "storage_repo_ks/${BASE_ARCHIVE_DIR}/.last_version_code")"
             fi
-            if [ -s "storage_repo_ks/${BASE_ARCHIVE_DIR}/.last_official_sha256" ]; then
+            if [ -s "storage_repo_ks/${BASE_ARCHIVE_DIR}/.metadata/.last_official_sha256" ]; then
+              add_baseline "$(cat "storage_repo_ks/${BASE_ARCHIVE_DIR}/.metadata/.last_official_sha256")" "${KEY_STORAGE_REPO}/${BASE_ARCHIVE_DIR}/.metadata/.last_official_sha256"
+            elif [ -s "storage_repo_ks/${BASE_ARCHIVE_DIR}/.last_official_sha256" ]; then
               add_baseline "$(cat "storage_repo_ks/${BASE_ARCHIVE_DIR}/.last_official_sha256")" "${KEY_STORAGE_REPO}/${BASE_ARCHIVE_DIR}/.last_official_sha256"
             fi
           fi
@@ -724,11 +746,17 @@ jobs:
           MAX_BETA_NUM="$(printf '%s' "${MAX_BETA_INIT:-0}" | tr -cd '0-9')"
           MAX_BETA_NUM="${MAX_BETA_NUM:-0}"
           for meta_root in "${APK_META_DIR}/${BASE_ARCHIVE_DIR}" "storage_repo_ks/${BASE_ARCHIVE_DIR}"; do
-            if [ -s "${meta_root}/.last_stable_num" ]; then
+            if [ -s "${meta_root}/.metadata/.last_stable_num" ]; then
+              v="$(tr -cd '0-9' < "${meta_root}/.metadata/.last_stable_num")"
+              [ -n "$v" ] && [ "$v" -gt "$MAX_STABLE_NUM" ] && MAX_STABLE_NUM="$v"
+            elif [ -s "${meta_root}/.last_stable_num" ]; then
               v="$(tr -cd '0-9' < "${meta_root}/.last_stable_num")"
               [ -n "$v" ] && [ "$v" -gt "$MAX_STABLE_NUM" ] && MAX_STABLE_NUM="$v"
             fi
-            if [ -s "${meta_root}/.last_beta_num" ]; then
+            if [ -s "${meta_root}/.metadata/.last_beta_num" ]; then
+              v="$(tr -cd '0-9' < "${meta_root}/.metadata/.last_beta_num")"
+              [ -n "$v" ] && [ "$v" -gt "$MAX_BETA_NUM" ] && MAX_BETA_NUM="$v"
+            elif [ -s "${meta_root}/.last_beta_num" ]; then
               v="$(tr -cd '0-9' < "${meta_root}/.last_beta_num")"
               [ -n "$v" ] && [ "$v" -gt "$MAX_BETA_NUM" ] && MAX_BETA_NUM="$v"
             fi
@@ -1136,13 +1164,23 @@ jobs:
             mkdir -p "$REL_DIR"
             rm -f "${REL_DIR}"/"${APP_TITLE}"-*.apk
             cp out_apks/*.apk "$REL_DIR/"
-            printf '%s' "$SHA256_FP" > "${REL_DIR}/.last_cert_sha256"
-            mkdir -p "storage_repo_push/${BASE_ARCHIVE_DIR}"
-            printf '%s' "$TARGET_ARCHIVE_DIR" > "storage_repo_push/${BASE_ARCHIVE_DIR}/.last_selected_folder_release"
-            printf '%s' "$SHA256_FP" > "storage_repo_push/${BASE_ARCHIVE_DIR}/.last_official_sha256"
-            printf '%s' "$EFFECTIVE_VC" > "storage_repo_push/${BASE_ARCHIVE_DIR}/.last_version_code"
-            printf '%s' "$STABLE_NUM" > "storage_repo_push/${BASE_ARCHIVE_DIR}/.last_stable_num"
-            printf '%s' "$BETA_NUM" > "storage_repo_push/${BASE_ARCHIVE_DIR}/.last_beta_num"
+
+            local meta_dir="storage_repo_push/${BASE_ARCHIVE_DIR}/.metadata"
+            mkdir -p "$meta_dir"
+            # Migrate any existing loose files to .metadata first
+            for f in "storage_repo_push/${BASE_ARCHIVE_DIR}"/.last_* "${REL_DIR}"/.last_*; do
+              [ -s "$f" ] && mv -n "$f" "${meta_dir}/" 2>/dev/null || true
+            done
+            # Remove any remaining loose .last_* in root directories
+            rm -f "${REL_DIR}"/.last_* 2>/dev/null || true
+            rm -f "storage_repo_push/${BASE_ARCHIVE_DIR}"/.last_* 2>/dev/null || true
+
+            printf '%s' "$SHA256_FP" > "${meta_dir}/.last_cert_sha256"
+            printf '%s' "$TARGET_ARCHIVE_DIR" > "${meta_dir}/.last_selected_folder_release"
+            printf '%s' "$SHA256_FP" > "${meta_dir}/.last_official_sha256"
+            printf '%s' "$EFFECTIVE_VC" > "${meta_dir}/.last_version_code"
+            printf '%s' "$STABLE_NUM" > "${meta_dir}/.last_stable_num"
+            printf '%s' "$BETA_NUM" > "${meta_dir}/.last_beta_num"
             commit_and_push_orphan storage_repo_push "Release ${TAG_NAME} -> ${TARGET_ARCHIVE_DIR}"
           fi
 
@@ -1184,9 +1222,10 @@ jobs:
             mkdir -p "$REL_DIR"
             rm -f "${REL_DIR}"/"${APP_TITLE}"-*.apk
             cp out_apks/*.apk "$REL_DIR/"
-            printf '%s' "$SHA256_FP" > "${REL_DIR}/.last_cert_sha256"
+            rm -f "${REL_DIR}"/.last_* 2>/dev/null || true
 
             mkdir -p own_repo_push/.apk-storage
+            printf '%s' "$SHA256_FP" > own_repo_push/.apk-storage/.last_cert_sha256
             printf '%s' "$SHA256_FP" > own_repo_push/.apk-storage/.last_official_sha256
             printf '%s' "$EFFECTIVE_VC" > own_repo_push/.apk-storage/.last_version_code
             printf '%s' "$STABLE_NUM" > own_repo_push/.apk-storage/.last_stable_num

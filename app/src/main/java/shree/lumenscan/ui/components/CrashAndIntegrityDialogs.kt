@@ -20,7 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BugReport
-import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.ThumbUp
@@ -141,7 +141,7 @@ fun UnexpectedCrashReportDialog(
                             .fillMaxWidth()
                             .testTag("crash_dialog_report_github")
                     ) {
-                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Report to GitHub Inbox", color = Color.White, maxLines = 1)
                     }
@@ -286,7 +286,7 @@ fun TamperedBuildDummyScreen(
                             .fillMaxWidth()
                             .testTag("tamper_report_github_button")
                     ) {
-                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Report Unofficial APK to Creator", color = palette.accent, maxLines = 1)
                     }
@@ -555,7 +555,7 @@ fun AdminErrorReportDialog(
                             .fillMaxWidth()
                             .testTag("admin_error_report_github")
                     ) {
-                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Send Once to GitHub Inbox", color = Color.White, maxLines = 1)
                     }

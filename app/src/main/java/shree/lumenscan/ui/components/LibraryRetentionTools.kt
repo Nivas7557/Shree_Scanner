@@ -378,7 +378,7 @@ fun DocumentRetentionStrip(
                 )
                 val activeExp = expiresAt
                 RetentionPill(
-                    label = if (isShortTerm && activeExp != null) {
+                    label = if (activeExp != null) {
                         val (txt, _) = formatShortTermBadge(activeExp)
                         "Short · $txt"
                     } else "Short-Term",

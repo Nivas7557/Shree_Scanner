@@ -72,7 +72,7 @@ import java.util.Locale
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import shree.lumenscan.model.DriveFileItem
 import shree.lumenscan.ui.theme.LumenSky
 import kotlinx.coroutines.launch
@@ -1105,7 +1105,7 @@ fun RestoreSourceDialog(
                     activeSource = null
                     errorMsg = null
                 }) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
                     Text(" Back")
                 }
             } else {

@@ -594,9 +594,11 @@ jobs:
             fi
           fi
 
-          mkdir -p "ext_cfg_push/${BASE_ARCHIVE_DIR}"
-          printf '%s' "$TESTING_FOLDER" > "ext_cfg_push/${BASE_ARCHIVE_DIR}/.last_selected_folder_testing"
-          printf '%s' "$RELEASE_FOLDER" > "ext_cfg_push/${BASE_ARCHIVE_DIR}/.last_selected_folder_release"
+          mkdir -p "ext_cfg_push/${BASE_ARCHIVE_DIR}/.metadata"
+          printf '%s' "$TESTING_FOLDER" > "ext_cfg_push/${BASE_ARCHIVE_DIR}/.metadata/.last_selected_folder_testing"
+          printf '%s' "$RELEASE_FOLDER" > "ext_cfg_push/${BASE_ARCHIVE_DIR}/.metadata/.last_selected_folder_release"
+          # Clean up any loose legacy .last_* tracking files in root of BASE_ARCHIVE_DIR
+          rm -f "ext_cfg_push/${BASE_ARCHIVE_DIR}"/.last_* 2>/dev/null || true
 
           cd ext_cfg_push
           git config user.name "github-actions[bot]"

@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -45,7 +46,6 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.InstallMobile
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -274,7 +274,7 @@ fun SettingsHeroBanner(
             }
             val updateLabel = when {
                 isReadyInstall -> "Install $readyUpdateTag"
-                isDownloading && updateDownloadProgress!! >= 0f -> "Downloading ${(updateDownloadProgress * 100f).toInt().coerceIn(0, 100)}%"
+                updateDownloadProgress != null && updateDownloadProgress >= 0f -> "Downloading ${(updateDownloadProgress * 100f).toInt().coerceIn(0, 100)}%"
                 isDownloading -> "Downloading…"
                 updateCheckBusy -> "Checking…"
                 else -> "Check Updates"
@@ -331,7 +331,7 @@ fun SettingsHeroBanner(
                     )
                 }
 
-                if (isDownloading && updateDownloadProgress != null && updateDownloadProgress >= 0f) {
+                if (updateDownloadProgress != null && updateDownloadProgress >= 0f) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
@@ -1566,7 +1566,7 @@ fun CrashLogEntryCard(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             modifier = Modifier.testTag("report_crash_log_${entry.id}")
                         ) {
-                            Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("GitHub")
                         }

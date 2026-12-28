@@ -1,0 +1,115 @@
+﻿2026-12-28T16:41:35.1754640Z ##[group]Run gradle assembleRelease --build-cache --parallel --no-daemon --stacktrace
+2026-12-28T16:41:35.1755007Z [36;1mgradle assembleRelease --build-cache --parallel --no-daemon --stacktrace[0m
+2026-12-28T16:41:35.1783236Z shell: /usr/bin/bash -e {0}
+2026-12-28T16:41:35.1783416Z env:
+2026-12-28T16:41:35.1783624Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-28T16:41:35.1783931Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2026-12-28T16:41:35.1784173Z   MAVEN_ARGS: -ntp
+2026-12-28T16:41:35.1784338Z   ANDROID_HOME: /usr/local/lib/android/sdk
+2026-12-28T16:41:35.1784543Z   ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+2026-12-28T16:41:35.1784737Z   ANDROID_NDK_VERSION: 30.0.16248370
+2026-12-28T16:41:35.1784923Z   ANDROID_CMAKE_VERSION: 4.1.2
+2026-12-28T16:41:35.1785187Z   RELEASE_KEYSTORE_PATH: /home/runner/.android/app-official-keystore/active_keystore.jks
+2026-12-28T16:41:35.1785568Z   RELEASE_KEYSTORE_PASSWORD: ***
+2026-12-28T16:41:35.1785802Z   RELEASE_KEY_ALIAS: shree_scanner_release_official_key
+2026-12-28T16:41:35.1786036Z   RELEASE_KEY_PASSWORD: ***
+2026-12-28T16:41:35.1786300Z   OFFICIAL_CERT_SHA256: 718608E10B1F6F30BFEA0A7FEEC64FF11763567B2DEADC5CE47E0A91957D52BA
+2026-12-28T16:41:35.1786631Z   KS_FILE: /home/runner/.android/app-official-keystore/active_keystore.jks
+2026-12-28T16:41:35.1786934Z   KS_PASS_FILE: /home/runner/.android/app-official-keystore/active_keystore.pass
+2026-12-28T16:41:35.1787249Z   KS_ALIAS_FILE: /home/runner/.android/app-official-keystore/active_keystore.alias
+2026-12-28T16:41:35.1787573Z   KS_SHA256_FILE: /home/runner/.android/app-official-keystore/active_keystore.sha256
+2026-12-28T16:41:35.1787844Z   ACTIVE_KS_PASS: ***
+2026-12-28T16:41:35.1788032Z   ACTIVE_KEY_ALIAS: shree_scanner_release_official_key
+2026-12-28T16:41:35.1788258Z   ACTIVE_KEY_PASS: ***
+2026-12-28T16:41:35.1788439Z   GRADLE_ACTION_ID: gradle/actions/setup-gradle
+2026-12-28T16:41:35.1788647Z   GRADLE_USER_HOME: /home/runner/.gradle
+2026-12-28T16:41:35.1788969Z   GRADLE_BUILD_ACTION_SETUP_COMPLETED: true
+2026-12-28T16:41:35.1789178Z   GRADLE_BUILD_ACTION_CACHE_RESTORED: true
+2026-12-28T16:41:35.1789577Z   DEVELOCITY_INJECTION_INIT_SCRIPT_NAME: gradle-actions.inject-develocity.init.gradle
+2026-12-28T16:41:35.1789884Z   DEVELOCITY_INJECTION_CUSTOM_VALUE: gradle-actions
+2026-12-28T16:41:35.1790095Z   GITHUB_DEPENDENCY_GRAPH_ENABLED: false
+2026-12-28T16:41:35.1790293Z   APP_VERSION_NAME: testing.100002
+2026-12-28T16:41:35.1790481Z   APP_VERSION_CODE: 100002
+2026-12-28T16:41:35.1790645Z   BUILD_ALL_ABIS: false
+2026-12-28T16:41:35.1790820Z   GITHUB_REPOSITORY: Nivas7557/Shree_Scanner
+2026-12-28T16:41:35.1791009Z   REPORT_WEBHOOK_URL: 
+2026-12-28T16:41:35.1791164Z ##[endgroup]
+2026-12-28T16:41:35.7009693Z To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.10.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+2026-12-28T16:41:36.3001474Z Daemon will be stopped at the end of the build 
+2026-12-28T16:41:41.8030843Z > Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+2026-12-28T16:41:41.8051856Z > Task :app:preBuild UP-TO-DATE
+2026-12-28T16:41:41.8060012Z > Task :app:preReleaseBuild UP-TO-DATE
+2026-12-28T16:41:42.0013675Z > Task :app:generateReleaseBuildConfig
+2026-12-28T16:41:42.4034969Z > Task :app:checkReleaseAarMetadata
+2026-12-28T16:41:42.5020685Z > Task :app:generateReleaseResValues
+2026-12-28T16:41:42.5021422Z > Task :app:mapReleaseSourceSetPaths
+2026-12-28T16:41:42.5022042Z > Task :app:generateReleaseResources FROM-CACHE
+2026-12-28T16:41:43.5012465Z > Task :app:packageReleaseResources
+2026-12-28T16:41:44.0026076Z > Task :app:createReleaseCompatibleScreenManifests
+2026-12-28T16:41:44.0038266Z > Task :app:extractDeepLinksRelease FROM-CACHE
+2026-12-28T16:41:44.1010681Z > Task :app:parseReleaseLocalResources
+2026-12-28T16:41:44.4030539Z > Task :app:processReleaseMainManifest
+2026-12-28T16:41:44.5000717Z > Task :app:processReleaseManifest
+2026-12-28T16:41:44.5996068Z > Task :app:buildKotlinToolingMetadata
+2026-12-28T16:41:44.5996741Z > Task :app:mergeReleaseResources
+2026-12-28T16:41:44.7000087Z > Task :app:processReleaseManifestForPackage
+2026-12-28T16:41:44.8018419Z > Task :app:javaPreCompileRelease FROM-CACHE
+2026-12-28T16:41:44.8030023Z > Task :app:extractProguardFiles
+2026-12-28T16:41:45.1996101Z > Task :app:processReleaseResources
+2026-12-28T16:41:55.2996231Z > Task :app:configureCMakeRelWithDebInfo[arm64-v8a]
+2026-12-28T16:42:07.5015142Z > Task :app:buildCMakeRelWithDebInfo[arm64-v8a]
+2026-12-28T16:42:07.6000933Z > Task :app:mergeReleaseJniLibFolders
+2026-12-28T16:42:07.9040760Z > Task :app:mergeReleaseNativeLibs
+2026-12-28T16:42:07.9060715Z > Task :app:checkReleaseDuplicateClasses
+2026-12-28T16:42:07.9140767Z > Task :app:mergeReleaseArtProfile
+2026-12-28T16:42:08.0011851Z > Task :app:mergeReleaseStartupProfile
+2026-12-28T16:42:08.0030607Z > Task :app:generateReleaseAssets UP-TO-DATE
+2026-12-28T16:42:08.4017977Z > Task :app:mergeReleaseAssets
+2026-12-28T16:42:08.5018338Z > Task :app:compressReleaseAssets FROM-CACHE
+2026-12-28T16:42:08.5040859Z > Task :app:stripReleaseDebugSymbols
+2026-12-28T16:42:08.5997409Z > Task :app:extractReleaseVersionControlInfo
+2026-12-28T16:42:08.6010437Z > Task :app:processApplicationManifestReleaseForBundle
+2026-12-28T16:42:08.8010605Z > Task :app:extractReleaseNativeSymbolTables
+2026-12-28T16:42:08.9042224Z > Task :app:collectReleaseDependencies
+2026-12-28T16:42:09.0060510Z > Task :app:mergeReleaseNativeDebugMetadata
+2026-12-28T16:42:09.1026684Z > Task :app:sdkReleaseDependencyData
+2026-12-28T16:42:09.1040400Z > Task :app:validateSigningRelease
+2026-12-28T16:42:09.1110531Z > Task :app:writeReleaseAppMetadata
+2026-12-28T16:42:09.2004132Z > Task :app:bundleReleaseResources
+2026-12-28T16:42:09.2020609Z > Task :app:writeReleaseSigningConfigVersions
+2026-12-28T16:42:25.2996645Z > Task :app:compileReleaseKotlin
+2026-12-28T16:42:42.9010005Z w: file:///home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/java/shree/lumenscan/filemanager/LumenFileManagerDialog.kt:510:61 'val Icons.Filled.Sort: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.Sort.
+2026-12-28T16:42:42.9012953Z w: file:///home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/java/shree/lumenscan/ui/components/BackupBuilderDialog.kt:1108:40 'val Icons.Filled.ArrowBack: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.ArrowBack.
+2026-12-28T16:42:42.9014858Z w: file:///home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/java/shree/lumenscan/ui/components/CloudAccessDialog.kt:450:53 'val Icons.Filled.OpenInNew: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.OpenInNew.
+2026-12-28T16:42:42.9016647Z w: file:///home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/java/shree/lumenscan/ui/components/CrashAndIntegrityDialogs.kt:144:44 'val Icons.Filled.OpenInNew: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.OpenInNew.
+2026-12-28T16:42:42.9019126Z w: file:///home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/java/shree/lumenscan/ui/components/CrashAndIntegrityDialogs.kt:289:44 'val Icons.Filled.OpenInNew: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.OpenInNew.
+2026-12-28T16:42:42.9023006Z w: file:///home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/java/shree/lumenscan/ui/components/CrashAndIntegrityDialogs.kt:558:44 'val Icons.Filled.OpenInNew: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.OpenInNew.
+2026-12-28T16:42:42.9024386Z w: file:///home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/java/shree/lumenscan/ui/components/LibraryRetentionTools.kt:381:48 Condition is always 'true'.
+2026-12-28T16:42:42.9025691Z w: file:///home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/java/shree/lumenscan/ui/components/QuickStartGuide.kt:649:57 'val Icons.Filled.MenuBook: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.MenuBook.
+2026-12-28T16:42:42.9028541Z w: file:///home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/java/shree/lumenscan/ui/components/SettingsComponents.kt:334:38 Condition is always 'true'.
+2026-12-28T16:42:42.9030046Z w: file:///home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/java/shree/lumenscan/ui/components/SettingsComponents.kt:1569:48 'val Icons.Filled.OpenInNew: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.OpenInNew.
+2026-12-28T16:42:42.9031645Z w: file:///home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/java/shree/lumenscan/ui/components/SettingsScreen.kt:1185:52 'val Icons.Filled.OpenInNew: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.OpenInNew.
+2026-12-28T16:42:42.9033233Z w: file:///home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/java/shree/lumenscan/ui/components/SettingsScreen.kt:1557:40 'val Icons.Filled.OpenInNew: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.OpenInNew.
+2026-12-28T16:42:42.9034836Z w: file:///home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/java/shree/lumenscan/ui/components/SettingsScreen.kt:1659:38 'val Icons.Filled.MenuBook: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Filled.MenuBook.
+2026-12-28T16:42:44.5996422Z 
+2026-12-28T16:42:44.5997562Z > Task :app:compileReleaseJavaWithJavac
+2026-12-28T16:42:45.0007055Z > Task :app:generateReleaseLintVitalReportModel
+2026-12-28T16:42:45.1001991Z > Task :app:mergeReleaseGeneratedProguardFiles
+2026-12-28T16:42:45.2010636Z > Task :app:processReleaseJavaRes
+2026-12-28T16:42:45.9010733Z > Task :app:expandReleaseArtProfileWildcards
+2026-12-28T16:42:46.2995731Z > Task :app:mergeReleaseJavaResource
+2026-12-28T16:43:15.0000578Z > Task :app:lintVitalAnalyzeRelease
+2026-12-28T16:43:16.2996771Z > Task :app:minifyReleaseWithR8
+2026-12-28T16:43:49.2030701Z > Task :app:lintVitalReportRelease
+2026-12-28T16:43:49.2090554Z > Task :app:lintVitalRelease
+2026-12-28T16:44:37.6001374Z > Task :app:compileReleaseArtProfile FROM-CACHE
+2026-12-28T16:44:38.9010711Z > Task :app:shrinkReleaseRes
+2026-12-28T16:44:39.0001406Z > Task :app:convertReleaseProtoResources
+2026-12-28T16:44:39.0998909Z > Task :app:optimizeReleaseResources
+2026-12-28T16:44:39.5015190Z > Task :app:packageRelease
+2026-12-28T16:44:39.5018221Z > Task :app:createReleaseApkListingFileRedirect
+2026-12-28T16:44:39.5018919Z > Task :app:assembleRelease
+2026-12-28T16:44:39.5020038Z gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_2-1798476097505.json
+2026-12-28T16:44:39.5020814Z 
+2026-12-28T16:44:39.5021084Z BUILD SUCCESSFUL in 3m 4s
+2026-12-28T16:44:39.5021560Z 54 actionable tasks: 49 executed, 5 from cache
