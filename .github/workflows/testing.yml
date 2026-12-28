@@ -923,7 +923,7 @@ jobs:
           GIT_AUTH_ARG="http.https://github.com/.extraheader=AUTHORIZATION: basic ${B64_AUTH}"
 
           if [ "$BRANCH_NAME" = "main" ] || [ "$BRANCH_NAME" = "master" ]; then
-            MAX_BUILDS=3
+            MAX_BUILDS=4
           else
             MAX_BUILDS=1
           fi
@@ -976,12 +976,15 @@ jobs:
               cd "${dest}/${TARGET_ARCHIVE_DIR}"
               # Remove legacy old-prefixed and v-prefixed test files
               rm -f ${APP_TITLE}_test_old_*.apk ${APP_TITLE}_test_v*.apk ${APP_TITLE}_test_*.apk 2>/dev/null || true
-              # Rotate: keep at most (MAX_BUILDS - 1) existing testing builds so total with new build <= MAX_BUILDS
-              EXISTING_APKS=($(ls -t ${APP_TITLE}_testing.*.apk 2>/dev/null || true))
+              # Rotate: keep at most (MAX_BUILDS - 1) existing testing builds so total with new build <= MAX_BUILDS (max 4)
+              VERS=($(ls -1 ${APP_TITLE}_testing.*.apk 2>/dev/null | sed -nE "s/^${APP_TITLE}_testing\.([0-9]+).*/\1/p" | sort -unr || true))
               KEEP_COUNT=$((MAX_BUILDS - 1))
-              if [ "${#EXISTING_APKS[@]}" -gt "$KEEP_COUNT" ]; then
-                for ((i=KEEP_COUNT; i<${#EXISTING_APKS[@]}; i++)); do
-                  rm -f "${EXISTING_APKS[$i]}"
+              if [ "${#VERS[@]}" -gt "$KEEP_COUNT" ]; then
+                KEEP_VERS=($(printf "%s\n" "${VERS[@]}" | head -n "$KEEP_COUNT"))
+                for v in "${VERS[@]}"; do
+                  if ! printf "%s\n" "${KEEP_VERS[@]}" | grep -qx "$v"; then
+                    rm -f ${APP_TITLE}_testing.${v}*.apk
+                  fi
                 done
               fi
             )
@@ -1049,7 +1052,7 @@ jobs:
           git config --local --unset-all http.https://github.com/.extraheader 2>/dev/null || true
 
           if [ "$BRANCH_NAME" = "main" ] || [ "$BRANCH_NAME" = "master" ]; then
-            MAX_BUILDS=3
+            MAX_BUILDS=4
           else
             MAX_BUILDS=1
           fi
@@ -1068,12 +1071,15 @@ jobs:
               cd "own_repo_push/${TARGET_ARCHIVE_DIR}"
               # Remove legacy old-prefixed and v-prefixed test files
               rm -f ${APP_TITLE}_test_old_*.apk ${APP_TITLE}_test_v*.apk ${APP_TITLE}_test_*.apk 2>/dev/null || true
-              # Rotate: keep at most (MAX_BUILDS - 1) existing testing builds so total with new build <= MAX_BUILDS
-              EXISTING_APKS=($(ls -t ${APP_TITLE}_testing.*.apk 2>/dev/null || true))
+              # Rotate: keep at most (MAX_BUILDS - 1) existing testing builds so total with new build <= MAX_BUILDS (max 4)
+              VERS=($(ls -1 ${APP_TITLE}_testing.*.apk 2>/dev/null | sed -nE "s/^${APP_TITLE}_testing\.([0-9]+).*/\1/p" | sort -unr || true))
               KEEP_COUNT=$((MAX_BUILDS - 1))
-              if [ "${#EXISTING_APKS[@]}" -gt "$KEEP_COUNT" ]; then
-                for ((i=KEEP_COUNT; i<${#EXISTING_APKS[@]}; i++)); do
-                  rm -f "${EXISTING_APKS[$i]}"
+              if [ "${#VERS[@]}" -gt "$KEEP_COUNT" ]; then
+                KEEP_VERS=($(printf "%s\n" "${VERS[@]}" | head -n "$KEEP_COUNT"))
+                for v in "${VERS[@]}"; do
+                  if ! printf "%s\n" "${KEEP_VERS[@]}" | grep -qx "$v"; then
+                    rm -f ${APP_TITLE}_testing.${v}*.apk
+                  fi
                 done
               fi
             )

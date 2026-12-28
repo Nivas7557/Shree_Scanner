@@ -1162,25 +1162,35 @@ jobs:
             fi
             REL_DIR="storage_repo_push/${TARGET_ARCHIVE_DIR}"
             mkdir -p "$REL_DIR"
-            rm -f "${REL_DIR}"/"${APP_TITLE}"-*.apk
+            (
+              cd "$REL_DIR"
+              EXISTING_RELS=($(ls -1t "${APP_TITLE}"-*.apk 2>/dev/null || true))
+              MAX_REL_BUILDS=4
+              KEEP_REL=$((MAX_REL_BUILDS - 1))
+              if [ "${#EXISTING_RELS[@]}" -gt "$KEEP_REL" ]; then
+                for ((i=KEEP_REL; i<${#EXISTING_RELS[@]}; i++)); do
+                  rm -f "${EXISTING_RELS[$i]}"
+                done
+              fi
+            )
             cp out_apks/*.apk "$REL_DIR/"
 
-            local meta_dir="storage_repo_push/${BASE_ARCHIVE_DIR}/.metadata"
-            mkdir -p "$meta_dir"
+            META_DIR="storage_repo_push/${BASE_ARCHIVE_DIR}/.metadata"
+            mkdir -p "$META_DIR"
             # Migrate any existing loose files to .metadata first
             for f in "storage_repo_push/${BASE_ARCHIVE_DIR}"/.last_* "${REL_DIR}"/.last_*; do
-              [ -s "$f" ] && mv -n "$f" "${meta_dir}/" 2>/dev/null || true
+              [ -s "$f" ] && mv -n "$f" "${META_DIR}/" 2>/dev/null || true
             done
             # Remove any remaining loose .last_* in root directories
             rm -f "${REL_DIR}"/.last_* 2>/dev/null || true
             rm -f "storage_repo_push/${BASE_ARCHIVE_DIR}"/.last_* 2>/dev/null || true
 
-            printf '%s' "$SHA256_FP" > "${meta_dir}/.last_cert_sha256"
-            printf '%s' "$TARGET_ARCHIVE_DIR" > "${meta_dir}/.last_selected_folder_release"
-            printf '%s' "$SHA256_FP" > "${meta_dir}/.last_official_sha256"
-            printf '%s' "$EFFECTIVE_VC" > "${meta_dir}/.last_version_code"
-            printf '%s' "$STABLE_NUM" > "${meta_dir}/.last_stable_num"
-            printf '%s' "$BETA_NUM" > "${meta_dir}/.last_beta_num"
+            printf '%s' "$SHA256_FP" > "${META_DIR}/.last_cert_sha256"
+            printf '%s' "$TARGET_ARCHIVE_DIR" > "${META_DIR}/.last_selected_folder_release"
+            printf '%s' "$SHA256_FP" > "${META_DIR}/.last_official_sha256"
+            printf '%s' "$EFFECTIVE_VC" > "${META_DIR}/.last_version_code"
+            printf '%s' "$STABLE_NUM" > "${META_DIR}/.last_stable_num"
+            printf '%s' "$BETA_NUM" > "${META_DIR}/.last_beta_num"
             commit_and_push_orphan storage_repo_push "Release ${TAG_NAME} -> ${TARGET_ARCHIVE_DIR}"
           fi
 
@@ -1220,7 +1230,17 @@ jobs:
 
             REL_DIR="own_repo_push/${TARGET_ARCHIVE_DIR}"
             mkdir -p "$REL_DIR"
-            rm -f "${REL_DIR}"/"${APP_TITLE}"-*.apk
+            (
+              cd "$REL_DIR"
+              EXISTING_RELS=($(ls -1t "${APP_TITLE}"-*.apk 2>/dev/null || true))
+              MAX_REL_BUILDS=4
+              KEEP_REL=$((MAX_REL_BUILDS - 1))
+              if [ "${#EXISTING_RELS[@]}" -gt "$KEEP_REL" ]; then
+                for ((i=KEEP_REL; i<${#EXISTING_RELS[@]}; i++)); do
+                  rm -f "${EXISTING_RELS[$i]}"
+                done
+              fi
+            )
             cp out_apks/*.apk "$REL_DIR/"
             rm -f "${REL_DIR}"/.last_* 2>/dev/null || true
 
