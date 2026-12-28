@@ -257,7 +257,12 @@ jobs:
 
             case "$KEY_CHOICE" in
               OFFICIAL)
-                if [ -s "private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.pass" ]; then
+                if [ -s "private_apk_repo_ks/_signing/${APP_REPO_NAME}/${OFFICIAL_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${APP_REPO_NAME}/${OFFICIAL_KEY_NAME}.pass" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/${APP_REPO_NAME}/${OFFICIAL_KEY_NAME}.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/${APP_REPO_NAME}/${OFFICIAL_KEY_NAME}.pass"
+                  DETECTED_ALIAS="${OFFICIAL_KEY_NAME}"
+                  echo "Using OFFICIAL release key from _signing/${APP_REPO_NAME}/ (${OFFICIAL_KEY_NAME})."
+                elif [ -s "private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.pass" ]; then
                   MATCHED_KS="private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.jks"
                   MATCHED_PASS="private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.pass"
                   DETECTED_ALIAS="${OFFICIAL_KEY_NAME}"
@@ -268,12 +273,17 @@ jobs:
                   DETECTED_ALIAS="${APP_REPO_NAME}_release_key"
                   echo "Using existing ${APP_REPO_NAME}_release_key."
                 else
-                  echo "::error::Selected OFFICIAL signing key '${OFFICIAL_KEY_NAME}.jks' was not found in ${PRIVATE_REPO}/_signing/! Please generate it in your private repo."
+                  echo "::error::Selected OFFICIAL signing key '${OFFICIAL_KEY_NAME}.jks' was not found in ${PRIVATE_REPO}/_signing/${APP_REPO_NAME}/ or ${PRIVATE_REPO}/_signing/! Please generate it in your private repo."
                   exit 1
                 fi
                 ;;
               DEFAULT)
-                if [ -s "private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.pass" ]; then
+                if [ -s "private_apk_repo_ks/_signing/${APP_REPO_NAME}/${DEFAULT_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${APP_REPO_NAME}/${DEFAULT_KEY_NAME}.pass" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/${APP_REPO_NAME}/${DEFAULT_KEY_NAME}.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/${APP_REPO_NAME}/${DEFAULT_KEY_NAME}.pass"
+                  DETECTED_ALIAS="${DEFAULT_KEY_NAME}"
+                  echo "Using DEFAULT release key from _signing/${APP_REPO_NAME}/ (${DEFAULT_KEY_NAME})."
+                elif [ -s "private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.pass" ]; then
                   MATCHED_KS="private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.jks"
                   MATCHED_PASS="private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.pass"
                   DETECTED_ALIAS="${DEFAULT_KEY_NAME}"
@@ -289,11 +299,21 @@ jobs:
                 fi
                 ;;
               AUTO|*)
-                if [ -s "private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.pass" ]; then
+                if [ -s "private_apk_repo_ks/_signing/${APP_REPO_NAME}/${OFFICIAL_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${APP_REPO_NAME}/${OFFICIAL_KEY_NAME}.pass" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/${APP_REPO_NAME}/${OFFICIAL_KEY_NAME}.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/${APP_REPO_NAME}/${OFFICIAL_KEY_NAME}.pass"
+                  DETECTED_ALIAS="${OFFICIAL_KEY_NAME}"
+                  echo "AUTO Mode: Found and using OFFICIAL release key from _signing/${APP_REPO_NAME}/ (${OFFICIAL_KEY_NAME})."
+                elif [ -s "private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.pass" ]; then
                   MATCHED_KS="private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.jks"
                   MATCHED_PASS="private_apk_repo_ks/_signing/${OFFICIAL_KEY_NAME}.pass"
                   DETECTED_ALIAS="${OFFICIAL_KEY_NAME}"
                   echo "AUTO Mode: Found and using OFFICIAL release key (${OFFICIAL_KEY_NAME})."
+                elif [ -s "private_apk_repo_ks/_signing/${APP_REPO_NAME}/${DEFAULT_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${APP_REPO_NAME}/${DEFAULT_KEY_NAME}.pass" ]; then
+                  MATCHED_KS="private_apk_repo_ks/_signing/${APP_REPO_NAME}/${DEFAULT_KEY_NAME}.jks"
+                  MATCHED_PASS="private_apk_repo_ks/_signing/${APP_REPO_NAME}/${DEFAULT_KEY_NAME}.pass"
+                  DETECTED_ALIAS="${DEFAULT_KEY_NAME}"
+                  echo "AUTO Mode: Using DEFAULT release key from _signing/${APP_REPO_NAME}/ (${DEFAULT_KEY_NAME})."
                 elif [ -s "private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.jks" ] && [ -s "private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.pass" ]; then
                   MATCHED_KS="private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.jks"
                   MATCHED_PASS="private_apk_repo_ks/_signing/${DEFAULT_KEY_NAME}.pass"
