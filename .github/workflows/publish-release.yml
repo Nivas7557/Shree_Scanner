@@ -93,7 +93,20 @@ jobs:
           SAFE_BRANCH="$(printf '%s' "$BRANCH_NAME" | tr '/' '_' | tr -cd 'A-Za-z0-9._-')"
           SAFE_BRANCH="${SAFE_BRANCH:-main}"
 
-          VAR_REPO_CLEAN="$(printf '%s' "${VAR_STORAGE_REPO:-}" | tr -d '[:space:]')"
+          REPO_OWNER="${REPO_FULL%%/*}"
+          normalize_repo() {
+            local raw
+            raw="$(printf '%s' "$1" | tr -d '[:space:]')"
+            raw="${raw%.git}"
+            [ -z "$raw" ] && return 0
+            if [[ "$raw" == */* ]]; then
+              printf '%s' "$raw"
+            else
+              printf '%s/%s' "$REPO_OWNER" "$raw"
+            fi
+          }
+
+          VAR_REPO_CLEAN="$(normalize_repo "${VAR_STORAGE_REPO:-}")"
           STORAGE_DIR="$(clean_rel_path "${VAR_STORAGE_DIR:-_signing}")"
           STORAGE_DIR="${STORAGE_DIR:-_signing}"
           STORAGE_BRANCH="$(printf '%s' "${VAR_STORAGE_BRANCH:-main}" | tr -d '[:space:]')"
@@ -133,6 +146,7 @@ jobs:
           [ -z "$CFG_FOLDER" ] && CFG_FOLDER="$(read_kv "$CACHE_CFG" "RELEASE_FOLDER")"
           [ -z "$CFG_KEY_BACKUP" ] && CFG_KEY_BACKUP="$(read_kv "$CACHE_CFG" "KEY_BACKUP_MODE")"
 
+          CFG_REPO="$(normalize_repo "${CFG_REPO:-}")"
           if [ -n "$CFG_REPO" ] && ! printf '%s' "$CFG_REPO" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
             CFG_REPO=""
           fi

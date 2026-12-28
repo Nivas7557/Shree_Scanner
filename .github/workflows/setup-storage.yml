@@ -1,6 +1,7 @@
 # One-time (or whenever-you-change) storage setup workflow.
-# Run this once to lock in where Testing APKs, Release APKs, and newly generated signing keys are saved.
-# Daily 'Testing' (1 input) and 'Publish Release' (2 inputs) workflows automatically read this saved config.
+# Just enter the repo name (your GitHub username is added automatically) and an optional folder name.
+# - Testing APKs go straight into <folder>/ (main folder).
+# - Release APKs automatically go into <folder>/release/beta/ or <folder>/release/stable/.
 name: Setup Storage
 
 on:
@@ -16,17 +17,12 @@ on:
           - 'Other Repo Folder'
           - 'Artifacts / GH Release Only'
       other_repo:
-        description: 'Other repo owner/repo (optional)'
+        description: 'Repo name only (or owner/repo)'
         required: false
         type: string
         default: ''
-      testing_folder:
-        description: 'Testing folder (optional)'
-        required: false
-        type: string
-        default: ''
-      release_folder:
-        description: 'Release folder (optional)'
+      target_folder:
+        description: 'Folder inside repo (optional; releases auto-use /release)'
         required: false
         type: string
         default: ''
@@ -61,8 +57,7 @@ jobs:
         env:
           IN_SAVE_TARGET: ${{ inputs.save_target }}
           IN_OTHER_REPO: ${{ inputs.other_repo }}
-          IN_TESTING_FOLDER: ${{ inputs.testing_folder }}
-          IN_RELEASE_FOLDER: ${{ inputs.release_folder }}
+          IN_TARGET_FOLDER: ${{ inputs.target_folder }}
           IN_KEY_BACKUP: ${{ inputs.key_backup_target }}
           VAR_STORAGE_REPO: ${{ vars.STORAGE_REPO }}
           VAR_STORAGE_BRANCH: ${{ vars.STORAGE_BRANCH }}
@@ -71,6 +66,7 @@ jobs:
           PAT_TOKEN: ${{ secrets.STORAGE_REPO_TOKEN || secrets.TESTER_REPO_TOKEN }}
           IS_PRIVATE_REPO: ${{ github.event.repository.private }}
           REPO_FULL: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
           BRANCH_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
@@ -78,6 +74,18 @@ jobs:
 
           clean_rel_path() {
             printf '%s' "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s#^/*##; s#/*$##'
+          }
+
+          normalize_repo() {
+            local raw
+            raw="$(printf '%s' "$1" | tr -d '[:space:]')"
+            raw="${raw%.git}"
+            [ -z "$raw" ] && return 0
+            if [[ "$raw" == */* ]]; then
+              printf '%s' "$raw"
+            else
+              printf '%s/%s' "$REPO_OWNER" "$raw"
+            fi
           }
 
           validate_folder_path() {
@@ -94,8 +102,8 @@ jobs:
 
           SAFE_BRANCH="$(printf '%s' "$BRANCH_NAME" | tr '/' '_' | tr -cd 'A-Za-z0-9._-')"
           SAFE_BRANCH="${SAFE_BRANCH:-main}"
-          VAR_REPO_CLEAN="$(printf '%s' "${VAR_STORAGE_REPO:-}" | tr -d '[:space:]')"
-          IN_REPO_CLEAN="$(printf '%s' "${IN_OTHER_REPO:-}" | tr -d '[:space:]')"
+          VAR_REPO_CLEAN="$(normalize_repo "${VAR_STORAGE_REPO:-}")"
+          IN_REPO_CLEAN="$(normalize_repo "${IN_OTHER_REPO:-}")"
           STORAGE_BRANCH="$(printf '%s' "${VAR_STORAGE_BRANCH:-main}" | tr -d '[:space:]')"
           STORAGE_BRANCH="${STORAGE_BRANCH:-main}"
           BASE_ARCHIVE_DIR="$(clean_rel_path "${VAR_APK_BASE_DIR:-${REPO_FULL#*/}_${SAFE_BRANCH}}")"
@@ -103,11 +111,11 @@ jobs:
 
           validate_folder_path "$BASE_ARCHIVE_DIR" "APK_STORAGE_DIR variable"
           if [ -n "$VAR_REPO_CLEAN" ] && ! printf '%s' "$VAR_REPO_CLEAN" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
-            echo "::error::Invalid STORAGE_REPO variable '${VAR_REPO_CLEAN}'. Expected owner/repo."
+            echo "::error::Invalid STORAGE_REPO variable '${VAR_REPO_CLEAN}'. Enter repo name or owner/repo."
             exit 1
           fi
           if [ -n "$IN_REPO_CLEAN" ] && ! printf '%s' "$IN_REPO_CLEAN" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
-            echo "::error::Invalid other_repo input '${IN_REPO_CLEAN}'. Expected owner/repo."
+            echo "::error::Invalid other_repo input '${IN_REPO_CLEAN}'. Enter repo name (e.g. My_Apks) or owner/repo."
             exit 1
           fi
           if ! printf '%s' "$STORAGE_BRANCH" | grep -Eq '^[A-Za-z0-9._/-]+$'; then
@@ -115,8 +123,7 @@ jobs:
             exit 1
           fi
 
-          TEST_IN="$(clean_rel_path "${IN_TESTING_FOLDER:-}")"
-          REL_IN="$(clean_rel_path "${IN_RELEASE_FOLDER:-}")"
+          FOLDER_IN="$(clean_rel_path "${IN_TARGET_FOLDER:-}")"
 
           APK_STORAGE_MODE="own_repo"
           APK_STORAGE_REPO=""
@@ -126,8 +133,9 @@ jobs:
           case "$IN_SAVE_TARGET" in
             "Own Repo Folder")
               APK_STORAGE_MODE="own_repo"
-              TESTING_FOLDER="${TEST_IN:-apks/testing}"
-              RELEASE_FOLDER="${REL_IN:-apks/release}"
+              BASE_TARGET="${FOLDER_IN:-apks}"
+              TESTING_FOLDER="$BASE_TARGET"
+              RELEASE_FOLDER="${BASE_TARGET}/release"
               ;;
             "Other Repo Folder")
               APK_STORAGE_MODE="other_repo"
@@ -140,8 +148,13 @@ jobs:
                 echo "::error::STORAGE_REPO_TOKEN (or TESTER_REPO_TOKEN) secret is required to push to '${APK_STORAGE_REPO}'."
                 exit 1
               fi
-              TESTING_FOLDER="${TEST_IN:-${BASE_ARCHIVE_DIR}/testing}"
-              RELEASE_FOLDER="${REL_IN:-${BASE_ARCHIVE_DIR}/release}"
+              if [ -n "$FOLDER_IN" ] && [ "$FOLDER_IN" = "$APK_STORAGE_REPO" ]; then
+                echo "::warning::You entered the repo name in target_folder too — ignoring it and using default folder '${BASE_ARCHIVE_DIR}'."
+                FOLDER_IN=""
+              fi
+              BASE_TARGET="${FOLDER_IN:-$BASE_ARCHIVE_DIR}"
+              TESTING_FOLDER="$BASE_TARGET"
+              RELEASE_FOLDER="${BASE_TARGET}/release"
 
               # Verify token & repo access immediately during setup
               PAT_CLEAN="$(printf '%s' "${PAT_TOKEN:-}" | tr -d '[:space:]')"
@@ -171,8 +184,8 @@ jobs:
           esac
 
           if [ "$APK_STORAGE_MODE" != "none" ]; then
-            validate_folder_path "$TESTING_FOLDER" "testing_folder"
-            validate_folder_path "$RELEASE_FOLDER" "release_folder"
+            validate_folder_path "$TESTING_FOLDER" "target_folder"
+            validate_folder_path "$RELEASE_FOLDER" "target_folder/release"
           fi
 
           case "$IN_KEY_BACKUP" in
@@ -325,10 +338,10 @@ jobs:
           {
             echo "### ✅ Storage Setup Saved"
             echo "- **Storage Location:** \`${TARGET_DESC}\`"
-            echo "- **Testing Folder:** \`${TEST_DIR}\`"
-            echo "- **Release Folder:** \`${REL_DIR}\` (beta → \`/beta\`, stable → \`/stable\`)"
+            echo "- **Testing Folder (main):** \`${TEST_DIR}\`"
+            echo "- **Release Folder (auto):** \`${REL_DIR}\` (beta → \`/beta\`, stable → \`/stable\`)"
             echo "- **New Key Backup:** \`${KEY_BACKUP}\`"
             [ -n "$NOTE" ] && echo "- ⚠️ ${NOTE}"
             echo ""
-            echo "From now on, just tap **Run workflow** in **Testing** (1 input) or **Publish Release** (2 inputs)!"
+            echo "From now on, just tap **Run workflow** in **Testing** (1 checkbox) or **Publish Release** (beta/stable + checkbox)!"
           } >> "$GITHUB_STEP_SUMMARY"
