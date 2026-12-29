@@ -1616,26 +1616,30 @@ internal object FlatbedFallbackEngine {
 
             val traced = ArrayList<NormPoint>(3)
             var maxPerpDev = 0f
+            var posCount = 0
+            var negCount = 0
             for (k in listOf(0.25f, 0.50f, 0.75f)) {
                 val bx = a.x + vx * k
                 val by = a.y + vy * k
                 var bestOffset = 0f
                 var bestGrad = 0f
-                for (step in -5..5) {
-                    val off = step * 0.0055f
+                for (step in -4..4) {
+                    val off = step * 0.0050f
                     val px = ((bx + nx * off) * (field.width - 1)).roundToInt().coerceIn(2, field.width - 3)
                     val py = ((by + ny * off) * (field.height - 1)).roundToInt().coerceIn(2, field.height - 3)
                     val dx = (nx * 2f).roundToInt().coerceIn(-2, 2)
                     val dy = (ny * 2f).roundToInt().coerceIn(-2, 2)
                     val lA = field.luma[(py + dy).coerceIn(0, field.height - 1) * field.width + (px + dx).coerceIn(0, field.width - 1)].toInt()
                     val lB = field.luma[(py - dy).coerceIn(0, field.height - 1) * field.width + (px - dx).coerceIn(0, field.width - 1)].toInt()
-                    val grad = abs(lA - lB).toFloat() * (1f - 0.15f * abs(step) / 5f)
+                    // Regularize against deviating off the straight chord so printed borders don't bow flat pages.
+                    val grad = abs(lA - lB).toFloat() * (1f - 0.30f * abs(step) / 4f)
                     if (grad > bestGrad) {
                         bestGrad = grad
                         bestOffset = off
                     }
                 }
-                if (bestGrad >= 22f && abs(bestOffset) >= 0.009f) {
+                if (bestGrad >= 28f && abs(bestOffset) >= 0.012f) {
+                    if (bestOffset > 0f) posCount++ else negCount++
                     maxPerpDev = max(maxPerpDev, abs(bestOffset))
                     traced.add(
                         NormPoint(
@@ -1645,10 +1649,9 @@ internal object FlatbedFallbackEngine {
                     )
                 }
             }
-            return if (traced.isNotEmpty() && maxPerpDev >= 0.0095f) {
+            val consistentBow = (posCount == 0 || negCount == 0) && traced.size >= 2
+            return if (consistentBow && maxPerpDev >= 0.0125f) {
                 traced
-            } else if (includeStraightMidpoints) {
-                listOf(NormPoint(x = (a.x + b.x) * 0.5f, y = (a.y + b.y) * 0.5f))
             } else {
                 emptyList()
             }

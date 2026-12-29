@@ -3138,8 +3138,8 @@ class MainActivity : ComponentActivity() {
 
                                     ScannerStage.CROP -> {
                                         val page = pages.getOrNull(activePageIndex)
-                                        //eng Initialize Crop preview synchronously from BitmapPreviewCache to eliminate blank-screen pop-in.
-                                        var loadedCropBmp by remember(page?.sourcePath, page?.rotation) {
+                                        // Hold last valid bitmap across page switches/rotations so Crop never flashes blank mint.
+                                        var loadedCropBmp by remember {
                                             mutableStateOf(
                                                 page?.let { BitmapPreviewCache.get(it.sourcePath, it.rotation) }
                                             )
@@ -3159,7 +3159,9 @@ class MainActivity : ComponentActivity() {
                                                     rot
                                                 }
                                             }
-                                            loadedCropBmp = decoded
+                                            if (decoded != null) {
+                                                loadedCropBmp = decoded
+                                            }
                                         }
                                         val srcBmp = loadedCropBmp
                                         if (page != null && srcBmp != null) {
@@ -3186,18 +3188,29 @@ class MainActivity : ComponentActivity() {
                                             }
 
                                             fun rotateCropPageInstant(deltaDeg: Int) {
-                                                val nextRot = (page.rotation + deltaDeg + 360) % 360
+                                                val targetPage = page
+                                                val nextRot = (targetPage.rotation + deltaDeg + 360) % 360
                                                 val nextMesh = if (deltaDeg > 0) {
-                                                    page.mesh.rotatedClockwise90()
+                                                    targetPage.mesh.rotatedClockwise90()
                                                 } else {
-                                                    page.mesh.rotatedCounterClockwise90()
+                                                    targetPage.mesh.rotatedCounterClockwise90()
                                                 }
-                                                editState.commitTransformation(
-                                                    actionLabel = if (deltaDeg > 0) "Rotate 90° Right" else "Rotate 90° Left",
-                                                    nextPages = editState.pages.map { p ->
-                                                        if (p.id == page.id) p.copy(rotation = nextRot, mesh = nextMesh) else p
-                                                    }
-                                                )
+                                                scope.launch {
+                                                    val rotatedCache = BitmapPreviewCache.get(targetPage.sourcePath, nextRot)
+                                                        ?: withContext(Dispatchers.Default) {
+                                                            val base = BitmapPreviewCache.get(targetPage.sourcePath, targetPage.rotation) ?: srcBmp
+                                                            val r = NativeScannerEngine.rotateBitmap(base, deltaDeg)
+                                                            BitmapPreviewCache.putDisplayBitmap(targetPage.sourcePath, nextRot, r)
+                                                            r
+                                                        }
+                                                    loadedCropBmp = rotatedCache
+                                                    editState.commitTransformation(
+                                                        actionLabel = if (deltaDeg > 0) "Rotate 90° Right" else "Rotate 90° Left",
+                                                        nextPages = editState.pages.map { p ->
+                                                            if (p.id == targetPage.id) p.copy(rotation = nextRot, mesh = nextMesh) else p
+                                                        }
+                                                    )
+                                                }
                                             }
 
                                             CropMeshCanvas(
@@ -3243,7 +3256,7 @@ class MainActivity : ComponentActivity() {
                                                         if (next.size < 2) idCardPendingMerge = false
                                                         val nextIdx = curIdx.coerceAtMost(next.lastIndex)
                                                         editState.commitTransformation("Delete Page", next, nextIdx)
-                                                        showToast("Deleted blurry shot (${next.size} left)")
+                                                        showToast("Deleted page ${curIdx + 1} (${next.size} left)")
                                                     }
                                                 },
                                                 onRetakeCurrentPage = {
@@ -3305,7 +3318,11 @@ class MainActivity : ComponentActivity() {
                                                                     if (p.id == page.id) p.copy(mesh = traced) else p
                                                                 }
                                                             )
-                                                            showToast("Edge curves fitted · 4 corners locked")
+                                                            if (traced.totalPointCount <= 4) {
+                                                                showToast("Edges look straight · kept clean 4-Pt crop")
+                                                            } else {
+                                                                showToast("Edge curves fitted · 4 corners locked")
+                                                            }
                                                         } finally {
                                                             scanningCropEdges = false
                                                         }
@@ -3372,14 +3389,24 @@ class MainActivity : ComponentActivity() {
                                                                 if (idx == curIdx) p.copy(processedPath = outPath) else p
                                                             }
                                                             if (curIdx < updatedPages.lastIndex) {
-                                                                // Batch queue: advance to next page's Crop screen!
+                                                                // Pre-warm next page into BitmapPreviewCache before switching so Crop advances smoothly.
                                                                 val nextIdx = curIdx + 1
+                                                                val nextPage = updatedPages[nextIdx]
+                                                                val prewarmed = BitmapPreviewCache.get(nextPage.sourcePath, nextPage.rotation)
+                                                                    ?: withContext(Dispatchers.IO) {
+                                                                        ScanStorage.decodeSampledBitmap(nextPage.sourcePath, activeMaxDim)?.let { rawNext ->
+                                                                            val rotNext = NativeScannerEngine.rotateBitmap(rawNext, nextPage.rotation)
+                                                                            if (rotNext !== rawNext) rawNext.recycle()
+                                                                            BitmapPreviewCache.putDisplayBitmap(nextPage.sourcePath, nextPage.rotation, rotNext)
+                                                                            rotNext
+                                                                        }
+                                                                    }
+                                                                if (prewarmed != null) loadedCropBmp = prewarmed
                                                                 editState.commitTransformation(
                                                                     actionLabel = "Crop Page ${curIdx + 1}",
                                                                     nextPages = updatedPages,
                                                                     nextActiveIndex = nextIdx
                                                                 )
-                                                                val nextPage = updatedPages[nextIdx]
                                                                 if (appSettings.autoDetectEdges && nextPage.id !in cornerAdjustedPageIds) {
                                                                     pendingAiScanPageId = nextPage.id
                                                                 }
@@ -5233,12 +5260,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                //eng Center the non-interactive glossy pill toast so it never blocks bottom chips or nav controls.
+                // Float glossy toast near the top below header so it never blocks the document canvas or bottom controls.
                 LumenFloatingSnackbarOverlay(
                     controller = toastController,
                     darkTheme = appSettings.darkTheme,
                     bottomPadding = 0.dp,
-                    modifier = Modifier.align(Alignment.Center)
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 60.dp)
                 )
                 }
 

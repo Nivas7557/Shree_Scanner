@@ -481,23 +481,17 @@ object NativeScannerEngine {
         val rawBottom = readSide()
         val rawLeft = readSide()
 
-        // Preserve curve knots on genuinely bent sides; keep 1 exact midpoint handle on flat sides
-        // so user immediately sees intermediate edge points placed cleanly between their 4 corners!
-        fun ensureSidePoints(a: NormPoint, b: NormPoint, traced: List<NormPoint>): List<NormPoint> {
-            val refined = refineEdgeStraightOrCurve(a, b, traced)
-            return if (refined.isNotEmpty()) {
-                refined
-            } else {
-                listOf(NormPoint(x = (a.x + b.x) * 0.5f, y = (a.y + b.y) * 0.5f))
-            }
+        // Keep genuinely straight sides clean (zero clutter knots); only place curve knots on real bends.
+        fun keepRealCurvesOnly(a: NormPoint, b: NormPoint, traced: List<NormPoint>): List<NormPoint> {
+            return refineEdgeStraightOrCurve(a, b, traced)
         }
 
         return EdgeMesh(
             corners = corners,
-            topPoints = ensureSidePoints(corners[0], corners[1], rawTop),
-            rightPoints = ensureSidePoints(corners[1], corners[2], rawRight),
-            bottomPoints = ensureSidePoints(corners[2], corners[3], rawBottom),
-            leftPoints = ensureSidePoints(corners[3], corners[0], rawLeft)
+            topPoints = keepRealCurvesOnly(corners[0], corners[1], rawTop),
+            rightPoints = keepRealCurvesOnly(corners[1], corners[2], rawRight),
+            bottomPoints = keepRealCurvesOnly(corners[2], corners[3], rawBottom),
+            leftPoints = keepRealCurvesOnly(corners[3], corners[0], rawLeft)
         )
     }
 
@@ -602,10 +596,12 @@ object NativeScannerEngine {
         }
 
         val relativeBow = maxAbsDev / chordLen
-        // 1. Straight edge check (< 0.85% of frame or < 1.25% of side length) -> snap pure straight!
-        if (maxAbsDev < 0.0085f || relativeBow < 0.0125f) return emptyList()
-        // 2. Reject tiny jitter oscillation (zig-zagging noise on a straight paper edge)
-        if (signFlips >= 2 && maxAbsDev < 0.018f) return emptyList()
+        // 1. Straight edge check (< 1.2% of frame or < 1.8% of side length) -> snap pure straight!
+        if (maxAbsDev < 0.012f || relativeBow < 0.018f) return emptyList()
+        // 2. Reject noisy zig-zagging edges or single outlier spikes jumping onto nearby grout/borders.
+        if (signFlips >= 2 && maxAbsDev < 0.028f) return emptyList()
+        if (maxAbsDev > 0.055f && relativeBow > 0.075f) return emptyList()
+        if (ordered.count { abs(it.second) >= 0.008f } < 2 && ordered.size >= 3) return emptyList()
 
         // 3. Genuine bend detected -> Ramer-Douglas-Peucker simplification keeping only true curve knots
         val polyline = ArrayList<NormPoint>(ordered.size + 2).apply {

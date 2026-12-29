@@ -4453,7 +4453,8 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeTraceEdgeCurvesFromC
     }
 
     const int numSteps = 24;
-    const int searchR = std::max(14, std::min(w, h) / 11);
+    // Tight search band keeps AI curve tracing anchored to genuine page bends instead of jumping onto tile grout or inner text borders.
+    const int searchR = std::max(8, std::min(18, std::min(w, h) / 28));
     const int numStates = searchR * 2 + 1;
 
     std::vector<Pt> sideFinalInterior[4];
@@ -4511,22 +4512,25 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeTraceEdgeCurvesFromC
 
                     float inL = 0.55f * smL[in1] + 0.45f * smL[in2];
                     float outL = 0.55f * smL[out1] + 0.45f * smL[out2];
+                    float lumaJump = inL - outL;
                     float colDiff = std::max(
                         std::fabs(rR[in1] - rR[out1]),
                         std::max(std::fabs(rG[in1] - rG[out1]), std::fabs(rB[in1] - rB[out1]))
                     );
-                    float signedJump = (inL - outL) * 0.70f + colDiff * 0.55f;
-                    // Mild pull toward straight chord when contrast is weak so straight edges never wiggle!
-                    edgeScore = std::min(signedJump, 58.0f) - 0.55f * std::fabs(static_cast<float>(d));
+                    // Only reward color contrast when it aligns with bright-paper-over-background polarity (prevents jumping to ink borders/grout).
+                    float polarityWeight = (lumaJump >= -2.0f) ? 0.35f : 0.0f;
+                    float signedJump = lumaJump * 0.78f + colDiff * polarityWeight;
+                    // Stronger pull toward the straight chord & smooth transitions keeps flat receipts crisp.
+                    edgeScore = std::min(signedJump, 50.0f) - 1.15f * std::fabs(static_cast<float>(d));
                 }
 
                 float bestVal = -1e9f;
                 int bestPrev = searchR;
-                int pStart = std::max(0, st - 4);
-                int pEnd = std::min(numStates - 1, st + 4);
+                int pStart = std::max(0, st - 3);
+                int pEnd = std::min(numStates - 1, st + 3);
                 for (int ps = pStart; ps <= pEnd; ++ps) {
                     float dd = static_cast<float>(st - ps);
-                    float val = dpPrev[ps] + edgeScore - 2.6f * dd * dd;
+                    float val = dpPrev[ps] + edgeScore - 3.8f * dd * dd;
                     if (val > bestVal) {
                         bestVal = val;
                         bestPrev = ps;
