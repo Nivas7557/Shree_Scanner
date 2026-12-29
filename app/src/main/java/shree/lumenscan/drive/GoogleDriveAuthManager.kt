@@ -297,27 +297,23 @@ class GoogleDriveAuthManager(
                     "Google Drive sign-in was cancelled." to false
                 12502 ->
                     "Google sign-in is already in progress. Wait a moment and try again." to false
-                CommonStatusCodes.NETWORK_ERROR ->
+                CommonStatusCodes.NETWORK_ERROR, 7 ->
                     "Network error while signing in to Google Drive. Check your internet connection." to false
-                CommonStatusCodes.INVALID_ACCOUNT ->
+                CommonStatusCodes.INVALID_ACCOUNT, 5 ->
                     "Selected Google account is unavailable. Choose another account or add it in Android Settings." to false
-                CommonStatusCodes.DEVELOPER_ERROR, 28444, CommonStatusCodes.INTERNAL_ERROR ->
-                    "Google Drive OAuth is not registered for this app's package name and signing key (error ${t.statusCode}). Use MEGA Cloud or a manual OAuth token." to true
+                CommonStatusCodes.DEVELOPER_ERROR, 10, 28444 ->
+                    "Google Drive sign-in is unavailable in this build. Please try again later or import files via Phone File Picker." to true
                 12500 ->
-                    "Google sign-in failed (error 12500). Check that Google Drive API and OAuth consent screen are configured for this build." to true
+                    "Google sign-in couldn't be completed right now. Please try again or use \"Choose Account on Phone\"." to true
                 else ->
-                    if (isOAuthConfig) {
-                        "Google Drive OAuth is not configured for this build (error ${t.statusCode}). Use MEGA Cloud or a manual OAuth token." to true
-                    } else {
-                        "Google Drive sign-in failed (error ${t.statusCode}). Please try again." to false
-                    }
+                    "Google Drive sign-in failed (Error ${t.statusCode}). Please try again." to true
             }
         }
 
         if (t is GoogleAuthException) {
             return when {
                 isOAuthConfig ->
-                    "Google Drive OAuth is not registered for this app's package name and signing key. Use MEGA Cloud or a manual OAuth token." to true
+                    "Google Drive sign-in is unavailable in this build. Please try again later or import files via Phone File Picker." to true
                 raw.contains("Unknown", ignoreCase = true) ||
                     raw.contains("not found", ignoreCase = true) ||
                     raw.contains("account", ignoreCase = true) -> {
@@ -330,7 +326,7 @@ class GoogleDriveAuthManager(
         }
 
         if (isOAuthConfig) {
-            return "Google Drive OAuth is not registered for this app's package name and signing key. Use MEGA Cloud or a manual OAuth token." to true
+            return "Google Drive sign-in is unavailable in this build. Please try again later or import files via Phone File Picker." to true
         }
         return "Google Drive sign-in failed. Please try again." to false
     }
@@ -338,31 +334,14 @@ class GoogleDriveAuthManager(
     private suspend fun verifyTokenAndBuildResult(
         token: String,
         fallbackEmail: String
-    ): DriveAuthResult = try {
-        val info = GoogleDriveService.fetchAccountInfo(token)
-        DriveAuthResult.Authorized(accessToken = token, accountInfo = info)
-    } catch (ce: CancellationException) {
-        throw ce
-    } catch (_: GoogleDriveService.AuthExpiredException) {
-        DriveAuthResult.Failed("Google authorization token expired before connecting. Please sign in again.")
-    } catch (e: GoogleDriveService.DriveApiException) {
-        when (e.httpCode) {
-            403 -> DriveAuthResult.Failed(
-                "Google Drive API access was denied (HTTP 403). Make sure Drive API is enabled and your account is permitted on the OAuth consent screen.",
-                isOAuthConfigError = true
-            )
-            else -> DriveAuthResult.Failed("Google Drive verification failed (HTTP ${e.httpCode}). Please try again.")
-        }
-    } catch (t: Throwable) {
-        // Keep the valid token if only the optional /about metadata call hit a transient network hiccup
-        if (t is IOException) {
-            DriveAuthResult.Authorized(
-                accessToken = token,
-                accountInfo = DriveAccountInfo(email = fallbackEmail)
-            )
-        } else {
-            failureResult(t, emailHint = fallbackEmail)
-        }
+    ): DriveAuthResult {
+        // Once Google grants a valid OAuth token, accept the sign-in!
+        // Never discard an authorized token if optional profile /about metadata fails or is restricted.
+        val info = runCatching {
+            GoogleDriveService.fetchAccountInfo(token)
+        }.getOrNull() ?: DriveAccountInfo(email = fallbackEmail.ifBlank { "Google Drive Account" })
+
+        return DriveAuthResult.Authorized(accessToken = token, accountInfo = info)
     }
 
     private fun failureResult(t: Throwable, emailHint: String? = null): DriveAuthResult {

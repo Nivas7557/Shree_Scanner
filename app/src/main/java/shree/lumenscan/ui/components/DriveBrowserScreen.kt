@@ -3,6 +3,7 @@ package shree.lumenscan.ui.components
 import android.content.Intent
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,16 +34,17 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -124,8 +126,8 @@ private val MegaCrimson = Color(0xFFD9272E)
 private const val GOOGLE_FOLDER_MIME = "application/vnd.google-apps.folder"
 
 /**
- * Clean, compact Google Drive sign-in panel (1-tap Play Services auth, manual email/token mode,
- * and expandable SHA-1 / OAuth console diagnostics).
+ * Clean, compact Google Drive sign-in panel (1-tap Play Services auth and manual email/token mode).
+ * Developer OAuth keys & SHA-1 fingerprints stay strictly inside Settings → Diagnostics.
  */
 @Composable
 fun DriveConnectPanel(
@@ -141,14 +143,13 @@ fun DriveConnectPanel(
     modifier: Modifier = Modifier,
     onPickDeviceAccount: (() -> Unit)? = null
 ) {
-    val context = LocalContext.current
     var mode by remember { mutableStateOf(DriveAuthMode.AUTOMATIC) }
     var manualEmail by remember { mutableStateOf("") }
     var manualToken by remember { mutableStateOf("") }
-    val palette = LocalGlossPalette.current
 
     val heroTint = if (darkTheme) LumenSky.copy(alpha = 0.16f) else LumenSky.copy(alpha = 0.12f)
     val softFill = if (darkTheme) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.62f)
+    val cardBorder = if (darkTheme) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
 
     Column(
         modifier = modifier
@@ -156,8 +157,9 @@ fun DriveConnectPanel(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Hero Icon & Title
         Box(
             modifier = Modifier
                 .size(64.dp)
@@ -169,7 +171,7 @@ fun DriveConnectPanel(
                 Icons.Default.Cloud,
                 contentDescription = null,
                 tint = LumenSky,
-                modifier = Modifier.size(30.dp)
+                modifier = Modifier.size(32.dp)
             )
         }
         Column(
@@ -181,13 +183,14 @@ fun DriveConnectPanel(
                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
             )
             Text(
-                text = "Sync and browse your LumenScan folder & PDFs",
+                text = "Cloud backup & PDF export directly to your Google account",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
         }
 
+        // Mode Selector Chips
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
@@ -242,6 +245,8 @@ fun DriveConnectPanel(
                         strokeWidth = 2.dp,
                         modifier = Modifier.size(18.dp)
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Connecting to Google…", color = Color.White, fontWeight = FontWeight.SemiBold)
                 } else {
                     Icon(
                         Icons.Default.AccountCircle,
@@ -253,12 +258,14 @@ fun DriveConnectPanel(
                     Text("Connect Google Drive", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             }
+
             if (onPickDeviceAccount != null) {
                 Surface(
                     onClick = onPickDeviceAccount,
                     enabled = !authBusy,
                     shape = CircleShape,
                     color = softFill,
+                    border = BorderStroke(1.dp, cardBorder),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
@@ -366,10 +373,12 @@ fun DriveConnectPanel(
             }
         }
 
+        // Error message banner
         if (!authError.isNullOrBlank()) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = LumenRose.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, LumenRose.copy(alpha = 0.3f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -378,11 +387,11 @@ fun DriveConnectPanel(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        Icons.Default.Info,
+                        Icons.Default.Warning,
                         contentDescription = null,
                         tint = LumenRose,
                         modifier = Modifier
-                            .size(17.dp)
+                            .size(18.dp)
                             .padding(top = 1.dp)
                     )
                     Text(
@@ -395,8 +404,8 @@ fun DriveConnectPanel(
             }
         }
 
-        // Developer OAuth keys & SHA-1 fingerprints are never exposed on the public sign-in screen.
-        // Admins can unlock developer OAuth details via Settings → Diagnostics (7 taps on version).
+        // Developer OAuth keys & SHA-1 fingerprints are never shown on the public sign-in screen.
+        // Admins can unlock developer diagnostics via Settings → Diagnostics (7 taps on version).
 
         EmbeddedGrooveDivider(darkTheme = darkTheme)
 
@@ -407,10 +416,10 @@ fun DriveConnectPanel(
             Icon(
                 Icons.Default.FolderOpen,
                 contentDescription = null,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(18.dp)
             )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Import via Phone File Picker")
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Import / Browse via Phone File Picker")
         }
     }
 }
@@ -432,9 +441,10 @@ fun MegaConnectPanel(
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var mfaCode by remember { mutableStateOf("") }
-    val palette = LocalGlossPalette.current
-
     val heroTint = if (darkTheme) MegaCrimson.copy(alpha = 0.16f) else MegaCrimson.copy(alpha = 0.12f)
+
+    val canConnect = !authBusy && email.trim().contains("@") && password.isNotEmpty() &&
+        (!mfaRequired || mfaCode.length >= 6)
 
     Column(
         modifier = modifier
@@ -442,8 +452,9 @@ fun MegaConnectPanel(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 18.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Hero Icon & Title
         Box(
             modifier = Modifier
                 .size(64.dp)
@@ -473,8 +484,38 @@ fun MegaConnectPanel(
             )
         }
 
-        val canConnect = !authBusy && email.trim().contains("@") && password.isNotEmpty() &&
-            (!mfaRequired || mfaCode.length >= 6)
+        // Clean privacy highlight card
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = if (darkTheme) MegaCrimson.copy(alpha = 0.10f) else Color(0xFFFEF2F2),
+            border = BorderStroke(1.dp, MegaCrimson.copy(alpha = 0.25f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = MegaCrimson,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Private & Ready to Use",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = if (darkTheme) Color(0xFFFF8A80) else MegaCrimson
+                    )
+                    Text(
+                        text = "Sign in with any free or Pro MEGA account to sync and browse encrypted backups.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
 
         OutlinedTextField(
             value = email,
@@ -485,7 +526,7 @@ fun MegaConnectPanel(
                 }
                 email = next
             },
-            label = { Text("Email") },
+            label = { Text("MEGA Account Email") },
             placeholder = { Text("you@example.com") },
             leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
             keyboardOptions = KeyboardOptions(
@@ -531,8 +572,8 @@ fun MegaConnectPanel(
             OutlinedTextField(
                 value = mfaCode,
                 onValueChange = { raw -> mfaCode = raw.filter { it.isDigit() }.take(8) },
-                label = { Text("2FA Code") },
-                placeholder = { Text("6-digit code") },
+                label = { Text("Two-Factor Authentication (2FA) Code") },
+                placeholder = { Text("6-digit code from authenticator app") },
                 leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Number,
@@ -577,10 +618,10 @@ fun MegaConnectPanel(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Signing in…", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text("Signing in to MEGA…", color = Color.White, fontWeight = FontWeight.SemiBold)
             } else {
                 Text(
-                    text = if (mfaRequired) "Verify 2FA & Sign In" else "Sign In to MEGA",
+                    text = if (mfaRequired) "Verify 2FA & Sign In" else "Sign In to MEGA Cloud",
                     color = Color.White.copy(alpha = if (canConnect) 1f else 0.7f),
                     fontWeight = FontWeight.SemiBold
                 )
@@ -591,19 +632,32 @@ fun MegaConnectPanel(
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = LumenRose.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, LumenRose.copy(alpha = 0.3f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = authError,
-                    color = LumenRose,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(12.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = LumenRose,
+                        modifier = Modifier.size(18.dp).padding(top = 1.dp)
+                    )
+                    Text(
+                        text = authError,
+                        color = LumenRose,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
 
         Text(
-            text = "Password is never saved. Session key is encrypted in Android Keystore.",
+            text = "Client-side encrypted with AES-128. Passwords and master encryption keys are never stored on any server.",
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center

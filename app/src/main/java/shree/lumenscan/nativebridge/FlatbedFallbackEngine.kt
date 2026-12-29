@@ -407,11 +407,68 @@ internal object FlatbedFallbackEngine {
             }
             deg += 0.25f
         }
-        // Only apply rotation if improvement over 0 deg is genuine (> 4.5%) and angle is visible (>= 0.35 deg)
-        return if (zeroScore > 0f && bestScore > zeroScore * 1.045f && abs(bestAngle) >= 0.35f) {
-            -bestAngle
-        } else {
-            0f
+        // Also check vertical ruled/table margin lines (helps handwritten pages with curved baselines)
+        val vEdgeMap = FloatArray(pw * ph)
+        var sumVE = 0f
+        for (y in 2 until ph - 2) {
+            val sy = (y * h) / ph
+            val row = y * pw
+            for (x in 2 until pw - 2) {
+                val sx = (x * w) / pw
+                val sxNext = min(w - 1, ((x + 1) * w) / pw)
+                val c = srcPixels[sy * w + sx]
+                val cn = srcPixels[sy * w + sxNext]
+                val l = (((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
+                val ln = (((cn shr 16) and 0xFF) * 77 + ((cn shr 8) and 0xFF) * 150 + (cn and 0xFF) * 29) shr 8
+                val e = max(0, abs(l - ln) - 12).toFloat()
+                vEdgeMap[row + x] = e
+                sumVE += e
+            }
+        }
+
+        val colHist = FloatArray(pw)
+        var bestVAngle = 0f
+        var bestVScore = -1f
+        var zeroVScore = -1f
+        if (sumVE > pw * ph * 0.45f) {
+            var vDeg = -5.5f
+            while (vDeg <= 5.51f) {
+                val rad = vDeg * PI.toFloat() / 180f
+                val tanA = kotlin.math.tan(rad)
+                colHist.fill(0f)
+                for (y in 2 until ph - 2 step 2) {
+                    val rOff = y * pw
+                    val dy = y - cy
+                    for (x in 2 until pw - 2) {
+                        val v = vEdgeMap[rOff + x]
+                        if (v <= 0f) continue
+                        val rx = (x - dy * tanA).roundToInt()
+                        if (rx in 0 until pw) colHist[rx] += v
+                    }
+                }
+                var variance = 0f
+                for (i in 0 until pw) {
+                    val hVal = colHist[i]
+                    variance += hVal * hVal
+                }
+                if (abs(vDeg) < 0.05f) zeroVScore = variance
+                if (variance > bestVScore) {
+                    bestVScore = variance
+                    bestVAngle = vDeg
+                }
+                vDeg += 0.25f
+            }
+        }
+
+        val hValid = zeroScore > 0f && bestScore > zeroScore * 1.045f && abs(bestAngle) >= 0.35f
+        val vValid = zeroVScore > 0f && bestVScore > zeroVScore * 1.08f && abs(bestVAngle) >= 0.35f
+
+        // Note: return bestAngle directly so rad = -skewDeg matches warpAndFilter inverse sampling direction.
+        return when {
+            hValid && vValid && bestAngle * bestVAngle > 0f -> (bestAngle * 0.6f + bestVAngle * 0.4f)
+            hValid -> bestAngle
+            vValid -> bestVAngle
+            else -> 0f
         }
     }
 
@@ -615,6 +672,7 @@ internal object FlatbedFallbackEngine {
         val rad = -skewDeg * PI.toFloat() / 180f
         val cosA = cos(rad)
         val sinA = sin(rad)
+        val invFit = if (hasSkew) (1f + abs(sinA) * 0.45f).coerceIn(1f, 1.06f) else 1f
         val aspect = outW.toFloat() / max(1, outH)
 
         val dstPixels = IntArray(outW * outH)
@@ -640,8 +698,12 @@ internal object FlatbedFallbackEngine {
                         if (hasSkew) {
                             val dx = (rawU - 0.5f) * aspect
                             val dy = rawV - 0.5f
-                            uF = ((dx * cosA - dy * sinA) / aspect + 0.5f).coerceIn(0f, 1f)
-                            vF = (dx * sinA + dy * cosA + 0.5f).coerceIn(0f, 1f)
+                            uF = ((dx * cosA - dy * sinA) * invFit / aspect + 0.5f)
+                            vF = ((dx * sinA + dy * cosA) * invFit + 0.5f)
+                            if (uF < 0f || uF > 1f || vF < 0f || vF > 1f) {
+                                dstPixels[rowOffset + x] = Color.WHITE
+                                continue
+                            }
                         } else {
                             uF = rawU
                             vF = rawV
@@ -741,16 +803,16 @@ internal object FlatbedFallbackEngine {
                     width = width,
                     height = height,
                     bg = bg,
-                    paperLift = 0.855f,
-                    inkBlackPoint = 0.21f,
-                    inkGamma = 1.26f,
+                    paperLift = 0.905f,
+                    inkBlackPoint = 0.16f,
+                    inkGamma = 1.30f,
                     saturationBoost = 1.18f,
                     monochrome = false,
                     brightShift = brightShift,
                     contrastMul = contrastMul
                 )
                 cleanOuterBorderFringe(pixels, width, height)
-                applyUnsharpMaskLowMem(pixels, width, height, max(0.36f, sharpAmount * 0.68f), threshold = 3)
+                applyUnsharpMaskLowMem(pixels, width, height, max(0.42f, sharpAmount * 0.72f), threshold = 2)
             }
             1 -> {
                 // MAGIC COLOR: Even illumination + crisp paper highlights + vivid photo/badge/diagram colors
@@ -1035,34 +1097,37 @@ internal object FlatbedFallbackEngine {
                     var outG: Float
                     var outB: Float
 
+                    // Smooth paper-white ramp preserves faded handwritten strokes in bright glare corners
+                    val linL = ((normLuma - inkBlackPoint) * invRange).coerceIn(0f, 1f)
+                    val curvedL = if (gA <= 0.01f) linL else (linL * linL * gA + linL * gB).coerceIn(0f, 1f)
+                    val lumaGain = if (normLuma > 0.02f) curvedL / normLuma else 0f
+
+                    // Blend luminance-scaled color with channel-stretched color so blue pens/red seals retain vivid chroma
+                    val sr = ((nr - inkBlackPoint * 0.65f) * (1f / max(0.25f, paperLift - inkBlackPoint * 0.65f))).coerceIn(0f, 1f)
+                    val sg = ((ng - inkBlackPoint * 0.65f) * (1f / max(0.25f, paperLift - inkBlackPoint * 0.65f))).coerceIn(0f, 1f)
+                    val sb = ((nb - inkBlackPoint * 0.65f) * (1f / max(0.25f, paperLift - inkBlackPoint * 0.65f))).coerceIn(0f, 1f)
+                    val colorMix = (normChroma * 4.5f).coerceIn(0f, 1f)
+
+                    outR = ((nr * lumaGain) * (1f - colorMix) + sr * colorMix) * 255f
+                    outG = ((ng * lumaGain) * (1f - colorMix) + sg * colorMix) * 255f
+                    outB = ((nb * lumaGain) * (1f - colorMix) + sb * colorMix) * 255f
+
+                    if (monochrome) {
+                        val ml = 0.299f * outR + 0.587f * outG + 0.114f * outB
+                        outR = ml; outG = ml; outB = ml
+                    } else if (abs(saturationBoost - 1f) > 0.01f) {
+                        val ml = 0.299f * outR + 0.587f * outG + 0.114f * outB
+                        outR = ml + (outR - ml) * saturationBoost
+                        outG = ml + (outG - ml) * saturationBoost
+                        outB = ml + (outB - ml) * saturationBoost
+                    }
+
                     if (normLuma >= paperLift && normChroma < 0.14f) {
-                        // Clean neutral paper region -> lift to pure scanner white #FFFFFF
-                        outR = 255f; outG = 255f; outB = 255f
-                    } else {
-                        // Apply crisp ink curve on luminance while preserving authentic ink/stamp hue ratios!
-                        val linL = ((normLuma - inkBlackPoint) * invRange).coerceIn(0f, 1f)
-                        val curvedL = if (gA <= 0.01f) linL else (linL * linL * gA + linL * gB).coerceIn(0f, 1f)
-                        val lumaGain = if (normLuma > 0.02f) curvedL / normLuma else 0f
-
-                        // Blend luminance-scaled color with channel-stretched color so blue pens/red seals retain vivid chroma
-                        val sr = ((nr - inkBlackPoint * 0.65f) * (1f / max(0.25f, paperLift - inkBlackPoint * 0.65f))).coerceIn(0f, 1f)
-                        val sg = ((ng - inkBlackPoint * 0.65f) * (1f / max(0.25f, paperLift - inkBlackPoint * 0.65f))).coerceIn(0f, 1f)
-                        val sb = ((nb - inkBlackPoint * 0.65f) * (1f / max(0.25f, paperLift - inkBlackPoint * 0.65f))).coerceIn(0f, 1f)
-                        val colorMix = (normChroma * 4.5f).coerceIn(0f, 1f)
-
-                        outR = ((nr * lumaGain) * (1f - colorMix) + sr * colorMix) * 255f
-                        outG = ((ng * lumaGain) * (1f - colorMix) + sg * colorMix) * 255f
-                        outB = ((nb * lumaGain) * (1f - colorMix) + sb * colorMix) * 255f
-
-                        if (monochrome) {
-                            val ml = 0.299f * outR + 0.587f * outG + 0.114f * outB
-                            outR = ml; outG = ml; outB = ml
-                        } else if (abs(saturationBoost - 1f) > 0.01f) {
-                            val ml = 0.299f * outR + 0.587f * outG + 0.114f * outB
-                            outR = ml + (outR - ml) * saturationBoost
-                            outG = ml + (outG - ml) * saturationBoost
-                            outB = ml + (outB - ml) * saturationBoost
-                        }
+                        val t = ((normLuma - paperLift) / 0.055f).coerceIn(0f, 1f)
+                        val whiteBlend = t * t * (3f - 2f * t)
+                        outR += (255f - outR) * whiteBlend
+                        outG += (255f - outG) * whiteBlend
+                        outB += (255f - outB) * whiteBlend
                     }
 
                     if (abs(contrastMul - 1f) > 0.01f || abs(brightShift) > 0.5f) {

@@ -1021,24 +1021,55 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
     }
     grid.deskewDeg = deskewDeg;
 
-    // Step 3: Vertical Grid Regularization & Table Column Protection
+    // Step 3: Vertical Grid Regularization & Table Column Angle Assist
     bool strictVerticalGrid = false;
     if (vertPts.size() >= 65) {
-        float radA = deskewDeg * 3.14159265f / 180.0f;
-        float s = std::sin(radA);
-        float c = std::cos(radA);
-        std::vector<int> vHist(pw, 0);
-        for (const auto& p : vertPts) {
-            int rx = static_cast<int>((p.x - cx) * c - (p.y - cy) * s + cx + 0.5f);
-            if (rx >= 0 && rx < pw) vHist[rx]++;
-        }
-        double e = 0.0;
-        for (int x = 1; x < pw; ++x) {
-            double d = static_cast<double>(vHist[x] - vHist[x - 1]);
-            e += d * d;
-        }
-        if (e > 80.0) {
+        auto scoreVertical = [&](float deg) -> double {
+            float radA = deg * 3.14159265f / 180.0f;
+            float s = std::sin(radA);
+            float c = std::cos(radA);
+            std::vector<int> vHist(pw, 0);
+            for (const auto& p : vertPts) {
+                int rx = static_cast<int>((p.x - cx) * c - (p.y - cy) * s + cx + 0.5f);
+                if (rx >= 0 && rx < pw) vHist[rx]++;
+            }
+            double e = 0.0;
+            for (int x = 1; x < pw; ++x) {
+                double d = static_cast<double>(vHist[x] - vHist[x - 1]);
+                e += d * d;
+            }
+            return e;
+        };
+
+        double eAtDeskew = scoreVertical(deskewDeg);
+        if (eAtDeskew > 80.0) {
             strictVerticalGrid = true;
+        }
+        // When automatic deskew is active and crisp vertical margin/table lines exist,
+        // use their actual tilt to correct skew that wavy handwriting baselines can miss.
+        if (std::fabs(manualSkewDeg) < 0.05f && vertPts.size() >= 110) {
+            double eZero = scoreVertical(0.0f);
+            float bestVDeg = 0.0f;
+            double bestVScore = eZero;
+            for (float a = -6.0f; a <= 6.01f; a += 0.25f) {
+                double sc = scoreVertical(a);
+                if (sc > bestVScore) {
+                    bestVScore = sc;
+                    bestVDeg = a;
+                }
+            }
+            if (bestVScore >= eZero * 1.12 && std::fabs(bestVDeg) >= 0.30f) {
+                if (std::fabs(deskewDeg) < 0.25f) {
+                    deskewDeg = bestVDeg;
+                    grid.deskewDeg = deskewDeg;
+                } else if (deskewDeg * bestVDeg > 0.0f && std::fabs(bestVDeg - deskewDeg) <= 2.5f) {
+                    deskewDeg = deskewDeg * 0.55f + bestVDeg * 0.45f;
+                    grid.deskewDeg = deskewDeg;
+                }
+                if (bestVScore > 80.0) {
+                    strictVerticalGrid = true;
+                }
+            }
         }
     }
 
@@ -1082,7 +1113,7 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
     float bandMaxF[3] = {0.40f, 0.70f, 0.95f};
     float bandDeg[3] = {0.0f, 0.0f, 0.0f};
     bool anyBandTilted = false;
-    const double bandGainReq = strictVerticalGrid ? 1.15 : 1.07;
+    const double bandGainReq = strictVerticalGrid ? 1.24 : 1.12;
 
     for (int b = 0; b < 3; ++b) {
         std::vector<Pt> bPts;
@@ -1096,9 +1127,12 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
         double zSc = 0.0, bSc = 0.0;
         findSlantInSubset(bPts, bDeg, zSc, bSc);
         float relDeg = bDeg - deskewDeg;
-        if (bPts.size() >= 45 && std::fabs(relDeg) >= 0.25f && bSc > zSc * bandGainReq) {
-            bandDeg[b] = clampf(relDeg, -3.5f, 3.5f);
-            anyBandTilted = true;
+        if (bPts.size() >= 45 && std::fabs(relDeg) >= 0.35f && bSc > zSc * bandGainReq) {
+            // Avoid distorting flat ruled tables/ledgers with handwritten baseline wobble
+            if (!(dewarpMode == 0 && strictVerticalGrid)) {
+                bandDeg[b] = clampf(relDeg, -2.5f, 2.5f);
+                anyBandTilted = true;
+            }
         }
     }
 
@@ -1116,18 +1150,18 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
     findSlantInSubset(rightInk, degR, zeroR, bestR);
     float relL = degL - deskewDeg;
     float relR = degR - deskewDeg;
-    const double archGainReq = strictVerticalGrid ? 1.20 : 1.12;
+    const double archGainReq = strictVerticalGrid ? 1.28 : 1.15;
 
-    bool archedRoll = (std::fabs(relL) >= 0.35f && bestL > zeroL * archGainReq) &&
-                      (std::fabs(relR) >= 0.35f && bestR > zeroR * archGainReq) &&
-                      (relL * relR < 0.0f || std::fabs(relR - relL) >= 0.50f);
+    bool archedRoll = (std::fabs(relL) >= 0.40f && bestL > zeroL * archGainReq) &&
+                      (std::fabs(relR) >= 0.40f && bestR > zeroR * archGainReq) &&
+                      (relL * relR < 0.0f || std::fabs(relR - relL) >= 0.65f);
 
     float archC2 = 0.0f;
     if (archedRoll) {
         float slopeL = -std::tan(relL * 3.14159265f / 180.0f);
         float slopeR = -std::tan(relR * 3.14159265f / 180.0f);
         archC2 = 0.5f * (slopeR - slopeL) * (static_cast<float>(dw) / std::max(1, dh));
-        archC2 = clampf(archC2, -0.06f, 0.06f);
+        archC2 = clampf(archC2, -0.045f, 0.045f);
     }
 
     // Step 6: Mid-bow curvature from boundary curves (physical 3D paper curl depth)
@@ -1140,11 +1174,12 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
 
     // Step 7: Developable Surface Cylindrical Unroll Amplitude (rollAmp)
     float rollAmp = 0.0f;
-    if (dewarpMode == 1 || (dewarpMode == 0 && (archedRoll || std::fabs(boundaryMidSag) > 0.008f))) {
+    const bool clearPhysicalCurl = std::fabs(boundaryMidSag) > (strictVerticalGrid ? 0.016f : 0.010f);
+    if (dewarpMode == 1 || (dewarpMode == 0 && ((archedRoll && !strictVerticalGrid) || clearPhysicalCurl))) {
         if (std::fabs(archC2) > 0.005f) {
-            rollAmp = clampf(archC2 * 0.40f, -0.045f, 0.045f);
-        } else if (hasCurves && std::fabs(boundaryMidSag) > 0.008f) {
-            rollAmp = clampf(boundaryMidSag * 0.35f, -0.045f, 0.045f);
+            rollAmp = clampf(archC2 * 0.36f, -0.04f, 0.04f);
+        } else if (hasCurves && clearPhysicalCurl) {
+            rollAmp = clampf(boundaryMidSag * 0.35f, -0.04f, 0.04f);
         } else if (dewarpMode == 1) {
             rollAmp = 0.022f;
             archC2 = 0.015f;
@@ -2777,10 +2812,11 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
             for (int x = 0; x < dw; ++x) {
                 float ux, vy;
                 if (applyDeskew) {
+                    const float invFit = clampf(1.0f + std::fabs(sinA) * 0.45f, 1.0f, 1.06f);
                     float dx = x - halfW;
                     float dy = y - halfH;
-                    float rx = dx * cosA - dy * sinA + halfW;
-                    float ry = dx * sinA + dy * cosA + halfH;
+                    float rx = (dx * cosA - dy * sinA) * invFit + halfW;
+                    float ry = (dx * sinA + dy * cosA) * invFit + halfH;
                     ux = rx / std::max(1, dw - 1);
                     vy = ry / std::max(1, dh - 1);
                 } else {
@@ -3181,9 +3217,9 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
 
                     float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
                     float strokeDeficit = localMeanL - luma;
-                    if (strokeDeficit > lceNoiseGate) {
-                        float lcePull = clampf((strokeDeficit - lceNoiseGate) * 0.44f, 0.0f, 30.0f);
-                        float normScale = std::max(0.54f, 1.0f - lcePull / std::max(45.0f, localMeanL));
+                    if (strokeDeficit > lceNoiseGate * 0.78f) {
+                        float lcePull = clampf((strokeDeficit - lceNoiseGate * 0.78f) * 0.56f, 0.0f, 42.0f);
+                        float normScale = std::max(0.46f, 1.0f - lcePull / std::max(45.0f, localMeanL));
                         nr = clampf(nr * normScale, 0.0f, 255.0f);
                         ng = clampf(ng * normScale, 0.0f, 255.0f);
                         nb = clampf(nb * normScale, 0.0f, 255.0f);
@@ -3194,9 +3230,11 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                     float minC = std::min(nr, std::min(ng, nb));
                     float normChroma = maxC - minC;
 
-                    float paperLift = clampf((normLuma - 190.0f) / 44.0f, 0.0f, 1.0f);
+                    // Protect faint ink strokes inside bright glare corners from being erased into pure white
+                    float strokeProtect = clampf(1.0f - (strokeDeficit - 5.5f) / 13.0f, 0.0f, 1.0f);
+                    float paperLift = clampf((normLuma - 206.0f) / 36.0f, 0.0f, 1.0f);
                     float neutralFactor = clampf((30.0f - normChroma) / 18.0f, 0.0f, 1.0f);
-                    float whiteBlend = paperLift * paperLift * (3.0f - 2.0f * paperLift) * neutralFactor;
+                    float whiteBlend = paperLift * paperLift * (3.0f - 2.0f * paperLift) * neutralFactor * strokeProtect;
 
                     auto toneCurve = [](float v) -> float {
                         float t = clampf(v / 255.0f, 0.0f, 1.0f);
@@ -3277,8 +3315,8 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                     float normL = 0.299f * nr + 0.587f * ng + 0.114f * nb;
                     float normChroma = std::max(nr, std::max(ng, nb)) - std::min(nr, std::min(ng, nb));
 
-                    if (normL >= 206.0f && normChroma < 22.0f) {
-                        float t = clampf((normL - 206.0f) / 26.0f, 0.0f, 1.0f);
+                    if (normL >= 214.0f && normChroma < 22.0f && localDelta <= 7.0f) {
+                        float t = clampf((normL - 214.0f) / 26.0f, 0.0f, 1.0f);
                         nr += (255.0f - nr) * t;
                         ng += (255.0f - ng) * t;
                         nb += (255.0f - nb) * t;
@@ -3378,7 +3416,7 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
     float sharpAmt = (filterMode == 6)
         ? 0.56f
         : (filterMode == 0 && sharpness <= 0.5f ? 0.0f : (normSharp * 0.86f + (filterMode != 0 ? 0.14f : 0.0f)));
-    const float adaptiveCoring = clampf(2.0f + noiseSigma * 0.62f, 2.0f, 9.5f);
+    const float adaptiveCoring = clampf(1.6f + noiseSigma * 0.48f, 1.6f, 6.2f);
 
     parallelForRows(0, dh, [&](int yStart, int yEnd) {
         for (int y = yStart; y < yEnd; ++y) {
