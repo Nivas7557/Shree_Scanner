@@ -1006,24 +1006,6 @@ fun CropMeshCanvas(
                 )
             }
 
-            // Top-Left Back Button (cleanly separated from bottom-left crop corner handles!)
-            if (!shreddingActive) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = 6.dp, top = 6.dp)
-                        .testTag("crop_back_button")
-                ) {
-                    GlossyThumbBackButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onBack()
-                        },
-                        darkTheme = true
-                    )
-                }
-            }
-
             // Top-Right Bigger Glossy Red Delete Page Button (consistent with Filter Studio — always asks confirmation & shreds!)
             if (!isIdCardPair && !isBusyScanning && !shreddingActive) {
                 Box(
@@ -1737,7 +1719,7 @@ fun CropMeshCanvas(
                     }
                 }
 
-                // Row 2: [↺ | ↻]  [Retake]  ...  [Skip]  [Next / Done]
+                // Row 2 (Thumb Zone): [←]  [↺ | ↻]  [Retake]  ...  [Skip]  [Next / Done]
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1745,8 +1727,19 @@ fun CropMeshCanvas(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
+                        // Back button right in the bottom-left thumb zone (never near corner drag handles!)
+                        Box(modifier = Modifier.testTag("crop_back_button")) {
+                            GlossyThumbBackButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onBack()
+                                },
+                                darkTheme = darkTheme
+                            )
+                        }
+
                         // Unified Rotate Left & Right pill
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1761,7 +1754,7 @@ fun CropMeshCanvas(
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .size(38.dp)
+                                    .size(34.dp)
                                     .clickable(enabled = !isBusyScanning && !steppingPoint) {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onRotateLeft()
@@ -1772,19 +1765,19 @@ fun CropMeshCanvas(
                                     Icons.AutoMirrored.Filled.RotateLeft,
                                     contentDescription = "Rotate Left 90°",
                                     tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                             Box(
                                 modifier = Modifier
                                     .width(1.dp)
-                                    .height(20.dp)
+                                    .height(18.dp)
                                     .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                             )
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .size(38.dp)
+                                    .size(34.dp)
                                     .clickable(enabled = !isBusyScanning && !steppingPoint) {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onRotateRight()
@@ -1795,7 +1788,7 @@ fun CropMeshCanvas(
                                     Icons.AutoMirrored.Filled.RotateRight,
                                     contentDescription = "Rotate Right 90°",
                                     tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                         }
@@ -1804,13 +1797,13 @@ fun CropMeshCanvas(
                         Box(
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(
                                     if (darkTheme) Color.White.copy(alpha = 0.08f)
                                     else Color.Black.copy(alpha = 0.05f)
                                 )
-                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                                 .testTag("crop_retake_button")
                                 .clickable(enabled = !isBusyScanning && !steppingPoint) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1822,20 +1815,20 @@ fun CropMeshCanvas(
                                 Icons.Default.CameraAlt,
                                 contentDescription = "Retake photo",
                                 tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(17.dp)
                             )
                         }
                     }
 
                     val primaryLabel = when {
-                        totalPages > 1 && pageIndex < totalPages - 1 -> "Next (${pageIndex + 1}/$totalPages)"
+                        totalPages > 1 && pageIndex < totalPages - 1 -> "Next ${pageIndex + 1}/$totalPages"
                         totalPages > 1 && isIdCardPair -> "Merge ID"
                         totalPages > 1 -> "Done"
-                        else -> "Apply & Next"
+                        else -> "Apply"
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         if (totalPages > 1 && pageIndex < totalPages - 1) {
                             val skipRim = Brush.linearGradient(

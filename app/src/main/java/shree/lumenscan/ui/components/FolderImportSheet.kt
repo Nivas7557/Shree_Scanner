@@ -332,20 +332,25 @@ fun FolderImportHubDialog(
     // Load dashboard counts & auto-detected folders whenever permissions, linked folders, or refresh change
     LaunchedEffect(linkedFolders, hiddenAutoFolders, hasAllFilesAccess, refreshNonce, localRefresh, importedSourceKeys) {
         scanningFolders = true
-        withContext(Dispatchers.IO) {
+        val (nextCounts, nextDetected) = withContext(Dispatchers.IO) {
+            val countsMap = mutableMapOf<String, Triple<Int, Int, Int>>()
             for (lf in linkedFolders) {
                 val items = FolderImportUtils.listFilesInTreeUri(context, Uri.parse(lf.treeUri))
                 val pdfs = items.count { it.isPdf }
                 val imgs = items.size - pdfs
                 val newCnt = items.count { it.sourceKey !in importedSourceKeys }
-                linkedCounts[lf.treeUri] = Triple(pdfs, imgs, newCnt)
+                countsMap[lf.treeUri] = Triple(pdfs, imgs, newCnt)
             }
-            detectedFolders = if (hasAllFilesAccess) {
+            val detected = if (hasAllFilesAccess) {
                 FolderImportUtils.detectScannerFolders(hiddenAutoFolders.toSet())
             } else {
                 emptyList()
             }
+            countsMap to detected
         }
+        linkedCounts.clear()
+        linkedCounts.putAll(nextCounts)
+        detectedFolders = nextDetected
         scanningFolders = false
     }
 

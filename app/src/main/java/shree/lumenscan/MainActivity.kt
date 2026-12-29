@@ -429,13 +429,24 @@ class MainActivity : ComponentActivity() {
             var showUploadPendingCloudPicker by remember { mutableStateOf(false) }
             var uploadingPendingBatch by remember { mutableStateOf(false) }
 
-            // Keeps AlarmManager expiry alerts synced with active Short-Term documents and opt-in preference.
-            LaunchedEffect(activeLibraryDocs, appSettings.expiryRemindersEnabled) {
-                ExpiryReminderScheduler.syncReminders(
-                    context = this@MainActivity,
-                    documents = activeLibraryDocs,
-                    enabled = appSettings.expiryRemindersEnabled
-                )
+            // Only resync AlarmManager when actual reminder-relevant metadata changes (avoids IPC churn on renames/OCR).
+            val reminderScheduleKey = remember(activeLibraryDocs, appSettings.expiryRemindersEnabled) {
+                if (!appSettings.expiryRemindersEnabled) {
+                    "off"
+                } else {
+                    activeLibraryDocs
+                        .filter { !it.isTrashed && it.expiresAt != null }
+                        .joinToString("|") { "${it.id}:${it.expiresAt}:${it.title}" }
+                }
+            }
+            LaunchedEffect(reminderScheduleKey) {
+                withContext(Dispatchers.IO) {
+                    ExpiryReminderScheduler.syncReminders(
+                        context = this@MainActivity,
+                        documents = activeLibraryDocs,
+                        enabled = appSettings.expiryRemindersEnabled
+                    )
+                }
             }
 
             // Computes a 1-tap Smart Auto-Profile suggestion in Filter Studio without silently overwriting user edits.
@@ -790,8 +801,13 @@ class MainActivity : ComponentActivity() {
                 onDispose { appLifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
-            // Automatic live retention maintenance: sweeps on start/resume and sleeps until the exact next expiry deadline
-            LaunchedEffect(appSettings.binValidityDays, libraryDocs, retentionResumeTick) {
+            // Automatic live retention maintenance: sweeps only when retention-relevant state changes or on resume
+            val retentionScheduleKey = remember(libraryDocs) {
+                libraryDocs
+                    .filter { it.isTrashed || (!it.isImportant && it.expiresAt != null) }
+                    .joinToString("|") { "${it.id}:${it.isTrashed}:${it.isImportant}:${it.expiresAt}:${it.deletedAt}" }
+            }
+            LaunchedEffect(appSettings.binValidityDays, retentionScheduleKey, retentionResumeTick) {
                 val binLimitMs = appSettings.binValidityDays.toLong() * 86_400_000L
                 while (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == true) {
                     val (updated, counts) = withContext(Dispatchers.IO) {

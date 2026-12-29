@@ -147,8 +147,11 @@ import shree.lumenscan.utils.BitmapPreviewCache
 import shree.lumenscan.utils.DocumentAutoProfile
 import shree.lumenscan.utils.RealtimeFilterMatrices
 import shree.lumenscan.utils.ScanStorage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -247,9 +250,11 @@ fun FilterStudioScreen(
         previewBitmap = decoded
     }
     var originalBitmap by remember(activePage.id) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(activePage.sourcePath, activePage.rotation) {
-        //eng Defer secondary split-compare source decode slightly so Studio entrance animation runs at full frame rate.
-        delay(140L)
+    LaunchedEffect(splitCompareMode, activePage.sourcePath, activePage.rotation) {
+        if (!splitCompareMode) {
+            originalBitmap = null
+            return@LaunchedEffect
+        }
         val decoded = withContext(Dispatchers.IO) {
             ScanStorage.decodeSampledBitmap(activePage.sourcePath, 1400)?.let { raw ->
                 val rot = NativeScannerEngine.rotateBitmap(raw, activePage.rotation)
@@ -298,26 +303,30 @@ fun FilterStudioScreen(
                 ?: return@withContext emptyMap()
             val rotated = NativeScannerEngine.rotateBitmap(smallSrc, activePage.rotation)
             val map = mutableMapOf<FilterMode, Bitmap>()
-            for (mode in FilterMode.entries) {
-                if (!kotlinx.coroutines.currentCoroutineContext().let { kotlinx.coroutines.Job::class.java.cast(it[kotlinx.coroutines.Job])?.isActive != false }) {
-                    break
+            try {
+                for (mode in FilterMode.entries) {
+                    currentCoroutineContext().ensureActive()
+                    map[mode] = NativeScannerEngine.warpAndFilter(
+                        source = rotated,
+                        mesh = activePage.mesh,
+                        filter = mode,
+                        brightness = 0f,
+                        contrast = 0f,
+                        sharpness = 20f,
+                        flatbedDewarp = activePage.flatbedDewarp,
+                        dewarpMode = activePage.dewarpMode,
+                        ocrSkewHintDeg = 0f,
+                        maxOutputDim = 180
+                    )
                 }
-                map[mode] = NativeScannerEngine.warpAndFilter(
-                    source = rotated,
-                    mesh = activePage.mesh,
-                    filter = mode,
-                    brightness = 0f,
-                    contrast = 0f,
-                    sharpness = 20f,
-                    flatbedDewarp = activePage.flatbedDewarp,
-                    dewarpMode = activePage.dewarpMode,
-                    ocrSkewHintDeg = 0f,
-                    maxOutputDim = 180
-                )
+                map
+            } catch (e: CancellationException) {
+                map.values.forEach { if (!it.isRecycled) it.recycle() }
+                throw e
+            } finally {
+                if (rotated !== smallSrc && !rotated.isRecycled) rotated.recycle()
+                if (!smallSrc.isRecycled) smallSrc.recycle()
             }
-            if (rotated !== smallSrc) rotated.recycle()
-            smallSrc.recycle()
-            map
         }
         filterThumbs = thumbs
     }

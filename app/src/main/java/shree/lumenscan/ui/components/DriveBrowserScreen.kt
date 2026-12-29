@@ -917,24 +917,30 @@ fun DriveBrowserScreen(
         return File(dir, "${prefix}_${safeId}.$ext")
     }
 
-    LaunchedEffect(accessToken, gFolderOnly, gBreadcrumbs) {
+    val activeGoogleFolderId = gBreadcrumbs.lastOrNull()?.id
+    LaunchedEffect(accessToken, gFolderOnly, activeGoogleFolderId) {
         if (accessToken != null) {
             refreshGoogleDrive()
         } else {
             gItems = emptyList()
             gTopFolders = emptyList()
             gLumenFolderId = null
-            gBreadcrumbs = listOf(CloudBreadcrumb(null, "Supported Docs"))
+            if (gBreadcrumbs.size != 1 || gBreadcrumbs[0].id != null) {
+                gBreadcrumbs = listOf(CloudBreadcrumb(null, "Supported Docs"))
+            }
         }
     }
 
-    LaunchedEffect(megaSession) {
+    val activeMegaSid = megaSession?.sid
+    LaunchedEffect(activeMegaSid) {
         if (megaSession != null) {
             refreshMegaCloud()
         } else {
             mSnapshot = null
             mQuota = null
-            mBreadcrumbs = listOf(CloudBreadcrumb(null, "Supported Docs"))
+            if (mBreadcrumbs.size != 1 || mBreadcrumbs[0].id != null) {
+                mBreadcrumbs = listOf(CloudBreadcrumb(null, "Supported Docs"))
+            }
         }
     }
 

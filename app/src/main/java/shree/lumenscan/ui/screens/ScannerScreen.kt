@@ -249,11 +249,7 @@ fun ScannerScreen(
         hasCameraPermission = granted
     }
 
-    LaunchedEffect(Unit) {
-        if (!hasCameraPermission) {
-            permissionLauncher.launch(Manifest.permission.CAMERA)
-        }
-    }
+    // Permission is requested explicitly when user taps "Allow Camera" so denied users are never nagged by forced popups.
 
     var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var flashMode by remember { mutableStateOf(UnifiedFlashMode.OFF) }
