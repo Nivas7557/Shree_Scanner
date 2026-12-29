@@ -422,12 +422,10 @@ fun DocumentExportHubScreen(
             // 3. Clean 2-Column Visual Page Grid (Long-press + drag to reorder, bottom-left page #, bottom-right Delete)
             if (pages.size > 1) {
                 Text(
-                    text = if (draggingPageId != null) "Drop onto any position to reorder page" else "Long-press & drag to reorder · Tap page to edit",
+                    text = if (draggingPageId != null) "Drop onto any position to reorder page" else "Long-press & drag any page to reorder · Tap page to edit",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                     color = if (draggingPageId != null) glossPalette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    modifier = Modifier.padding(horizontal = 4.dp)
                 )
             }
 
@@ -668,35 +666,73 @@ fun DocumentExportHubScreen(
                 }
             }
 
-            // Minimal centered auto-saved status pill (scans are already complete & saved here — no Back/Done clutter)
-            Row(
+            // Floating High-Contrast Smoked-Glass Thumb-Zone Strip:
+            // Left: Thumb-Zone Back Button | Center: "Export Document" | Right: Smoked-Emerald "✓ Done"
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 6.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (darkTheme) Color(0xCC0D1815) else Color(0xE6FFFFFF)
-                    )
-                    .border(0.8.dp, LumenEmerald.copy(alpha = 0.42f), CircleShape)
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.Check,
-                    contentDescription = "Auto-saved",
-                    tint = LumenEmerald,
-                    modifier = Modifier.size(13.dp)
+                GlossyThumbBackButton(
+                    onClick = onBack,
+                    darkTheme = darkTheme,
+                    modifier = Modifier.align(Alignment.CenterStart)
                 )
-                Text(
-                    text = "Saved · Ready to Export",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.sp
-                    ),
-                    color = if (darkTheme) Color.White.copy(alpha = 0.90f) else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1
+
+                GlossyStagePill(
+                    title = "Export Document",
+                    darkTheme = darkTheme,
+                    modifier = Modifier.align(Alignment.Center)
                 )
+
+                val doneRim = Brush.linearGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.58f),
+                        LumenEmerald.copy(alpha = 0.92f),
+                        LumenEmerald.copy(alpha = 0.48f)
+                    )
+                )
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .shadow(
+                            elevation = 8.dp,
+                            shape = RoundedCornerShape(50),
+                            ambientColor = Color.Black.copy(alpha = 0.45f),
+                            spotColor = Color.Black.copy(alpha = 0.55f)
+                        )
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color(0xE80A3A2B),
+                                    Color(0xDC06231A)
+                                )
+                            )
+                        )
+                        .border(1.15.dp, doneRim, RoundedCornerShape(50))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onDoneToHome()
+                        }
+                        .padding(horizontal = 13.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = "Done",
+                        tint = LumenEmerald,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Done",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        maxLines = 1
+                    )
+                }
             }
             }
 

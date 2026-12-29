@@ -966,54 +966,6 @@ class MainActivity : ComponentActivity() {
                     ocrSkewHint = OcrUtils.estimateSkewAngleDegrees(probeBmp)
                     probeBmp.recycle()
                 }
-                // Execute active downloaded ONNX AI Brain pack (UVDoc / DocOri / TextOri) when enabled
-                val activePackId = if (flatbedDewarp && dewarpMode != DewarpMode.PLANAR) {
-                    shree.lumenscan.utils.AiBrainPackManager.activePackId(this@MainActivity)
-                } else null
-                if (activePackId != null) {
-                    val rawCropped = NativeScannerEngine.warpAndFilter(
-                        source = source,
-                        mesh = mesh,
-                        filter = FilterMode.ORIGINAL,
-                        brightness = 0f,
-                        contrast = 0f,
-                        sharpness = 0f,
-                        flatbedDewarp = false,
-                        dewarpMode = DewarpMode.PLANAR,
-                        maxOutputDim = activeMaxDim,
-                        ocrSkewHintDeg = 0f,
-                        manualSkewDeg = 0f
-                    )
-                    val aiProcessed = shree.lumenscan.nativebridge.OnnxAiBrainEngine.applyActivePackIfReady(
-                        context = this@MainActivity,
-                        source = rawCropped,
-                        onlyForHeavyBends = appSettings.aiBrainAutoUse && dewarpMode != DewarpMode.AI_BRAIN
-                    )
-                    if (aiProcessed !== rawCropped && !rawCropped.isRecycled) {
-                        rawCropped.recycle()
-                    }
-                    val fullMesh = EdgeMesh.default8Point()
-                    val finalBmp = NativeScannerEngine.warpAndFilter(
-                        source = aiProcessed,
-                        mesh = fullMesh,
-                        filter = filter,
-                        brightness = brightness,
-                        contrast = contrast,
-                        sharpness = sharpness,
-                        flatbedDewarp = flatbedDewarp,
-                        dewarpMode = dewarpMode,
-                        maxOutputDim = activeMaxDim,
-                        ocrSkewHintDeg = ocrSkewHint,
-                        manualSkewDeg = fineStraightenDeg
-                    )
-                    if (aiProcessed !== source && !aiProcessed.isRecycled) {
-                        aiProcessed.recycle()
-                    }
-                    return@withContext finalBmp
-                }
-                shree.lumenscan.nativebridge.OnnxAiBrainEngine.recordBuiltInFallback(
-                    if (flatbedDewarp && dewarpMode != DewarpMode.PLANAR) "Smart 5–10%" else "Planar 2D"
-                )
                 NativeScannerEngine.warpAndFilter(
                     source = source,
                     mesh = mesh,
