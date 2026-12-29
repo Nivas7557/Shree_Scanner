@@ -425,7 +425,8 @@ fun MegaConnectPanel(
     authError: String?,
     mfaRequired: Boolean,
     onConnectMega: (email: String, password: String, mfaCode: String?) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onResetMfa: (() -> Unit)? = null
 ) {
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -477,7 +478,13 @@ fun MegaConnectPanel(
 
         OutlinedTextField(
             value = email,
-            onValueChange = { email = it },
+            onValueChange = { next ->
+                if (mfaRequired && !next.equals(email, ignoreCase = true)) {
+                    mfaCode = ""
+                    onResetMfa?.invoke()
+                }
+                email = next
+            },
             label = { Text("Email") },
             placeholder = { Text("you@example.com") },
             leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
@@ -632,7 +639,8 @@ fun DriveBrowserScreen(
     onTokenExpired: () -> Unit,
     onImportBitmaps: (String, List<Bitmap>) -> Unit,
     onRestoreBackupZipFile: (File, String) -> Unit = { _, _ -> },
-    onPickDeviceAccount: (() -> Unit)? = null
+    onPickDeviceAccount: (() -> Unit)? = null,
+    onResetMegaMfa: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1158,7 +1166,8 @@ fun DriveBrowserScreen(
                         authBusy = megaAuthBusy,
                         authError = megaAuthError,
                         mfaRequired = megaMfaRequired,
-                        onConnectMega = onConnectMega
+                        onConnectMega = onConnectMega,
+                        onResetMfa = onResetMegaMfa
                     )
                 }
             } else {

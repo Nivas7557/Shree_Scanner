@@ -551,7 +551,7 @@ object GoogleDriveService {
                         detail = "Drive API request failed (HTTP $code)"
                     )
                 }
-                throw RuntimeException("Drive error ($code)")
+                throw DriveApiException(code, "Drive error ($code)")
             }
             return JSONObject(body)
         } finally {
@@ -565,4 +565,9 @@ object GoogleDriveService {
     }
 
     class AuthExpiredException : RuntimeException("Google Drive authorization expired")
+
+    class DriveApiException(
+        val httpCode: Int,
+        message: String
+    ) : RuntimeException(message)
 }

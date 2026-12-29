@@ -177,19 +177,26 @@ object FolderImportUtils {
     private const val SHARE_INBOX_MAX_AGE_MS = 6L * 60L * 60L * 1000L
     private const val MAX_SHARE_COPY_BYTES = 200L * 1024L * 1024L
 
-    // Extracts display name, MIME type, size, and last-modified from content:// or file:// URIs
-    fun resolveUriImportFile(
-        context: Context,
-        uri: Uri,
-        mimeHint: String? = null
-    ): ExternalImportFile {
+    private data class UriMetadata(
+        val isFileScheme: Boolean,
+        val displayName: String,
+        val sizeBytes: Long,
+        val lastModified: Long,
+        val exists: Boolean
+    )
+
+    private fun readUriMetadata(context: Context, uri: Uri): UriMetadata {
+        val isFileScheme = uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()
         var displayName = ""
         var sizeBytes = 0L
         var lastModified = System.currentTimeMillis()
-        if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
+        var exists = true
+
+        if (isFileScheme) {
             val localFile = File(uri.path!!)
+            exists = localFile.exists() && localFile.isFile
             displayName = localFile.name
-            if (localFile.exists() && localFile.isFile) {
+            if (exists) {
                 sizeBytes = localFile.length()
                 if (localFile.lastModified() > 0L) lastModified = localFile.lastModified()
             }
@@ -211,29 +218,38 @@ object FolderImportUtils {
                 }
             }
         }
-        // Resolve fallback name BEFORE guessing MIME so file:///.../doc.pdf is never misclassified as JPEG
+
         if (displayName.isEmpty()) {
-            val seg = uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
-            if (seg.isNotEmpty()) displayName = seg
+            displayName = uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
         }
-        val rawMime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+        return UriMetadata(isFileScheme, displayName, sizeBytes, lastModified, exists)
+    }
+
+    // Extracts display name, MIME type, size, and last-modified from content:// or file:// URIs
+    fun resolveUriImportFile(
+        context: Context,
+        uri: Uri,
+        mimeHint: String? = null
+    ): ExternalImportFile {
+        val meta = readUriMetadata(context, uri)
+        val rawMime = if (meta.isFileScheme) "" else runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
         val mime = resolveBestMime(
             headerMime = null,
             providerMime = rawMime,
-            displayName = displayName,
+            displayName = meta.displayName,
             mimeHint = mimeHint
         )
-        if (displayName.isEmpty() || !displayName.contains('.')) {
-            val ext = extensionForMime(mime)
-            val base = displayName.ifEmpty { "Shared_Document" }
-            displayName = "$base.$ext"
+        val displayName = when {
+            meta.displayName.contains('.') -> meta.displayName
+            meta.displayName.isNotEmpty() -> "${meta.displayName}.${extensionForMime(mime)}"
+            else -> "Shared_Document.${extensionForMime(mime)}"
         }
         return ExternalImportFile(
-            sourceKey = buildSourceKey(displayName, sizeBytes, lastModified / 1000L),
+            sourceKey = buildSourceKey(displayName, meta.sizeBytes, meta.lastModified / 1000L),
             displayName = displayName,
             mimeType = mime,
-            sizeBytes = sizeBytes,
-            lastModified = lastModified,
+            sizeBytes = meta.sizeBytes,
+            lastModified = meta.lastModified,
             contentUriString = uri.toString()
         )
     }
@@ -255,43 +271,13 @@ object FolderImportUtils {
         }
         if (!inboxDir.exists()) return null
 
-        var displayName = ""
-        var sizeBytes = 0L
-        var lastModified = System.currentTimeMillis()
-        val isFileScheme = uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()
-        if (isFileScheme) {
-            val localFile = File(uri.path!!)
-            if (!localFile.exists() || !localFile.isFile) return null
-            displayName = localFile.name
-            sizeBytes = localFile.length()
-            if (localFile.lastModified() > 0L) lastModified = localFile.lastModified()
-        } else {
-            runCatching {
-                context.contentResolver.query(
-                    uri,
-                    arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-                    null,
-                    null,
-                    null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                        if (nameIdx >= 0) displayName = cursor.getString(nameIdx)?.trim().orEmpty()
-                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) sizeBytes = cursor.getLong(sizeIdx)
-                    }
-                }
-            }
-        }
-        if (displayName.isEmpty()) {
-            val seg = uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
-            if (seg.isNotEmpty()) displayName = seg
-        }
+        val meta = readUriMetadata(context, uri)
+        if (!meta.exists) return null
 
         val tempFile = File(inboxDir, "share_${UUID.randomUUID()}.part")
         var copiedBytes = 0L
         val copiedOk = runCatching {
-            val inputStream = if (isFileScheme) {
+            val inputStream = if (meta.isFileScheme) {
                 FileInputStream(File(uri.path!!))
             } else {
                 context.contentResolver.openInputStream(uri)
@@ -318,18 +304,18 @@ object FolderImportUtils {
         }
 
         val headerMime = sniffMimeFromFile(tempFile)
-        val providerMime = if (isFileScheme) "" else runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+        val providerMime = if (meta.isFileScheme) "" else runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
         val finalMime = resolveBestMime(
             headerMime = headerMime,
             providerMime = providerMime,
-            displayName = displayName,
+            displayName = meta.displayName,
             mimeHint = mimeHint
         )
         val ext = extensionForMime(finalMime)
         val finalFile = File(inboxDir, "share_${UUID.randomUUID()}.$ext")
         val stagedFile = if (tempFile.renameTo(finalFile)) finalFile else tempFile
 
-        val safeName = displayName
+        val safeName = meta.displayName
             .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
             .trim()
         val finalDisplayName = when {
@@ -337,13 +323,13 @@ object FolderImportUtils {
             safeName.contains('.') -> safeName
             else -> "$safeName.$ext"
         }
-        val finalSize = stagedFile.length().coerceAtLeast(sizeBytes)
+        val finalSize = stagedFile.length().coerceAtLeast(meta.sizeBytes)
         return ExternalImportFile(
-            sourceKey = buildSourceKey(finalDisplayName, finalSize, lastModified / 1000L),
+            sourceKey = buildSourceKey(finalDisplayName, finalSize, meta.lastModified / 1000L),
             displayName = finalDisplayName,
             mimeType = finalMime,
             sizeBytes = finalSize,
-            lastModified = lastModified,
+            lastModified = meta.lastModified,
             filePath = stagedFile.absolutePath,
             contentUriString = null
         )

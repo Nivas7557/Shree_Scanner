@@ -7,7 +7,9 @@ import android.util.Base64
 import shree.lumenscan.model.CloudProvider
 import shree.lumenscan.model.DriveFileItem
 import shree.lumenscan.utils.AppConstants
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -20,7 +22,9 @@ import java.io.InputStream
 import java.io.InputStreamReader
 import java.math.BigInteger
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -28,7 +32,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.SSLException
 import javax.crypto.Cipher
 import javax.crypto.CipherInputStream
 import javax.crypto.KeyGenerator
@@ -298,19 +305,10 @@ object MegaCloudService {
                 throw RuntimeException("Could not decode MEGA session key.")
             }
 
-            // Live-verify candidate SID with a lightweight user-info ping ("ug") so login never saves a broken SID!
-            var chosenSid: String? = null
-            for (cand in candidates) {
-                val ok = runCatching {
-                    val ugRes = postMegaApi(JSONArray().put(JSONObject().put("a", "ug")), sid = cand)
-                    ugRes.optJSONObject(0) != null
-                }.getOrDefault(false)
-                if (ok) {
-                    chosenSid = cand
-                    break
-                }
-            }
-            chosenSid ?: throw RuntimeException("Could not verify MEGA session token. Please try signing in again.")
+            // Live-verify candidate SIDs via "ug" without swallowing network, 402, or rate-limit errors.
+            val chosenSid = verifyCandidateSessionIds(candidates)
+                ?: throw RuntimeException("Could not verify MEGA session token. Please try signing in again.")
+            chosenSid
         } else if (tsidStr.isNotBlank()) {
             tsidStr
         } else {
@@ -318,6 +316,21 @@ object MegaCloudService {
         }
 
         MegaSession(email = cleanEmail, sid = verifiedSid, masterKey = masterKey)
+    }
+
+    private suspend fun verifyCandidateSessionIds(candidates: Set<String>): String? {
+        for (cand in candidates) {
+            currentCoroutineContext().ensureActive()
+            try {
+                val ugRes = postMegaApi(JSONArray().put(JSONObject().put("a", "ug")), sid = cand)
+                if (ugRes.optJSONObject(0) != null) return cand
+            } catch (_: MegaSessionExpiredException) {
+                // Wrong leading-zero alignment candidate; try next candidate SID
+            } catch (ce: CancellationException) {
+                throw ce
+            }
+        }
+        return null
     }
 
     suspend fun fetchQuota(session: MegaSession): MegaQuotaInfo? = withContext(Dispatchers.IO) {
@@ -837,73 +850,116 @@ object MegaCloudService {
 
     /**
      * Solves MEGA's X-Hashcash proof-of-work challenge (HTTP 402 anti-bot verification).
-     * Challenge header: "1:<easiness>:<timestamp>:<token>"
-     * Returns: "1:<token>:<cash>"
+     * Supports both 4-part ("1:<easiness>:<timestamp>:<token>") and 3-part ("1:<easiness>:<token>") headers.
+     * Shares one read-only 12 MB token buffer across up to 4 worker threads for fast mobile solving
+     * while honoring cancellation immediately.
      */
-    //eng Checks optional cancellation predicate and thread interrupt every 256 iterations so login cancellation stops hashing immediately.
     internal fun solveHashcashChallenge(
         challengeHeader: String,
         isCancelled: () -> Boolean = { false }
     ): String? {
-        return runCatching {
-            val parts = challengeHeader.trim().split(":")
-            if (parts.size < 4) return null
-            val easiness = parts[1].toIntOrNull() ?: return null
-            val token = parts[3].trim()
-            if (token.isEmpty()) return null
-
-            val exp = (easiness shr 6) * 7 + 3
-            val mantissa = ((easiness and 63) shl 1) + 1
-            val threshold = (mantissa.toLong() shl exp)
-
-            val tokenBytes = b64UrlDecode(token)
-            if (tokenBytes.isEmpty()) return null
-
-            val slotLen = 48
-            val slots = 262144
-            val slot = ByteArray(slotLen)
-            for (i in 0 until slotLen) {
-                slot[i] = tokenBytes[i % tokenBytes.size]
+        val parts = challengeHeader.trim().split(":")
+        val easiness: Int
+        val token: String
+        when {
+            parts.size >= 4 -> {
+                easiness = parts[1].trim().toIntOrNull() ?: return null
+                token = parts[3].trim()
             }
-
-            val buf = ByteArray(4 + slots * slotLen)
-            for (s in 0 until slots) {
-                System.arraycopy(slot, 0, buf, 4 + s * slotLen, slotLen)
+            parts.size == 3 -> {
+                easiness = parts[1].trim().toIntOrNull() ?: return null
+                token = parts[2].trim()
             }
+            else -> return null
+        }
+        if (easiness !in 1..255 || token.isEmpty()) return null
 
-            val md = MessageDigest.getInstance("SHA-256")
-            val maxIterations = 2_000_000
-            for (counter in 0 until maxIterations) {
-                if ((counter and 0xFF) == 0 && (isCancelled() || Thread.currentThread().isInterrupted)) {
-                    return null
+        val exp = (easiness shr 6) * 7 + 3
+        val mantissa = ((easiness and 63) shl 1) + 1
+        val threshold = mantissa.toLong() shl exp
+
+        val tokenBytes = runCatching { b64UrlDecode(token) }.getOrNull() ?: return null
+        if (tokenBytes.isEmpty()) return null
+
+        val slotLen = 48
+        val slots = 262_144
+        val tokenBuf = try {
+            val slot = ByteArray(slotLen) { i -> tokenBytes[i % tokenBytes.size] }
+            ByteArray(slots * slotLen).also { buf ->
+                for (s in 0 until slots) {
+                    System.arraycopy(slot, 0, buf, s * slotLen, slotLen)
                 }
-                buf[0] = (counter ushr 24).toByte()
-                buf[1] = (counter ushr 16).toByte()
-                buf[2] = (counter ushr 8).toByte()
-                buf[3] = counter.toByte()
+            }
+        } catch (_: OutOfMemoryError) {
+            return null
+        }
+
+        val maxIterations = 2_000_000
+        val workerCount = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+        val solution = AtomicReference<String?>(null)
+        val aborted = AtomicBoolean(false)
+
+        fun searchWorker(workerId: Int) {
+            val md = runCatching { MessageDigest.getInstance("SHA-256") }.getOrNull() ?: return
+            val nonce = ByteArray(4)
+            var counter = workerId
+            var localIter = 0
+            while (counter < maxIterations && solution.get() == null && !aborted.get()) {
+                if ((localIter and 0x3F) == 0 && (isCancelled() || Thread.currentThread().isInterrupted)) {
+                    aborted.set(true)
+                    return
+                }
+                nonce[0] = (counter ushr 24).toByte()
+                nonce[1] = (counter ushr 16).toByte()
+                nonce[2] = (counter ushr 8).toByte()
+                nonce[3] = counter.toByte()
 
                 md.reset()
-                val digest = md.digest(buf)
-                val val32 = (((digest[0].toLong() and 0xFF) shl 24) or
-                        ((digest[1].toLong() and 0xFF) shl 16) or
-                        ((digest[2].toLong() and 0xFF) shl 8) or
-                        (digest[3].toLong() and 0xFF))
+                md.update(nonce)
+                val digest = md.digest(tokenBuf)
+                val val32 = ((digest[0].toLong() and 0xFF) shl 24) or
+                    ((digest[1].toLong() and 0xFF) shl 16) or
+                    ((digest[2].toLong() and 0xFF) shl 8) or
+                    (digest[3].toLong() and 0xFF)
 
                 if (val32 <= threshold) {
-                    val cashBytes = byteArrayOf(buf[0], buf[1], buf[2], buf[3])
-                    val cash = b64UrlEncode(cashBytes)
-                    return "1:$token:$cash"
+                    val cash = b64UrlEncode(nonce.copyOf())
+                    solution.compareAndSet(null, "1:$token:$cash")
+                    return
+                }
+                counter += workerCount
+                localIter++
+            }
+        }
+
+        if (workerCount == 1) {
+            searchWorker(0)
+        } else {
+            val workers = List(workerCount) { id ->
+                Thread({ searchWorker(id) }, "mega-hashcash-$id").apply {
+                    isDaemon = true
+                    priority = Thread.NORM_PRIORITY - 1
+                    start()
                 }
             }
-            null
-        }.getOrNull()
+            try {
+                workers.forEach { it.join() }
+            } catch (_: InterruptedException) {
+                aborted.set(true)
+                workers.forEach { it.interrupt() }
+                Thread.currentThread().interrupt()
+            }
+        }
+        return solution.get()
     }
 
     private suspend fun postMegaApi(commands: JSONArray, sid: String?): JSONArray {
+        val callerJob = currentCoroutineContext()[Job]
         var attempt = 0
         var hashcashAttempts = 0
         var activeHashcash: String? = null
         while (true) {
+            currentCoroutineContext().ensureActive()
             attempt++
             val seq = seqCounter.incrementAndGet()
             val urlStr = if (sid.isNullOrBlank()) {
@@ -934,16 +990,32 @@ object MegaCloudService {
                 code = conn.responseCode
                 challengeHeader = conn.getHeaderField("X-Hashcash")
                 body = readStream(if (code in 200..299) conn.inputStream else conn.errorStream).trim()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: UnknownHostException) {
+                throw RuntimeException("No internet connection. Connect to Wi-Fi or mobile data and try again.")
+            } catch (_: SocketTimeoutException) {
+                if (attempt < 3) {
+                    delay(450L * attempt)
+                    continue
+                }
+                throw RuntimeException("MEGA server timed out. Check your connection and try again.")
+            } catch (_: SSLException) {
+                throw RuntimeException("Secure connection to MEGA failed. Check your device date/time and network.")
             } finally {
                 conn.disconnect()
             }
 
-            // Automatic bypass for MEGA HTTP 402 anti-bot challenge (always solve fresh challenge)
+            // Automatic bypass for MEGA HTTP 402 anti-bot challenge (always solves the latest challenge)
             if (code == 402 && !challengeHeader.isNullOrBlank() && hashcashAttempts < 3) {
                 hashcashAttempts++
                 val solution = withContext(Dispatchers.Default) {
-                    solveHashcashChallenge(challengeHeader)
+                    solveHashcashChallenge(
+                        challengeHeader = challengeHeader,
+                        isCancelled = { callerJob?.isActive == false }
+                    )
                 }
+                currentCoroutineContext().ensureActive()
                 if (solution != null) {
                     activeHashcash = solution
                     continue
@@ -952,10 +1024,15 @@ object MegaCloudService {
 
             if (code !in 200..299) {
                 if (code == 402) {
+                    val detail = if (challengeHeader.isNullOrBlank()) {
+                        "HTTP 402 without X-Hashcash challenge header"
+                    } else {
+                        "HTTP 402 X-Hashcash challenge unresolved after $hashcashAttempts attempt(s)"
+                    }
                     shree.lumenscan.utils.CrashLogger.recordAdminHttpError(
                         source = "MEGA Security Check",
                         httpCode = 402,
-                        detail = "HTTP 402 X-Hashcash challenge unresolved after $hashcashAttempts attempt(s)"
+                        detail = detail
                     )
                     throw RuntimeException("MEGA security check did not complete. Please sign in once at mega.nz in your browser, then retry.")
                 }

@@ -6,22 +6,29 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
 import android.provider.Settings
+import com.google.android.gms.auth.GoogleAuthException
 import com.google.android.gms.auth.GoogleAuthUtil
 import com.google.android.gms.auth.UserRecoverableAuthException
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.AccountPicker
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import kotlin.coroutines.resume
 
 /**
- * Outcome of a Google Drive Play Services OAuth2 authentication or authorization step.
+ * Outcome of a Google Drive OAuth2 authentication or authorization step.
  */
 sealed class DriveAuthResult {
     data class Authorized(
@@ -47,14 +54,14 @@ sealed class DriveAuthResult {
 }
 
 /**
- * Handles Google Drive OAuth2 sign-in, native Account Picker fallback, consent resolution,
- * silent token refresh, and token cleanup using Google Play Services Auth.
+ * Clean Google Drive OAuth2 manager built on Play Services Identity Authorization API,
+ * native Android Account Picker + [GoogleAuthUtil] fallback, and manual OAuth token validation.
  *
- * Uses the least-privilege, non-sensitive `drive.file` scope so users authorize access strictly
- * to files and folders created or opened by this app in their personal Google Drive storage.
+ * Uses only the least-privilege, non-sensitive `drive.file` scope so LumenScan accesses solely
+ * the files and folders it creates or opens in the user's Google Drive.
  */
 class GoogleDriveAuthManager(
-    private val context: Context,
+    context: Context,
     private val scopes: List<Scope> = DEFAULT_SCOPES
 ) {
     companion object {
@@ -70,30 +77,25 @@ class GoogleDriveAuthManager(
             .setRequestedScopes(scopes)
             .build()
 
-    /**
-     * Checks whether Google Play Services is installed and up-to-date on this device.
-     */
     fun checkPlayServicesError(): String? {
         val status = runCatching {
             GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(appContext)
         }.getOrDefault(ConnectionResult.SERVICE_MISSING)
+
         return when (status) {
             ConnectionResult.SUCCESS -> null
             ConnectionResult.SERVICE_VERSION_UPDATE_REQUIRED ->
-                "Please update Google Play Services on your phone to sign in to Google Drive."
+                "Update Google Play Services on your phone to sign in to Google Drive."
             ConnectionResult.SERVICE_DISABLED ->
-                "Google Play Services is disabled on this device. Enable it in Settings to use Google Drive."
+                "Google Play Services is disabled. Enable it in Android Settings to use Google Drive."
             ConnectionResult.SERVICE_MISSING ->
-                "Google Play Services is not installed on this device. You can still sign in with an OAuth Access Token or use MEGA Cloud."
+                "Google Play Services is not available on this device. Use an OAuth access token or MEGA Cloud."
+            ConnectionResult.SERVICE_INVALID ->
+                "Google Play Services verification failed on this device. Try MEGA Cloud or a manual token."
             else -> null
         }
     }
 
-    /**
-     * Builds the native Android Google Account Picker intent (zero dangerous permissions required).
-     * Selecting an account through this picker grants Android 11+ account visibility so
-     * [authorizeWithEmail] can fetch an OAuth token cleanly.
-     */
     fun buildChooseGoogleAccountIntent(): Intent {
         val options = AccountPicker.AccountChooserOptions.Builder()
             .setAllowableAccountsTypes(listOf("com.google"))
@@ -102,28 +104,33 @@ class GoogleDriveAuthManager(
         return AccountPicker.newChooseAccountIntent(options)
     }
 
+    fun buildAddGoogleAccountIntent(): Intent =
+        Intent(Settings.ACTION_ADD_ACCOUNT).apply {
+            putExtra(Settings.EXTRA_ACCOUNT_TYPES, arrayOf("com.google"))
+        }
+
     /**
      * Initiates 1-tap Play Services OAuth2 authorization for Google Drive.
-     * Returns [DriveAuthResult.Authorized] immediately if consent was previously granted,
-     * or [DriveAuthResult.NeedsResolution] with an [IntentSender] to launch the system consent UI.
      */
     suspend fun requestAuthorization(activity: Activity): DriveAuthResult {
         checkPlayServicesError()?.let { return DriveAuthResult.Failed(it) }
 
         val authRes = try {
-            suspendCancellableCoroutine { cont ->
+            suspendCancellableCoroutine<AuthorizationResult> { cont ->
                 Identity.getAuthorizationClient(activity)
                     .authorize(buildAuthorizationRequest())
                     .addOnSuccessListener { result ->
-                        if (cont.isActive) cont.resume(Result.success(result))
+                        if (cont.isActive) cont.resume(result)
                     }
                     .addOnFailureListener { err ->
-                        if (cont.isActive) cont.resume(Result.failure(err))
+                        if (cont.isActive) cont.resumeWith(Result.failure(err))
                     }
                     .addOnCanceledListener {
                         if (cont.isActive) cont.cancel()
                     }
-            }.getOrThrow()
+            }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             return failureResult(t)
         }
@@ -134,124 +141,124 @@ class GoogleDriveAuthManager(
         }
 
         val token = authRes.accessToken
-        if (!token.isNullOrBlank()) {
-            val info = runCatching { GoogleDriveService.fetchAccountInfo(token) }
-                .getOrDefault(DriveAccountInfo(email = "Google Drive Account"))
-            return DriveAuthResult.Authorized(accessToken = token, accountInfo = info)
+        if (token.isNullOrBlank()) {
+            return DriveAuthResult.Failed("Google Play Services did not return a sign-in prompt or access token.")
         }
 
-        return DriveAuthResult.Failed("Google Play Services did not return a sign-in prompt or access token.")
+        return verifyTokenAndBuildResult(token = token, fallbackEmail = "Google Drive Account")
     }
 
     /**
-     * Completes Play Services OAuth2 authorization after the [IntentSender] consent sheet finishes.
+     * Completes Play Services OAuth2 authorization after the system consent [IntentSender] finishes.
      */
     suspend fun handleAuthorizationIntent(
         activity: Activity,
         resultCode: Int,
         data: Intent?
     ): DriveAuthResult {
-        if (resultCode == Activity.RESULT_CANCELED && data == null) {
-            return DriveAuthResult.Cancelled
-        }
-        if (data == null) {
-            return DriveAuthResult.Cancelled
-        }
-        return try {
-            val authRes = Identity.getAuthorizationClient(activity)
-                .getAuthorizationResultFromIntent(data)
-            val token = authRes.accessToken
-            if (!token.isNullOrBlank()) {
-                val info = runCatching { GoogleDriveService.fetchAccountInfo(token) }
-                    .getOrDefault(DriveAccountInfo(email = "Google Drive Account"))
-                DriveAuthResult.Authorized(accessToken = token, accountInfo = info)
-            } else if (resultCode != Activity.RESULT_OK) {
-                DriveAuthResult.Cancelled
-            } else {
-                DriveAuthResult.Failed("No access token returned after authorization.")
-            }
+        if (data == null) return DriveAuthResult.Cancelled
+
+        val authRes = try {
+            Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(data)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
-            if (resultCode == Activity.RESULT_CANCELED) {
+            return if (resultCode == Activity.RESULT_CANCELED) {
                 DriveAuthResult.Cancelled
             } else {
                 failureResult(t)
             }
         }
+
+        val token = authRes.accessToken
+        if (token.isNullOrBlank()) {
+            return if (resultCode != Activity.RESULT_OK) {
+                DriveAuthResult.Cancelled
+            } else {
+                DriveAuthResult.Failed("No access token returned after Google authorization.")
+            }
+        }
+
+        return verifyTokenAndBuildResult(token = token, fallbackEmail = "Google Drive Account")
     }
 
     /**
-     * Authorizes a specific on-device Google account email via [GoogleAuthUtil.getToken].
-     * Works best after choosing the account via [buildChooseGoogleAccountIntent] (which grants
-     * Android 11+ account visibility automatically).
+     * Authorizes a specific on-device Google account via [GoogleAuthUtil.getToken].
+     * Automatically clears and retries once if a cached token turns out to be expired (HTTP 401).
      */
-    suspend fun authorizeWithEmail(email: String): DriveAuthResult = withContext(Dispatchers.IO) {
+    suspend fun authorizeWithEmail(email: String): DriveAuthResult = withContext<DriveAuthResult>(Dispatchers.IO) {
         checkPlayServicesError()?.let { return@withContext DriveAuthResult.Failed(it) }
 
-        val trimmed = email.trim()
-        if (!trimmed.contains("@") || trimmed.length < 5) {
+        val cleanEmail = email.trim()
+        if (!cleanEmail.contains("@") || cleanEmail.length < 5) {
             return@withContext DriveAuthResult.Failed("Enter a valid Google email address.")
         }
-        try {
-            val account = Account(trimmed, "com.google")
-            val token = GoogleAuthUtil.getToken(appContext, account, OAUTH2_SCOPE_STRING)
-            if (token.isNullOrBlank()) {
-                return@withContext DriveAuthResult.Failed("Google did not return an access token for $trimmed.")
-            }
-            val info = runCatching { GoogleDriveService.fetchAccountInfo(token) }
-                .getOrDefault(DriveAccountInfo(email = trimmed))
-            DriveAuthResult.Authorized(accessToken = token, accountInfo = info)
-        } catch (e: UserRecoverableAuthException) {
-            val intent = e.intent
-            if (intent != null) {
-                DriveAuthResult.NeedsConsentIntent(consentIntent = intent, email = trimmed)
-            } else {
-                DriveAuthResult.Failed("Unable to open Google consent screen for $trimmed.")
-            }
-        } catch (t: Throwable) {
-            val raw = t.localizedMessage.orEmpty()
-            val isUnregistered = raw.contains("unregistered", ignoreCase = true) ||
-                raw.contains("api_console", ignoreCase = true) ||
-                raw.contains("apiconsole", ignoreCase = true) ||
-                raw.contains("DEVELOPER_ERROR", ignoreCase = true)
-            when {
-                isUnregistered ->
-                    DriveAuthResult.Failed(
-                        message = "Google Drive sign-in is temporarily unavailable for this build. Use MEGA Cloud or import files from your phone.",
-                        isOAuthConfigError = true
-                    )
-                raw.contains("Unknown", ignoreCase = true) ||
-                    raw.contains("account", ignoreCase = true) ||
-                    raw.contains("not found", ignoreCase = true) ->
-                    DriveAuthResult.Failed(
-                        "Android couldn't verify \"$trimmed\" directly. Tap \"Choose Account on Phone\" to select your Google account cleanly, or check that it is signed in under Android Settings → Accounts."
-                    )
-                else -> failureResult(t)
+
+        val account = Account(cleanEmail, "com.google")
+        var retriedAfterClear = false
+        var finalResult: DriveAuthResult? = null
+        while (finalResult == null) {
+            try {
+                val token = GoogleAuthUtil.getToken(appContext, account, OAUTH2_SCOPE_STRING)
+                if (token.isNullOrBlank()) {
+                    finalResult = DriveAuthResult.Failed("Google did not return an access token for $cleanEmail.")
+                    break
+                }
+                val verified = verifyTokenAndBuildResult(token = token, fallbackEmail = cleanEmail)
+                if (verified is DriveAuthResult.Failed &&
+                    !retriedAfterClear &&
+                    verified.message.contains("expired", ignoreCase = true)
+                ) {
+                    retriedAfterClear = true
+                    runCatching { GoogleAuthUtil.clearToken(appContext, token) }
+                    continue
+                }
+                finalResult = verified
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: UserRecoverableAuthException) {
+                val intent = e.intent
+                finalResult = if (intent != null) {
+                    DriveAuthResult.NeedsConsentIntent(consentIntent = intent, email = cleanEmail)
+                } else {
+                    DriveAuthResult.Failed("Unable to open Google consent screen for $cleanEmail.")
+                }
+            } catch (t: Throwable) {
+                finalResult = failureResult(t, emailHint = cleanEmail)
             }
         }
+        finalResult ?: DriveAuthResult.Failed("Google Drive sign-in failed. Please try again.")
     }
 
     /**
-     * Validates a manually supplied OAuth2 access token against the Google Drive `/about` endpoint.
+     * Validates a manually supplied OAuth 2.0 access token against Google Drive `/about`.
      */
     suspend fun authorizeWithAccessToken(rawToken: String): DriveAuthResult = withContext(Dispatchers.IO) {
-        val cleanToken = rawToken.trim().removePrefix("Bearer ").trim()
+        val cleanToken = rawToken.trim().removePrefix("Bearer ").removePrefix("bearer ").trim()
         if (cleanToken.isBlank()) {
             return@withContext DriveAuthResult.Failed("Paste a valid OAuth 2.0 access token.")
         }
         try {
             val info = GoogleDriveService.fetchAccountInfo(cleanToken)
             DriveAuthResult.Authorized(accessToken = cleanToken, accountInfo = info)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: GoogleDriveService.AuthExpiredException) {
-            DriveAuthResult.Failed("Access token is invalid or expired. Generate a fresh OAuth 2.0 token with drive.file scope.")
+            DriveAuthResult.Failed("Access token is invalid or expired. Generate a fresh token with drive.file scope.")
+        } catch (e: GoogleDriveService.DriveApiException) {
+            if (e.httpCode == 403) {
+                DriveAuthResult.Failed(
+                    "Google Drive API denied this token (HTTP 403). Confirm drive.file scope and that Drive API is enabled.",
+                    isOAuthConfigError = true
+                )
+            } else {
+                DriveAuthResult.Failed("Google Drive rejected this token (HTTP ${e.httpCode}).")
+            }
         } catch (t: Throwable) {
-            DriveAuthResult.Failed(t.localizedMessage ?: "Could not verify OAuth access token.")
+            failureResult(t)
         }
     }
 
-    /**
-     * Silently invalidates a stale token and requests a fresh OAuth2 access token for a previously
-     * authorized account email without interrupting the user. Returns null if interactive consent is needed.
-     */
     suspend fun silentRefresh(email: String, staleToken: String? = null): String? =
         GoogleDriveService.silentRefreshToken(
             context = appContext,
@@ -259,63 +266,110 @@ class GoogleDriveAuthManager(
             staleToken = staleToken
         )
 
-    /**
-     * Clears any cached Play Services OAuth2 access token on sign-out.
-     */
     suspend fun signOut(currentToken: String?) = withContext(Dispatchers.IO) {
         if (!currentToken.isNullOrBlank()) {
             runCatching { GoogleAuthUtil.clearToken(appContext, currentToken) }
         }
     }
 
-    /**
-     * Builds an Android Settings intent to add a Google account on the device.
-     */
-    fun buildAddGoogleAccountIntent(): Intent =
-        Intent(Settings.ACTION_ADD_ACCOUNT).apply {
-            putExtra(Settings.EXTRA_ACCOUNT_TYPES, arrayOf("com.google"))
-        }
-
-    /**
-     * Maps Play Services [ApiException] and OAuth exceptions into actionable user-facing messages.
-     */
-    fun formatError(t: Throwable): Pair<String, Boolean> {
+    fun formatError(t: Throwable, emailHint: String? = null): Pair<String, Boolean> {
         val raw = t.localizedMessage.orEmpty()
-        val isUnregistered = raw.contains("unregistered", ignoreCase = true) ||
+        val isOAuthConfig = raw.contains("unregistered", ignoreCase = true) ||
             raw.contains("api_console", ignoreCase = true) ||
             raw.contains("apiconsole", ignoreCase = true) ||
             raw.contains("DEVELOPER_ERROR", ignoreCase = true) ||
-            raw.contains("10: ", ignoreCase = true)
+            raw.contains("SHA-1", ignoreCase = true) ||
+            raw.contains("10:", ignoreCase = false)
+
+        if (t is UnknownHostException) {
+            return "No internet connection. Connect to Wi-Fi or mobile data and try again." to false
+        }
+        if (t is SocketTimeoutException) {
+            return "Google sign-in timed out. Check your connection and try again." to false
+        }
+        if (t is IOException) {
+            return "Network error while contacting Google. Please check your internet connection." to false
+        }
+
         if (t is ApiException) {
-            return when {
-                t.statusCode == 8 || isUnregistered ->
-                    "Google Drive sign-in is temporarily unavailable for this build. Use MEGA Cloud or import files from your phone." to true
-                t.statusCode == 10 || t.statusCode == 28444 ->
-                    "Google Drive sign-in is temporarily unavailable for this build. Use MEGA Cloud or import files from your phone." to true
-                t.statusCode == 16 ->
+            return when (t.statusCode) {
+                CommonStatusCodes.CANCELED, 12501 ->
                     "Google Drive sign-in was cancelled." to false
-                t.statusCode == 7 ->
+                12502 ->
+                    "Google sign-in is already in progress. Wait a moment and try again." to false
+                CommonStatusCodes.NETWORK_ERROR ->
                     "Network error while signing in to Google Drive. Check your internet connection." to false
+                CommonStatusCodes.INVALID_ACCOUNT ->
+                    "Selected Google account is unavailable. Choose another account or add it in Android Settings." to false
+                CommonStatusCodes.DEVELOPER_ERROR, 28444, CommonStatusCodes.INTERNAL_ERROR ->
+                    "Google Drive OAuth is not registered for this app's package name and signing key (error ${t.statusCode}). Use MEGA Cloud or a manual OAuth token." to true
+                12500 ->
+                    "Google sign-in failed (error 12500). Check that Google Drive API and OAuth consent screen are configured for this build." to true
                 else ->
-                    "Google Drive sign-in failed. Please try again or use MEGA Cloud." to false
+                    if (isOAuthConfig) {
+                        "Google Drive OAuth is not configured for this build (error ${t.statusCode}). Use MEGA Cloud or a manual OAuth token." to true
+                    } else {
+                        "Google Drive sign-in failed (error ${t.statusCode}). Please try again." to false
+                    }
             }
         }
-        val isConfig = isUnregistered ||
-            raw.contains("DEVELOPER_ERROR", ignoreCase = true) ||
-            raw.contains("SHA-1", ignoreCase = true)
-        val msg = if (isUnregistered) {
-            "Google Drive sign-in is temporarily unavailable for this build. Use MEGA Cloud or import files from your phone."
-        } else {
-            "Google Drive sign-in failed. Please try again."
+
+        if (t is GoogleAuthException) {
+            return when {
+                isOAuthConfig ->
+                    "Google Drive OAuth is not registered for this app's package name and signing key. Use MEGA Cloud or a manual OAuth token." to true
+                raw.contains("Unknown", ignoreCase = true) ||
+                    raw.contains("not found", ignoreCase = true) ||
+                    raw.contains("account", ignoreCase = true) -> {
+                    val acct = emailHint?.let { "\"$it\"" } ?: "that account"
+                    "Android could not verify $acct directly. Tap \"Choose Account on Phone\" to select it cleanly." to false
+                }
+                else ->
+                    "Google rejected the Drive authorization request. Check your Google account and try again." to false
+            }
         }
-        return msg to isConfig
+
+        if (isOAuthConfig) {
+            return "Google Drive OAuth is not registered for this app's package name and signing key. Use MEGA Cloud or a manual OAuth token." to true
+        }
+        return "Google Drive sign-in failed. Please try again." to false
     }
 
-    private fun failureResult(t: Throwable): DriveAuthResult {
-        if (t is ApiException && t.statusCode == 16) {
+    private suspend fun verifyTokenAndBuildResult(
+        token: String,
+        fallbackEmail: String
+    ): DriveAuthResult = try {
+        val info = GoogleDriveService.fetchAccountInfo(token)
+        DriveAuthResult.Authorized(accessToken = token, accountInfo = info)
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: GoogleDriveService.AuthExpiredException) {
+        DriveAuthResult.Failed("Google authorization token expired before connecting. Please sign in again.")
+    } catch (e: GoogleDriveService.DriveApiException) {
+        when (e.httpCode) {
+            403 -> DriveAuthResult.Failed(
+                "Google Drive API access was denied (HTTP 403). Make sure Drive API is enabled and your account is permitted on the OAuth consent screen.",
+                isOAuthConfigError = true
+            )
+            else -> DriveAuthResult.Failed("Google Drive verification failed (HTTP ${e.httpCode}). Please try again.")
+        }
+    } catch (t: Throwable) {
+        // Keep the valid token if only the optional /about metadata call hit a transient network hiccup
+        if (t is IOException) {
+            DriveAuthResult.Authorized(
+                accessToken = token,
+                accountInfo = DriveAccountInfo(email = fallbackEmail)
+            )
+        } else {
+            failureResult(t, emailHint = fallbackEmail)
+        }
+    }
+
+    private fun failureResult(t: Throwable, emailHint: String? = null): DriveAuthResult {
+        if (t is ApiException && (t.statusCode == CommonStatusCodes.CANCELED || t.statusCode == 12501)) {
             return DriveAuthResult.Cancelled
         }
-        val (message, isConfigErr) = formatError(t)
+        val (message, isConfigErr) = formatError(t, emailHint = emailHint)
         return DriveAuthResult.Failed(message = message, isOAuthConfigError = isConfigErr)
     }
 }

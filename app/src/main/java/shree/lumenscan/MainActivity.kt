@@ -517,9 +517,19 @@ class MainActivity : ComponentActivity() {
                 if (driveToken == null && savedEmail.contains("@")) {
                     val refreshed = driveAuthManager.silentRefresh(savedEmail)
                     if (!refreshed.isNullOrBlank()) {
-                        driveToken = refreshed
-                        driveAccountInfo = runCatching { GoogleDriveService.fetchAccountInfo(refreshed) }
-                            .getOrDefault(DriveAccountInfo(email = savedEmail))
+                        try {
+                            val info = GoogleDriveService.fetchAccountInfo(refreshed)
+                            driveToken = refreshed
+                            driveAccountInfo = info
+                        } catch (_: GoogleDriveService.AuthExpiredException) {
+                            // Dead token — leave disconnected until user signs in again
+                        } catch (_: GoogleDriveService.DriveApiException) {
+                            // Do not cache a token rejected by Drive API (e.g., HTTP 403)
+                        } catch (_: Throwable) {
+                            // Keep offline-tolerant startup if metadata call hit a transient network issue
+                            driveToken = refreshed
+                            driveAccountInfo = DriveAccountInfo(email = savedEmail)
+                        }
                     }
                 }
             }
@@ -1215,6 +1225,9 @@ class MainActivity : ComponentActivity() {
                         pendingMegaAction = null
                         pending?.invoke(session)
                         showToast("Connected to MEGA Cloud (${session.email})")
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        megaAuthBusy = false
+                        throw ce
                     } catch (_: MegaCloudService.MegaMfaRequiredException) {
                         megaAuthBusy = false
                         megaMfaRequired = true
@@ -4954,6 +4967,10 @@ class MainActivity : ComponentActivity() {
                                 onConnectMega = { email, password, mfa ->
                                     requestMegaLogin(email, password, mfa)
                                 },
+                                onResetMegaMfa = {
+                                    megaMfaRequired = false
+                                    megaAuthError = null
+                                },
                                 onSignOutMega = {
                                     MegaCloudService.clearSavedSession(this@MainActivity)
                                     megaSession = null
@@ -6003,6 +6020,8 @@ class MainActivity : ComponentActivity() {
                             if (!megaAuthBusy) {
                                 showMegaConnectDialog = false
                                 pendingMegaAction = null
+                                megaMfaRequired = false
+                                megaAuthError = null
                             }
                         },
                         text = {
@@ -6013,6 +6032,10 @@ class MainActivity : ComponentActivity() {
                                 mfaRequired = megaMfaRequired,
                                 onConnectMega = { email, password, mfa ->
                                     requestMegaLogin(email, password, mfa)
+                                },
+                                onResetMfa = {
+                                    megaMfaRequired = false
+                                    megaAuthError = null
                                 }
                             )
                         },
@@ -6023,6 +6046,8 @@ class MainActivity : ComponentActivity() {
                                 onClick = {
                                     showMegaConnectDialog = false
                                     pendingMegaAction = null
+                                    megaMfaRequired = false
+                                    megaAuthError = null
                                 }
                             ) {
                                 Text("Close")
