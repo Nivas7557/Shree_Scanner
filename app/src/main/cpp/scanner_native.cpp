@@ -531,15 +531,23 @@ void estimateLocalPaperBg(
         for (int x = 0; x < lw; ++x) {
             int sx0 = x * ds;
             int sx1 = std::min(dw, sx0 + ds);
-            float m = 0.0f;
+            float m1 = 0.0f;
+            float m2 = 0.0f;
             for (int sy = sy0; sy < sy1; ++sy) {
                 for (int sx = sx0; sx < sx1; ++sx) {
                     float v = gray[sy * dw + sx];
-                    if (v > m) m = v;
+                    if (v > m1) {
+                        m2 = m1;
+                        m1 = v;
+                    } else if (v > m2) {
+                        m2 = v;
+                    }
                 }
             }
-            sub[y * lw + x] = m;
-            histSamples.push_back(m);
+            // Second-highest pixel suppresses single specular glare sparks while tracking true paper white
+            float robustMax = (m2 > 0.0f) ? m2 : m1;
+            sub[y * lw + x] = robustMax;
+            histSamples.push_back(robustMax);
         }
     }
 
@@ -919,7 +927,7 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
         for (int x = x0; x < x1; ++x) {
             float mean = static_cast<float>(queryIntegralMean(integ, pw, ph, x, y, rad));
             float diff = mean - subGray[y * pw + x];
-            if (diff > 15.0f) {
+            if (diff > 11.0f) {
                 float leftD = (x > 1) ? (mean - subGray[y * pw + (x - 1)]) : 0.0f;
                 float rightD = (x + 1 < pw) ? (mean - subGray[y * pw + (x + 1)]) : 0.0f;
                 float upD = (y > 1) ? (mean - subGray[(y - 1) * pw + x]) : 0.0f;
@@ -974,7 +982,8 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
         double zeroScore = zeroTop + zeroBot;
         double bestScore = zeroScore;
 
-        for (float a = -6.0f; a <= 6.01f; a += 0.25f) {
+        // Coarse pass (±8.0°, step 0.5°) catches steeper handheld tilts fast
+        for (float a = -8.0f; a <= 8.01f; a += 0.5f) {
             double sc = scoreAngle(a);
             if (sc > bestScore) {
                 bestScore = sc;
@@ -982,7 +991,7 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
             }
         }
 
-        if (std::fabs(ocrSkewHintDeg) >= 0.25f && std::fabs(ocrSkewHintDeg) <= 6.0f) {
+        if (std::fabs(ocrSkewHintDeg) >= 0.25f && std::fabs(ocrSkewHintDeg) <= 8.0f) {
             float cands[2] = { ocrSkewHintDeg, -ocrSkewHintDeg };
             for (float cand : cands) {
                 double sc = scoreAngle(cand);
@@ -993,9 +1002,10 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
             }
         }
 
+        // Fine refinement (±0.65°, step 0.05°) locks onto sub-tenth-degree text baselines
         float centerA = bestAngleDeg;
-        for (float a = centerA - 0.28f; a <= centerA + 0.29f; a += 0.05f) {
-            if (std::fabs(a) > 6.2f) continue;
+        for (float a = centerA - 0.65f; a <= centerA + 0.66f; a += 0.05f) {
+            if (std::fabs(a) > 8.2f) continue;
             double sc = scoreAngle(a);
             if (sc > bestScore) {
                 bestScore = sc;
@@ -1051,7 +1061,16 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
             double eZero = scoreVertical(0.0f);
             float bestVDeg = 0.0f;
             double bestVScore = eZero;
-            for (float a = -6.0f; a <= 6.01f; a += 0.25f) {
+            for (float a = -8.0f; a <= 8.01f; a += 0.5f) {
+                double sc = scoreVertical(a);
+                if (sc > bestVScore) {
+                    bestVScore = sc;
+                    bestVDeg = a;
+                }
+            }
+            float vCenter = bestVDeg;
+            for (float a = vCenter - 0.65f; a <= vCenter + 0.66f; a += 0.1f) {
+                if (std::fabs(a) > 8.2f) continue;
                 double sc = scoreVertical(a);
                 if (sc > bestVScore) {
                     bestVScore = sc;
@@ -3274,15 +3293,17 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
 
                     float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
                     float localStroke = localMeanL - luma;
-                    if (localStroke > lceNoiseGate) {
-                        inkLuma = clampf(inkLuma - (localStroke - lceNoiseGate) * 0.65f, 0.0f, 255.0f);
+                    if (localStroke > lceNoiseGate * 0.80f) {
+                        inkLuma = clampf(inkLuma - (localStroke - lceNoiseGate * 0.80f) * 0.78f, 0.0f, 255.0f);
                     }
 
+                    // Protect faint handwritten strokes inside glare corners from clipping to white before OCR
+                    float ocrStrokeProtect = clampf(1.0f - (localStroke - 5.0f) / 12.0f, 0.0f, 1.0f);
                     float v;
-                    if (inkLuma >= 224.0f && chroma < 16.0f) {
+                    if (inkLuma >= 224.0f && chroma < 16.0f && ocrStrokeProtect > 0.75f) {
                         v = 255.0f;
                     } else {
-                        v = clampf((inkLuma - 122.0f) * 1.32f + 130.0f, 0.0f, 255.0f);
+                        v = clampf((inkLuma - 122.0f) * 1.34f + 130.0f, 0.0f, 255.0f);
                     }
                     outR = v;
                     outG = v;

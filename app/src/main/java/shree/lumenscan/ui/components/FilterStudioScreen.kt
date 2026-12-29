@@ -93,6 +93,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -282,6 +283,8 @@ fun FilterStudioScreen(
                     maxOutputDim = 1400
                 )
             }
+        } else {
+            alignedOriginalBitmap = null
         }
     }
 
@@ -296,6 +299,9 @@ fun FilterStudioScreen(
             val rotated = NativeScannerEngine.rotateBitmap(smallSrc, activePage.rotation)
             val map = mutableMapOf<FilterMode, Bitmap>()
             for (mode in FilterMode.entries) {
+                if (!kotlinx.coroutines.currentCoroutineContext().let { kotlinx.coroutines.Job::class.java.cast(it[kotlinx.coroutines.Job])?.isActive != false }) {
+                    break
+                }
                 map[mode] = NativeScannerEngine.warpAndFilter(
                     source = rotated,
                     mesh = activePage.mesh,
@@ -314,6 +320,14 @@ fun FilterStudioScreen(
             map
         }
         filterThumbs = thumbs
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            originalBitmap = null
+            alignedOriginalBitmap = null
+            filterThumbs = emptyMap()
+        }
     }
 
     var brightness by remember(activePage.id, activePage.brightness) { mutableFloatStateOf(activePage.brightness) }

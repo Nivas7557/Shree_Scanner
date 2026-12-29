@@ -419,6 +419,8 @@ fun ScannerScreen(
                         emptyList()
                     }
                     corners to qMetrics
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
                 } catch (_: Exception) {
                     emptyList<NormPoint>() to null
                 } finally {
@@ -490,7 +492,7 @@ fun ScannerScreen(
         if (captureMode == next) return
         captureMode = next
         if (next != UnifiedCaptureMode.ID_CARD) {
-            idFrontBitmap?.let { if (!it.isRecycled) it.recycle() }
+            // Let Compose drop references safely before GC reclaims pixel memory.
             idFrontBitmap = null
         }
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -693,7 +695,6 @@ fun ScannerScreen(
     fun removeBatchItemAt(index: Int) {
         if (index !in batchQueue.indices) return
         val removed = batchQueue.removeAt(index)
-        if (!removed.thumbnail.isRecycled) removed.thumbnail.recycle()
         scope.launch(Dispatchers.IO) {
             runCatching { File(removed.filePath).delete() }
         }
@@ -950,11 +951,16 @@ fun ScannerScreen(
                 analysisExecutor.shutdown()
                 captureExecutor.shutdown()
             }
-            //eng Clear reference cleanly without prematurely recycling a bitmap Compose may still draw during exit transition.
+            // Clear references without recycling bitmaps Compose may still draw during exit transition.
             idFrontBitmap = null
-            batchQueue.forEach { item ->
-                if (!item.thumbnail.isRecycled) item.thumbnail.recycle()
-                runCatching { File(item.filePath).delete() }
+            val stalePaths = batchQueue.map { it.filePath }
+            if (stalePaths.isNotEmpty()) {
+                Thread({
+                    stalePaths.forEach { path -> runCatching { File(path).delete() } }
+                }, "lumenscan-batch-cleanup").apply {
+                    isDaemon = true
+                    start()
+                }
             }
             neuralFrameChannel.close()
             batchQueue.clear()
@@ -1396,7 +1402,6 @@ fun ScannerScreen(
                         Button(
                             onClick = {
                                 val paths = batchQueue.map { it.filePath }
-                                batchQueue.forEach { if (!it.thumbnail.isRecycled) it.thumbnail.recycle() }
                                 batchQueue.clear()
                                 onBatchCapturedPaths(paths)
                             },

@@ -523,6 +523,8 @@ class MainActivity : ComponentActivity() {
                             driveAccountInfo = info
                         } catch (_: GoogleDriveService.AuthExpiredException) {
                             // Dead token — leave disconnected until user signs in again
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
                         } catch (_: GoogleDriveService.DriveApiException) {
                             // Do not cache a token rejected by Drive API (e.g., HTTP 403)
                         } catch (_: Throwable) {
@@ -1707,6 +1709,8 @@ class MainActivity : ComponentActivity() {
                                         val bmp = PdfUtils.decodeUriWithExif(this@MainActivity, uri, activeMaxDim)
                                         if (bmp != null) list.add(bmp) else failedCount++
                                     }
+                                } catch (ce: kotlinx.coroutines.CancellationException) {
+                                    throw ce
                                 } catch (_: PdfEncryptedException) {
                                     encryptedCount++
                                 } catch (_: Throwable) {
@@ -1807,6 +1811,8 @@ class MainActivity : ComponentActivity() {
                         val bitmaps = withContext(Dispatchers.IO) {
                             try {
                                 FolderImportUtils.decodeExternalItemToBitmaps(this@MainActivity, item)
+                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                throw ce
                             } catch (_: PdfEncryptedException) {
                                 encryptedPdfCount++
                                 emptyList()
@@ -2372,6 +2378,8 @@ class MainActivity : ComponentActivity() {
                                 updatedDocs
                             }
                             showToast("Uploaded ${uploaded.name} (${PdfUtils.formatBytes(pdfFile.length())}) to Google Drive")
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
                         } catch (_: GoogleDriveService.AuthExpiredException) {
                             driveToken = null
                             showToast("Google Drive session expired. Please sign in again.")
@@ -2427,6 +2435,8 @@ class MainActivity : ComponentActivity() {
                                 updatedDocs
                             }
                             showToast("Uploaded ${uploaded.name} (${PdfUtils.formatBytes(pdfFile.length())}) to MEGA Cloud")
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
                         } catch (_: MegaCloudService.MegaSessionExpiredException) {
                             MegaCloudService.clearSavedSession(this@MainActivity)
                             megaSession = null
@@ -4120,6 +4130,8 @@ class MainActivity : ComponentActivity() {
                                                                 durationMs = 4000L
                                                             )
                                                         }
+                                                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                                                        throw ce
                                                     } catch (e: Exception) {
                                                         if (batchJobId >= 0L) {
                                                             batchController.finish(batchJobId, "JPG save failed", e.message ?: "Storage error", success = false)
@@ -4184,6 +4196,8 @@ class MainActivity : ComponentActivity() {
                                                                 durationMs = 4200L
                                                             )
                                                         }
+                                                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                                                        throw ce
                                                     } catch (e: Exception) {
                                                         if (batchJobId >= 0L) {
                                                             batchController.finish(batchJobId, "ZIP save failed", e.message ?: "Storage error", success = false)
@@ -4250,6 +4264,8 @@ class MainActivity : ComponentActivity() {
                                                                 durationMs = 4200L
                                                             )
                                                         }
+                                                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                                                        throw ce
                                                     } catch (e: Exception) {
                                                         if (batchJobId >= 0L) {
                                                             batchController.finish(batchJobId, "PDF save failed", e.message ?: "Storage error", success = false)
@@ -4295,6 +4311,8 @@ class MainActivity : ComponentActivity() {
                                                             batchController.finish(batchJobId, "Ready to share ${jpgs.size} JPGs", "Opening share sheet")
                                                         }
                                                         shareImageFiles(jpgs)
+                                                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                                                        throw ce
                                                     } catch (e: Exception) {
                                                         if (batchJobId >= 0L) {
                                                             batchController.finish(batchJobId, "Share failed", e.message ?: "Error", success = false)
@@ -4340,6 +4358,8 @@ class MainActivity : ComponentActivity() {
                                                             batchController.finish(batchJobId, "JPG ZIP ready to share", "Opening share sheet")
                                                         }
                                                         shareZipFile(zipFile)
+                                                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                                                        throw ce
                                                     } catch (e: Exception) {
                                                         if (batchJobId >= 0L) {
                                                             batchController.finish(batchJobId, "ZIP share failed", e.message ?: "Error", success = false)
@@ -4386,6 +4406,8 @@ class MainActivity : ComponentActivity() {
                                                             batchController.finish(batchJobId, "PDF ready ($total pages)", "Opening share sheet")
                                                         }
                                                         sharePdfFile(pdfFile)
+                                                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                                                        throw ce
                                                     } catch (e: Exception) {
                                                         if (batchJobId >= 0L) {
                                                             batchController.finish(batchJobId, "PDF share failed", e.message ?: "Error", success = false)
@@ -4452,6 +4474,8 @@ class MainActivity : ComponentActivity() {
                                                             else "Could not save PDF",
                                                             durationMs = 4200L
                                                         )
+                                                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                                                        throw ce
                                                     } catch (e: Exception) {
                                                         showToast("PDF save failed: ${e.message ?: "Storage error"}", durationMs = 4000L)
                                                     }
@@ -5033,6 +5057,8 @@ class MainActivity : ComponentActivity() {
                                             result.restoredSettings?.let { updateSettings(it) }
                                             libraryDocs = withContext(Dispatchers.IO) { ScanStorage.loadLibrary(this@MainActivity) }
                                             showToast("Restored ${result.documentCount} scans (${result.imageCount} images) from $displayName")
+                                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                                            throw ce
                                         } catch (e: Exception) {
                                             runCatching { zipFile.delete() }
                                             showToast("Cloud restore failed: ${e.message ?: "Invalid backup ZIP"}")
@@ -5131,12 +5157,15 @@ class MainActivity : ComponentActivity() {
                                         updateCheckBusy = true
                                         updateStatusText = "Checking for updates…"
                                         scope.launch {
-                                            val outcome = AppUpdateManager.checkForUpdate(
-                                                this@MainActivity,
-                                                appSettings,
-                                                manualCheck = true
-                                            )
-                                            updateCheckBusy = false
+                                            val outcome = try {
+                                                AppUpdateManager.checkForUpdate(
+                                                    this@MainActivity,
+                                                    appSettings,
+                                                    manualCheck = true
+                                                )
+                                            } finally {
+                                                updateCheckBusy = false
+                                            }
                                             when (outcome) {
                                                 is UpdateCheckOutcome.Available -> {
                                                     val cachedApk = withContext(Dispatchers.IO) {
@@ -5570,8 +5599,28 @@ class MainActivity : ComponentActivity() {
                                     showToast("Enable \"Install unknown apps\" for LumenScan, then tap Install")
                                 } else {
                                     showReadyInstallDialog = false
-                                    if (!AppUpdateManager.launchApkInstaller(this@MainActivity, apkFile)) {
-                                        showToast("Could not open installer for ${info.tagName}")
+                                    when (AppUpdateManager.launchApkInstallerWithStatus(this@MainActivity, apkFile)) {
+                                        AppUpdateManager.ApkInstallResult.LAUNCHED -> Unit
+                                        AppUpdateManager.ApkInstallResult.DOWNGRADE_BLOCKED -> {
+                                            readyUpdateInstall = null
+                                            updateStatusText = "Installed build is already newer than ${info.tagName}"
+                                            showToast("Blocked older version — installed build is newer")
+                                        }
+                                        AppUpdateManager.ApkInstallResult.SIGNATURE_MISMATCH -> {
+                                            readyUpdateInstall = null
+                                            showToast("Update signing key does not match this app build")
+                                        }
+                                        AppUpdateManager.ApkInstallResult.INVALID_PACKAGE -> {
+                                            readyUpdateInstall = null
+                                            showToast("Downloaded APK is invalid or corrupted")
+                                        }
+                                        AppUpdateManager.ApkInstallResult.MISSING_FILE -> {
+                                            readyUpdateInstall = null
+                                            showToast("Downloaded APK file is missing — please download again")
+                                        }
+                                        AppUpdateManager.ApkInstallResult.LAUNCH_FAILED -> {
+                                            showToast("Could not open installer for ${info.tagName}")
+                                        }
                                     }
                                 }
                             },

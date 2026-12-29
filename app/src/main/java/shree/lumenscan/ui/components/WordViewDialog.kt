@@ -59,6 +59,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -69,6 +70,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -506,14 +508,17 @@ fun WordViewDialog(
                                                         }
                                                         is WordBlock.VisualGraphic -> {
                                                             if (originalLayoutMode && block.pngBytes.isNotEmpty()) {
-                                                                val imgBmp = remember(block.id) {
-                                                                    BitmapFactory.decodeByteArray(
-                                                                        block.pngBytes,
-                                                                        0,
-                                                                        block.pngBytes.size
-                                                                    )?.asImageBitmap()
+                                                                val imgBmp by produceState<ImageBitmap?>(initialValue = null, block.id, block.pngBytes) {
+                                                                    value = withContext(Dispatchers.Default) {
+                                                                        BitmapFactory.decodeByteArray(
+                                                                            block.pngBytes,
+                                                                            0,
+                                                                            block.pngBytes.size
+                                                                        )?.asImageBitmap()
+                                                                    }
                                                                 }
-                                                                if (imgBmp != null) {
+                                                                val readyBmp = imgBmp
+                                                                if (readyBmp != null) {
                                                                     val boxAlign = when (block.align) {
                                                                         WordTextAlign.LEFT -> Alignment.CenterStart
                                                                         WordTextAlign.CENTER -> Alignment.Center
@@ -526,7 +531,7 @@ fun WordViewDialog(
                                                                         contentAlignment = boxAlign
                                                                     ) {
                                                                         Image(
-                                                                            bitmap = imgBmp,
+                                                                            bitmap = readyBmp,
                                                                             contentDescription = block.label,
                                                                             contentScale = ContentScale.Fit,
                                                                             modifier = Modifier

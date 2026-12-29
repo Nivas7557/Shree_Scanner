@@ -61,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -740,6 +741,13 @@ fun DriveBrowserScreen(
     var restoringDriveBackup by remember { mutableStateOf<DriveFileItem?>(null) }
     var restoringMegaBackup by remember { mutableStateOf<MegaFileNode?>(null) }
     var restoreBusy by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            previewBitmaps = emptyList()
+            officePreviewData = null
+        }
+    }
 
     fun loadGoogleTopFolders() {
         val token = accessToken ?: return
@@ -1552,7 +1560,10 @@ fun DriveBrowserScreen(
     val viewing = previewFile
     if (viewing != null) {
         AlertDialog(
-            onDismissRequest = { previewFile = null },
+            onDismissRequest = {
+                previewFile = null
+                previewBitmaps = emptyList()
+            },
             title = { Text(viewing.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 if (previewLoading) {
@@ -1594,6 +1605,7 @@ fun DriveBrowserScreen(
                         val bmps = previewBitmaps
                         val title = viewing.name.substringBeforeLast('.')
                         previewFile = null
+                        previewBitmaps = emptyList()
                         onImportBitmaps(title, bmps)
                     }
                 ) {
@@ -1601,7 +1613,10 @@ fun DriveBrowserScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { previewFile = null }) {
+                TextButton(onClick = {
+                    previewFile = null
+                    previewBitmaps = emptyList()
+                }) {
                     Text("Close")
                 }
             }

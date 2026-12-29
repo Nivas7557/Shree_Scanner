@@ -18,6 +18,7 @@ import shree.lumenscan.MainActivity
 import shree.lumenscan.R
 import shree.lumenscan.model.AppSettings
 import shree.lumenscan.model.UpdateChannel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -79,16 +80,54 @@ object AppUpdateManager {
     const val EXTRA_OPEN_UPDATE_INSTALL = "extra_open_update_install"
 
     private val STABLE_REGEX = Regex("""^v?(\d+)\.0\.(\d+)$""", RegexOption.IGNORE_CASE)
-    private val BETA_REGEX = Regex("""^v?(\d+)\.b(\d+)\.(\d+)$""", RegexOption.IGNORE_CASE)
+    private val BETA_REGEX = Regex("""^v?(\d+)\.(?:beta|b)(\d*)\.(\d+)$""", RegexOption.IGNORE_CASE)
+    private val TESTING_REGEX = Regex("""^v?testing[._-]?(\d+)$""", RegexOption.IGNORE_CASE)
     private val LEGACY_SEMVER_REGEX = Regex("""^v?(\d+)\.(\d+)\.(\d+)$""", RegexOption.IGNORE_CASE)
+
+    enum class ApkInstallResult {
+        LAUNCHED,
+        MISSING_FILE,
+        INVALID_PACKAGE,
+        SIGNATURE_MISMATCH,
+        DOWNGRADE_BLOCKED,
+        LAUNCH_FAILED
+    }
+
+    private enum class ApkVerifyStatus {
+        VALID,
+        INVALID_PACKAGE,
+        SIGNATURE_MISMATCH,
+        DOWNGRADE_BLOCKED
+    }
+
+    private fun isPrereleaseTag(raw: String): Boolean {
+        val clean = raw.trim().substringBefore('-').substringBefore(' ')
+        return TESTING_REGEX.matches(clean) || BETA_REGEX.matches(clean)
+    }
+
+    private fun isTestingTag(raw: String): Boolean {
+        val clean = raw.trim().substringBefore('-').substringBefore(' ')
+        return TESTING_REGEX.matches(clean)
+    }
 
     fun parseVersion(raw: String, prereleaseHint: Boolean? = null): ParsedReleaseVersion? {
         val clean = raw.trim().substringBefore('-').substringBefore(' ')
         if (clean.isEmpty()) return null
 
+        TESTING_REGEX.matchEntire(clean)?.let { m ->
+            val build = m.groupValues[1].toIntOrNull() ?: return null
+            return ParsedReleaseVersion(
+                raw = clean.removePrefix("v").removePrefix("V"),
+                stableNo = 0,
+                isBeta = true,
+                betaNo = 0,
+                origBuildNo = build
+            )
+        }
+
         BETA_REGEX.matchEntire(clean)?.let { m ->
             val stable = m.groupValues[1].toIntOrNull() ?: return null
-            val beta = m.groupValues[2].toIntOrNull() ?: return null
+            val beta = m.groupValues[2].toIntOrNull() ?: 0
             val build = m.groupValues[3].toIntOrNull() ?: return null
             return ParsedReleaseVersion(
                 raw = clean.removePrefix("v").removePrefix("V"),
@@ -141,8 +180,9 @@ object AppUpdateManager {
     }
 
     /**
-     * Strict channel-aware version comparison that prevents main build-number noise & duplicates:
-     * - STABLE: accepts ONLY non-beta releases with remote.stableNo > local.stableNo
+     * Strict channel-aware version comparison that prevents main build-number noise, duplicates,
+     * and Android versionCode downgrades:
+     * - STABLE: accepts ONLY non-beta releases with newer cycle (or graduating from same-cycle beta)
      * - BETA:   accepts BOTH beta and stable releases when sequence advances
      * - OFF:    never triggers automatically
      */
@@ -163,16 +203,27 @@ object AppUpdateManager {
             return false
         }
 
+        // Never offer a downgrade when both sides carry monotonic CI build numbers (>= 1000).
+        if (local.origBuildNo >= 1000 && remote.origBuildNo >= 1000 && remote.origBuildNo <= local.origBuildNo) {
+            return false
+        }
+
         return when (channel) {
             UpdateChannel.STABLE -> {
-                !remote.isBeta && remote.stableNo > local.stableNo
+                !remote.isBeta && (
+                    remote.stableNo > local.stableNo ||
+                        (local.isBeta && remote.stableNo == local.stableNo && remote.origBuildNo > local.origBuildNo)
+                    )
             }
 
             UpdateChannel.BETA -> {
                 when {
                     remote.stableNo > local.stableNo -> true
                     remote.stableNo < local.stableNo -> false
-                    local.isBeta && remote.isBeta -> remote.betaNo > local.betaNo
+                    local.isBeta && remote.isBeta -> {
+                        remote.betaNo > local.betaNo ||
+                            (remote.betaNo == local.betaNo && remote.origBuildNo > local.origBuildNo)
+                    }
                     local.isBeta && !remote.isBeta -> remote.origBuildNo >= local.origBuildNo
                     !local.isBeta && remote.isBeta -> remote.origBuildNo > local.origBuildNo
                     else -> false
@@ -181,6 +232,90 @@ object AppUpdateManager {
 
             UpdateChannel.OFF -> false
         }
+    }
+
+    /**
+     * Scores an APK release asset against the device's ordered supported ABIs so phones download
+     * their native split APK (e.g. arm64-v8a) instead of the larger universal APK, while rejecting
+     * incompatible ABI splits.
+     */
+    fun apkAssetScore(assetName: String, supportedAbis: List<String>): Int {
+        if (!assetName.endsWith(".apk", ignoreCase = true)) return -1
+        val lower = assetName.lowercase()
+        val isUniversal = lower.contains("universal") || lower.contains("all-abi") || lower.contains("fat")
+        val knownAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+        val matchedAbi = knownAbis.firstOrNull { abi ->
+            lower.contains(abi) || (abi == "arm64-v8a" && lower.contains("arm64"))
+        }
+
+        if (matchedAbi != null) {
+            if (supportedAbis.isEmpty()) {
+                return if (matchedAbi == "arm64-v8a") 3 else 1
+            }
+            val abiIndex = supportedAbis.indexOfFirst { it.equals(matchedAbi, ignoreCase = true) }
+            return if (abiIndex >= 0) {
+                (20 - abiIndex).coerceAtLeast(10)
+            } else {
+                -1
+            }
+        }
+        return if (isUniversal) 5 else 2
+    }
+
+    /**
+     * Formats raw GitHub release markdown into clean plain text suitable for the update dialog.
+     * Strips markdown heading markers, inline backticks/bold markers, and bulky APK asset lists
+     * since the selected APK and file size are already displayed in the version header.
+     */
+    fun formatReleaseNotesForDisplay(rawNotes: String): String {
+        if (rawNotes.isBlank()) return ""
+        val skipSections = setOf("apks included", "assets", "checksums", "sha256", "downloads")
+        val cleanedLines = mutableListOf<String>()
+        var skippingSection = false
+
+        for (rawLine in rawNotes.lines()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.startsWith("#")) {
+                val headingText = trimmed.trimStart('#').trim()
+                val normalized = headingText.lowercase().trimEnd(':')
+                skippingSection = skipSections.any { normalized.startsWith(it) }
+                if (!skippingSection && headingText.isNotBlank()) {
+                    if (cleanedLines.isNotEmpty() && cleanedLines.last().isNotBlank()) {
+                        cleanedLines.add("")
+                    }
+                    cleanedLines.add(headingText.replace("**", "").replace("`", ""))
+                }
+                continue
+            }
+            if (skippingSection) continue
+
+            val stripped = trimmed
+                .replace("**", "")
+                .replace("`", "")
+                .let { line ->
+                    when {
+                        line.startsWith("- ") -> "• ${line.removePrefix("- ")}"
+                        line.startsWith("* ") -> "• ${line.removePrefix("* ")}"
+                        else -> line
+                    }
+                }
+
+            if (stripped.isBlank()) {
+                if (cleanedLines.isNotEmpty() && cleanedLines.last().isNotBlank()) {
+                    cleanedLines.add("")
+                }
+            } else {
+                cleanedLines.add(stripped)
+            }
+        }
+
+        val formatted = cleanedLines.joinToString("\n").trim()
+        if (formatted.isNotBlank()) return formatted
+        return rawNotes
+            .replace(Regex("""^#+\s*""", RegexOption.MULTILINE), "")
+            .replace("**", "")
+            .replace("`", "")
+            .trim()
     }
 
     fun resolveRepoSlug(context: Context, settings: AppSettings): String {
@@ -228,14 +363,15 @@ object AppUpdateManager {
 
     fun isBetaBuild(context: Context): Boolean {
         val ver = AppConstants.versionName(context)
-        if (ver.contains(".b", ignoreCase = true)) return true
+        if (isPrereleaseTag(ver)) return true
         val parsed = parseVersion(ver) ?: return false
         return parsed.stableNo > 0 && parsed.isBeta
     }
 
     fun currentChannelLabel(context: Context): String {
         val raw = AppConstants.versionName(context)
-        if (raw.contains(".b", ignoreCase = true)) return "Beta"
+        if (isTestingTag(raw)) return "Testing"
+        if (isPrereleaseTag(raw)) return "Beta"
         val parsed = parseVersion(raw)
         return when {
             parsed == null -> "Build"
@@ -262,7 +398,7 @@ object AppUpdateManager {
     ): List<ReleaseChangelogEntry> = withContext(Dispatchers.IO) {
         val repo = resolveRepoSlug(context, settings)
         if (!repo.matches(Regex("""^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"""))) return@withContext emptyList()
-        runCatching {
+        try {
             val url = URL("https://api.github.com/repos/$repo/releases?per_page=8")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -288,7 +424,7 @@ object AppUpdateManager {
                 if (obj.optBoolean("draft", false)) continue
                 val tag = obj.optString("tag_name").trim()
                 if (tag.isBlank()) continue
-                val isBeta = obj.optBoolean("prerelease", false) || tag.contains(".b", ignoreCase = true)
+                val isBeta = obj.optBoolean("prerelease", false) || isPrereleaseTag(tag)
                 val notes = obj.optString("body").trim()
                 if (notes.isBlank()) continue
                 result.add(
@@ -303,7 +439,11 @@ object AppUpdateManager {
                 if (result.size >= 6) break
             }
             result
-        }.getOrDefault(emptyList())
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     suspend fun checkForUpdate(
@@ -325,13 +465,22 @@ object AppUpdateManager {
 
         val localVersionName = AppConstants.versionName(context)
         val localVersionCode = AppConstants.versionCode(context)
-        val localParsed = parseVersion(localVersionName) ?: ParsedReleaseVersion(
-            raw = localVersionName,
-            stableNo = 0,
-            isBeta = true,
-            betaNo = 0,
-            origBuildNo = localVersionCode.toInt()
-        )
+        val parsedLocal = parseVersion(localVersionName)
+        val localParsed = if (parsedLocal != null) {
+            if (localVersionCode >= 1000L && localVersionCode.toInt() > parsedLocal.origBuildNo) {
+                parsedLocal.copy(origBuildNo = localVersionCode.toInt())
+            } else {
+                parsedLocal
+            }
+        } else {
+            ParsedReleaseVersion(
+                raw = localVersionName,
+                stableNo = 0,
+                isBeta = true,
+                betaNo = 0,
+                origBuildNo = localVersionCode.toInt()
+            )
+        }
 
         val meta = AppPreferences.loadUpdateCheckMeta(context)
         val sameContextAsLastCheck = meta.lastChannel == effectiveChannel.name &&
@@ -418,7 +567,8 @@ object AppUpdateManager {
                 val parsed = parseVersion(tag, prereleaseHint = prereleaseFlag) ?: continue
                 val isBetaRelease = prereleaseFlag || parsed.isBeta
 
-                // Find best APK asset (prefer universal, then arm64, then any .apk)
+                // Find best APK asset matching device ABI (e.g. arm64-v8a > universal > generic)
+                val supportedAbis = Build.SUPPORTED_ABIS?.toList().orEmpty()
                 val assets = obj.optJSONArray("assets") ?: continue
                 var bestUrl = ""
                 var bestName = ""
@@ -427,12 +577,7 @@ object AppUpdateManager {
                 for (a in 0 until assets.length()) {
                     val asset = assets.optJSONObject(a) ?: continue
                     val name = asset.optString("name")
-                    if (!name.endsWith(".apk", ignoreCase = true)) continue
-                    val score = when {
-                        name.contains("universal", ignoreCase = true) -> 3
-                        name.contains("arm64", ignoreCase = true) -> 2
-                        else -> 1
-                    }
+                    val score = apkAssetScore(name, supportedAbis)
                     if (score > bestScore) {
                         bestScore = score
                         bestUrl = asset.optString("browser_download_url")
@@ -470,9 +615,12 @@ object AppUpdateManager {
                 )
             }
 
-            // Pick the highest compatible release strictly
+            // Pick the highest compatible release strictly (prefer higher monotonic CI build when present)
             val best = candidates.maxWithOrNull { a, b ->
                 when {
+                    a.parsed.origBuildNo >= 1000 && b.parsed.origBuildNo >= 1000 &&
+                        a.parsed.origBuildNo != b.parsed.origBuildNo ->
+                        a.parsed.origBuildNo.compareTo(b.parsed.origBuildNo)
                     a.parsed.stableNo != b.parsed.stableNo -> a.parsed.stableNo.compareTo(b.parsed.stableNo)
                     a.parsed.isBeta != b.parsed.isBeta -> if (a.parsed.isBeta) -1 else 1
                     a.parsed.betaNo != b.parsed.betaNo -> a.parsed.betaNo.compareTo(b.parsed.betaNo)
@@ -499,6 +647,8 @@ object AppUpdateManager {
             } else {
                 UpdateCheckOutcome.UpToDate("v$localVersionName")
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             UpdateCheckOutcome.Error(e.localizedMessage ?: "Network error while checking updates.")
         }
@@ -692,9 +842,9 @@ object AppUpdateManager {
         }
     }
 
-    //eng Verifies that the downloaded update APK matches the installed package name and signing certificate SHA-256.
+    //eng Verifies package name, non-downgrade versionCode, and signing certificate SHA-256.
     @Suppress("DEPRECATION")
-    private fun verifyDownloadedApkMatchesInstalled(context: Context, apkFile: File): Boolean {
+    private fun verifyApkForInstall(context: Context, apkFile: File): ApkVerifyStatus {
         return runCatching {
             val pm = context.packageManager
             val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -703,8 +853,25 @@ object AppUpdateManager {
                 PackageManager.GET_SIGNATURES
             }
             val installedInfo = pm.getPackageInfo(context.packageName, flags)
-            val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return false
-            if (archiveInfo.packageName != context.packageName) return false
+            val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+                ?: return ApkVerifyStatus.INVALID_PACKAGE
+            if (archiveInfo.packageName != context.packageName) {
+                return ApkVerifyStatus.INVALID_PACKAGE
+            }
+
+            val installedCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                installedInfo.longVersionCode
+            } else {
+                installedInfo.versionCode.toLong()
+            }
+            val archiveCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                archiveInfo.longVersionCode
+            } else {
+                archiveInfo.versionCode.toLong()
+            }
+            if (archiveCode < installedCode) {
+                return ApkVerifyStatus.DOWNGRADE_BLOCKED
+            }
 
             fun certSha256Set(info: android.content.pm.PackageInfo): Set<String> {
                 val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -721,16 +888,33 @@ object AppUpdateManager {
 
             val installedCerts = certSha256Set(installedInfo)
             val archiveCerts = certSha256Set(archiveInfo)
-            installedCerts.isNotEmpty() && installedCerts.intersect(archiveCerts).isNotEmpty()
-        }.getOrDefault(false)
+            if (installedCerts.isNotEmpty() && installedCerts.intersect(archiveCerts).isNotEmpty()) {
+                ApkVerifyStatus.VALID
+            } else {
+                ApkVerifyStatus.SIGNATURE_MISMATCH
+            }
+        }.getOrDefault(ApkVerifyStatus.INVALID_PACKAGE)
     }
 
-    fun launchApkInstaller(context: Context, apkFile: File): Boolean {
-        if (!apkFile.exists() || apkFile.length() < 100_000L) return false
-        //eng Block launching installer if package identity or signing certificate does not match the running app.
-        if (!verifyDownloadedApkMatchesInstalled(context, apkFile)) {
-            runCatching { apkFile.delete() }
-            return false
+    private fun verifyDownloadedApkMatchesInstalled(context: Context, apkFile: File): Boolean =
+        verifyApkForInstall(context, apkFile) == ApkVerifyStatus.VALID
+
+    fun launchApkInstallerWithStatus(context: Context, apkFile: File): ApkInstallResult {
+        if (!apkFile.exists() || apkFile.length() < 100_000L) return ApkInstallResult.MISSING_FILE
+        when (verifyApkForInstall(context, apkFile)) {
+            ApkVerifyStatus.VALID -> Unit
+            ApkVerifyStatus.DOWNGRADE_BLOCKED -> {
+                runCatching { apkFile.delete() }
+                return ApkInstallResult.DOWNGRADE_BLOCKED
+            }
+            ApkVerifyStatus.SIGNATURE_MISMATCH -> {
+                runCatching { apkFile.delete() }
+                return ApkInstallResult.SIGNATURE_MISMATCH
+            }
+            ApkVerifyStatus.INVALID_PACKAGE -> {
+                runCatching { apkFile.delete() }
+                return ApkInstallResult.INVALID_PACKAGE
+            }
         }
         return runCatching {
             val uri = FileProvider.getUriForFile(
@@ -743,7 +927,10 @@ object AppUpdateManager {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             context.startActivity(intent)
-            true
-        }.getOrDefault(false)
+            ApkInstallResult.LAUNCHED
+        }.getOrDefault(ApkInstallResult.LAUNCH_FAILED)
     }
+
+    fun launchApkInstaller(context: Context, apkFile: File): Boolean =
+        launchApkInstallerWithStatus(context, apkFile) == ApkInstallResult.LAUNCHED
 }

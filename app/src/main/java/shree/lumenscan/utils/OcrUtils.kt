@@ -92,9 +92,9 @@ object OcrUtils {
         val canvas = android.graphics.Canvas(out)
         val cm = android.graphics.ColorMatrix().apply {
             setSaturation(0f)
-            // Boost local stroke contrast while pushing dim paper tones cleanly toward white
-            val contrast = 1.65f
-            val translate = (-0.5f * contrast + 0.5f) * 255f + 16f
+            // Boost stroke contrast while keeping faint ink in bright glare corners readable (avoid clipping to white)
+            val contrast = 1.42f
+            val translate = (-0.5f * contrast + 0.5f) * 255f - 14f
             postConcat(
                 android.graphics.ColorMatrix(
                     floatArrayOf(
@@ -244,22 +244,24 @@ object OcrUtils {
                             val angles = mutableListOf<Float>()
                             for (block in result.textBlocks) {
                                 for (line in block.lines) {
-                                    // Filter out short fragments; keep confident multi-character printed lines
-                                    if (line.text.length >= 8) {
+                                    // Filter out tiny fragments while keeping short table rows and headers
+                                    if (line.text.length >= 6) {
                                         val a = line.angle
-                                        if (abs(a) <= 6.5f) {
+                                        if (abs(a) <= 8.0f) {
                                             angles.add(a)
                                         }
                                     }
                                 }
                             }
-                            val median = if (angles.size >= 3) {
+                            val robustAngle = if (angles.size >= 3) {
                                 angles.sort()
-                                angles[angles.size / 2]
+                                val trim = if (angles.size >= 6) angles.size / 5 else 0
+                                val core = angles.subList(trim, angles.size - trim)
+                                if (core.isNotEmpty()) core.average().toFloat() else angles[angles.size / 2]
                             } else {
                                 0f
                             }
-                            if (cont.isActive) cont.resume(median)
+                            if (cont.isActive) cont.resume(robustAngle)
                         }
                         .addOnFailureListener {
                             if (cont.isActive) cont.resume(0f)

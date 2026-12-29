@@ -349,46 +349,56 @@ internal object FlatbedFallbackEngine {
         return (linX + edge.nx * d) to (linY + edge.ny * d)
     }
 
-    //eng Fast projection-profile deskew angle estimator (±6.0 deg, ~12ms on 260px subsample).
+    // High-precision coarse-to-fine projection-profile deskew estimator (±8.0 deg, 0.1 deg step, full pixel coverage).
     private fun estimateTextSkewDeg(srcPixels: IntArray, w: Int, h: Int): Float {
         if (w < 80 || h < 80) return 0f
-        val scale = min(1f, 240f / max(w, h))
-        val pw = max(48, (w * scale).roundToInt())
-        val ph = max(48, (h * scale).roundToInt())
-        val edgeMap = FloatArray(pw * ph)
-        var sumE = 0f
-        for (y in 1 until ph - 1) {
+        val scale = min(1f, 360f / max(w, h))
+        val pw = max(64, (w * scale).roundToInt())
+        val ph = max(64, (h * scale).roundToInt())
+        val marginX = max(2, (pw * 0.04f).toInt())
+        val marginY = max(2, (ph * 0.04f).toInt())
+
+        val luma = IntArray(pw * ph)
+        for (y in 0 until ph) {
             val sy = (y * h) / ph
-            val syNext = min(h - 1, ((y + 1) * h) / ph)
+            val sRow = sy * w
             val row = y * pw
-            for (x in 1 until pw - 1) {
+            for (x in 0 until pw) {
                 val sx = (x * w) / pw
-                val c = srcPixels[sy * w + sx]
-                val cn = srcPixels[syNext * w + sx]
-                val l = (((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
-                val ln = (((cn shr 16) and 0xFF) * 77 + ((cn shr 8) and 0xFF) * 150 + (cn and 0xFF) * 29) shr 8
-                val e = max(0, abs(l - ln) - 10).toFloat()
-                edgeMap[row + x] = e
-                sumE += e
+                val c = srcPixels[sRow + sx]
+                luma[row + x] = (((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
             }
         }
-        if (sumE < pw * ph * 0.8f) return 0f
+
+        val edgeMap = FloatArray(pw * ph)
+        val vEdgeMap = FloatArray(pw * ph)
+        var sumE = 0f
+        var sumVE = 0f
+        for (y in marginY until ph - marginY - 1) {
+            val row = y * pw
+            for (x in marginX until pw - marginX - 1) {
+                val l = luma[row + x]
+                val he = max(0, abs(l - luma[row + pw + x]) - 8).toFloat()
+                val ve = max(0, abs(l - luma[row + x + 1]) - 9).toFloat()
+                edgeMap[row + x] = he
+                vEdgeMap[row + x] = ve
+                sumE += he
+                sumVE += ve
+            }
+        }
+        if (sumE < pw * ph * 0.65f) return 0f
 
         val cx = pw * 0.5f
         val cy = ph * 0.5f
         val rowHist = FloatArray(ph)
-        var bestAngle = 0f
-        var bestScore = -1f
-        var zeroScore = -1f
 
-        var deg = -5.5f
-        while (deg <= 5.51f) {
+        fun scoreHorizontal(deg: Float): Float {
             val rad = deg * PI.toFloat() / 180f
             val tanA = kotlin.math.tan(rad)
             rowHist.fill(0f)
-            for (y in 2 until ph - 2) {
+            for (y in marginY until ph - marginY - 1) {
                 val rOff = y * pw
-                for (x in 2 until pw - 2 step 2) {
+                for (x in marginX until pw - marginX - 1) {
                     val v = edgeMap[rOff + x]
                     if (v <= 0f) continue
                     val ry = (y + (x - cx) * tanA).roundToInt()
@@ -400,46 +410,48 @@ internal object FlatbedFallbackEngine {
                 val hVal = rowHist[i]
                 variance += hVal * hVal
             }
-            if (abs(deg) < 0.05f) zeroScore = variance
-            if (variance > bestScore) {
-                bestScore = variance
-                bestAngle = deg
-            }
-            deg += 0.25f
-        }
-        // Also check vertical ruled/table margin lines (helps handwritten pages with curved baselines)
-        val vEdgeMap = FloatArray(pw * ph)
-        var sumVE = 0f
-        for (y in 2 until ph - 2) {
-            val sy = (y * h) / ph
-            val row = y * pw
-            for (x in 2 until pw - 2) {
-                val sx = (x * w) / pw
-                val sxNext = min(w - 1, ((x + 1) * w) / pw)
-                val c = srcPixels[sy * w + sx]
-                val cn = srcPixels[sy * w + sxNext]
-                val l = (((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
-                val ln = (((cn shr 16) and 0xFF) * 77 + ((cn shr 8) and 0xFF) * 150 + (cn and 0xFF) * 29) shr 8
-                val e = max(0, abs(l - ln) - 12).toFloat()
-                vEdgeMap[row + x] = e
-                sumVE += e
-            }
+            return variance
         }
 
+        val zeroScore = scoreHorizontal(0f)
+        var bestAngle = 0f
+        var bestScore = zeroScore
+        var deg = -8.0f
+        while (deg <= 8.01f) {
+            val sc = scoreHorizontal(deg)
+            if (sc > bestScore) {
+                bestScore = sc
+                bestAngle = deg
+            }
+            deg += 0.5f
+        }
+        val hCenter = bestAngle
+        var fDeg = hCenter - 0.7f
+        while (fDeg <= hCenter + 0.71f) {
+            if (abs(fDeg) <= 8.2f) {
+                val sc = scoreHorizontal(fDeg)
+                if (sc > bestScore) {
+                    bestScore = sc
+                    bestAngle = fDeg
+                }
+            }
+            fDeg += 0.1f
+        }
+
+        // Also score vertical ruled/table margin lines (stabilizes handwritten pages with curved baselines)
         val colHist = FloatArray(pw)
         var bestVAngle = 0f
         var bestVScore = -1f
         var zeroVScore = -1f
-        if (sumVE > pw * ph * 0.45f) {
-            var vDeg = -5.5f
-            while (vDeg <= 5.51f) {
+        if (sumVE > pw * ph * 0.40f) {
+            fun scoreVertical(vDeg: Float): Float {
                 val rad = vDeg * PI.toFloat() / 180f
                 val tanA = kotlin.math.tan(rad)
                 colHist.fill(0f)
-                for (y in 2 until ph - 2 step 2) {
+                for (y in marginY until ph - marginY - 1) {
                     val rOff = y * pw
                     val dy = y - cy
-                    for (x in 2 until pw - 2) {
+                    for (x in marginX until pw - marginX - 1) {
                         val v = vEdgeMap[rOff + x]
                         if (v <= 0f) continue
                         val rx = (x - dy * tanA).roundToInt()
@@ -451,19 +463,37 @@ internal object FlatbedFallbackEngine {
                     val hVal = colHist[i]
                     variance += hVal * hVal
                 }
-                if (abs(vDeg) < 0.05f) zeroVScore = variance
-                if (variance > bestVScore) {
-                    bestVScore = variance
+                return variance
+            }
+            zeroVScore = scoreVertical(0f)
+            bestVScore = zeroVScore
+            var vDeg = -8.0f
+            while (vDeg <= 8.01f) {
+                val sc = scoreVertical(vDeg)
+                if (sc > bestVScore) {
+                    bestVScore = sc
                     bestVAngle = vDeg
                 }
-                vDeg += 0.25f
+                vDeg += 0.5f
+            }
+            val vCenter = bestVAngle
+            var vfDeg = vCenter - 0.7f
+            while (vfDeg <= vCenter + 0.71f) {
+                if (abs(vfDeg) <= 8.2f) {
+                    val sc = scoreVertical(vfDeg)
+                    if (sc > bestVScore) {
+                        bestVScore = sc
+                        bestVAngle = vfDeg
+                    }
+                }
+                vfDeg += 0.1f
             }
         }
 
-        val hValid = zeroScore > 0f && bestScore > zeroScore * 1.045f && abs(bestAngle) >= 0.35f
-        val vValid = zeroVScore > 0f && bestVScore > zeroVScore * 1.08f && abs(bestVAngle) >= 0.35f
+        val hValid = zeroScore > 0f && bestScore > zeroScore * 1.045f && abs(bestAngle) >= 0.30f
+        val vValid = zeroVScore > 0f && bestVScore > zeroVScore * 1.08f && abs(bestVAngle) >= 0.30f
 
-        // Note: return bestAngle directly so rad = -skewDeg matches warpAndFilter inverse sampling direction.
+        // Return bestAngle directly so rad = -skewDeg matches warpRegionToPixels inverse sampling direction.
         return when {
             hValid && vValid && bestAngle * bestVAngle > 0f -> (bestAngle * 0.6f + bestVAngle * 0.4f)
             hValid -> bestAngle
@@ -642,13 +672,13 @@ internal object FlatbedFallbackEngine {
         var skewDeg = manualSkewDeg
         if (abs(skewDeg) < 0.05f && abs(ocrSkewHintDeg) >= 0.1f) {
             skewDeg = ocrSkewHintDeg
-        } else if (flatbedDewarp && dewarpMode != DewarpMode.PLANAR && abs(manualSkewDeg) < 0.05f && filterCode != 0 && filterCode != 6) {
-            // Sample coarse warped preview only if perspective is near full frame or mildly tilted
+        } else if (flatbedDewarp && dewarpMode != DewarpMode.PLANAR && abs(manualSkewDeg) < 0.05f && filterCode != 0) {
+            // Enable auto-deskew for both display filters and OCR natural renders (filterCode == 6)
             val est = if (h == null) {
                 estimateTextSkewDeg(srcPixels, sw, sh)
             } else {
-                val pw = 240
-                val ph = max(120, ((240f * outH) / max(1, outW)).roundToInt())
+                val pw = 320
+                val ph = max(160, ((320f * outH) / max(1, outW)).roundToInt())
                 val preview = IntArray(pw * ph)
                 val pInvW = 1f / (pw - 1)
                 val pInvH = 1f / (ph - 1)
@@ -731,11 +761,11 @@ internal object FlatbedFallbackEngine {
                             fx += dX * swMax
                             fy += dY * shMax
                         }
-                        // Torn/outside frame pixels cleanly blend/pad white paper edge
+                        // Torn/outside frame pixels cleanly pad white paper edge; interior uses anti-ringing Catmull-Rom bicubic
                         if (fx < -0.5f || fx > swMax + 0.5f || fy < -0.5f || fy > shMax + 0.5f) {
                             dstPixels[rowOffset + x] = Color.WHITE
                         } else {
-                            dstPixels[rowOffset + x] = sampleBilinearFast(srcPixels, sw, sh, fx, fy)
+                            dstPixels[rowOffset + x] = sampleBicubicAntiRing(srcPixels, sw, sh, fx, fy)
                         }
                     }
                 }
@@ -751,7 +781,7 @@ internal object FlatbedFallbackEngine {
                         val u = x * invW
                         val fx = (lx + (rx - lx) * u) * swMax
                         val fy = (ly + (ry - ly) * u) * shMax
-                        dstPixels[rowOffset + x] = sampleBilinearFast(srcPixels, sw, sh, fx, fy)
+                        dstPixels[rowOffset + x] = sampleBicubicAntiRing(srcPixels, sw, sh, fx, fy)
                     }
                 }
             }
@@ -1058,6 +1088,10 @@ internal object FlatbedFallbackEngine {
         val bgG = bg.g
         val bgB = bg.b
 
+        // Compact 1-byte-per-pixel local mean luma field for noise-gated local ink contrast & glare stroke protection
+        val lceRadius = (min(width, height) / 110).coerceIn(6, 14)
+        val localMeanLuma = buildLocalMeanLumaByte(pixels, width, height, lceRadius)
+
         parallelRows(height) { startY, endY ->
             for (y in startY until endY) {
                 val fy = y * yScale
@@ -1093,24 +1127,35 @@ internal object FlatbedFallbackEngine {
                     val normLuma = 0.299f * nr + 0.587f * ng + 0.114f * nb
                     val normChroma = max(nr, max(ng, nb)) - min(nr, min(ng, nb))
 
-                    var outR: Float
-                    var outG: Float
-                    var outB: Float
+                    // Noise-gated local stroke contrast boosts faded pen/pencil digits without amplifying flat paper noise
+                    val rawLumaByte = (((rRaw.toInt() * 77 + gRaw.toInt() * 150 + bRaw.toInt() * 29) shr 8)).toFloat()
+                    val strokeDeficit = (localMeanLuma[row + x].toInt() and 0xFF).toFloat() - rawLumaByte
+                    var lceNr = nr
+                    var lceNg = ng
+                    var lceNb = nb
+                    if (strokeDeficit > 4.2f) {
+                        val pull = ((strokeDeficit - 4.2f) * 0.48f).coerceIn(0f, 36f)
+                        val denomL = max(48f, (localMeanLuma[row + x].toInt() and 0xFF).toFloat())
+                        val lceScale = (1f - pull / denomL).coerceIn(0.52f, 1f)
+                        lceNr *= lceScale
+                        lceNg *= lceScale
+                        lceNb *= lceScale
+                    }
 
-                    // Smooth paper-white ramp preserves faded handwritten strokes in bright glare corners
+                    // Smooth paper-white ramp with stroke protection preserves faded handwriting in bright glare corners
                     val linL = ((normLuma - inkBlackPoint) * invRange).coerceIn(0f, 1f)
                     val curvedL = if (gA <= 0.01f) linL else (linL * linL * gA + linL * gB).coerceIn(0f, 1f)
                     val lumaGain = if (normLuma > 0.02f) curvedL / normLuma else 0f
 
                     // Blend luminance-scaled color with channel-stretched color so blue pens/red seals retain vivid chroma
-                    val sr = ((nr - inkBlackPoint * 0.65f) * (1f / max(0.25f, paperLift - inkBlackPoint * 0.65f))).coerceIn(0f, 1f)
-                    val sg = ((ng - inkBlackPoint * 0.65f) * (1f / max(0.25f, paperLift - inkBlackPoint * 0.65f))).coerceIn(0f, 1f)
-                    val sb = ((nb - inkBlackPoint * 0.65f) * (1f / max(0.25f, paperLift - inkBlackPoint * 0.65f))).coerceIn(0f, 1f)
+                    val sr = ((lceNr - inkBlackPoint * 0.65f) * (1f / max(0.25f, paperLift - inkBlackPoint * 0.65f))).coerceIn(0f, 1f)
+                    val sg = ((lceNg - inkBlackPoint * 0.65f) * (1f / max(0.25f, paperLift - inkBlackPoint * 0.65f))).coerceIn(0f, 1f)
+                    val sb = ((lceNb - inkBlackPoint * 0.65f) * (1f / max(0.25f, paperLift - inkBlackPoint * 0.65f))).coerceIn(0f, 1f)
                     val colorMix = (normChroma * 4.5f).coerceIn(0f, 1f)
 
-                    outR = ((nr * lumaGain) * (1f - colorMix) + sr * colorMix) * 255f
-                    outG = ((ng * lumaGain) * (1f - colorMix) + sg * colorMix) * 255f
-                    outB = ((nb * lumaGain) * (1f - colorMix) + sb * colorMix) * 255f
+                    var outR = ((lceNr * lumaGain) * (1f - colorMix) + sr * colorMix) * 255f
+                    var outG = ((lceNg * lumaGain) * (1f - colorMix) + sg * colorMix) * 255f
+                    var outB = ((lceNb * lumaGain) * (1f - colorMix) + sb * colorMix) * 255f
 
                     if (monochrome) {
                         val ml = 0.299f * outR + 0.587f * outG + 0.114f * outB
@@ -1122,9 +1167,10 @@ internal object FlatbedFallbackEngine {
                         outB = ml + (outB - ml) * saturationBoost
                     }
 
-                    if (normLuma >= paperLift && normChroma < 0.14f) {
+                    val strokeProtect = (1f - (strokeDeficit - 5.0f) / 12.0f).coerceIn(0f, 1f)
+                    if (normLuma >= paperLift && normChroma < 0.14f && strokeProtect > 0.01f) {
                         val t = ((normLuma - paperLift) / 0.055f).coerceIn(0f, 1f)
-                        val whiteBlend = t * t * (3f - 2f * t)
+                        val whiteBlend = t * t * (3f - 2f * t) * strokeProtect
                         outR += (255f - outR) * whiteBlend
                         outG += (255f - outG) * whiteBlend
                         outB += (255f - outB) * whiteBlend
@@ -1366,9 +1412,13 @@ internal object FlatbedFallbackEngine {
                     val dg = cg - bg
                     val db = cb - bb
                     if (abs(dr) + abs(dg) + abs(db) >= thresh3) {
-                        val nr = (cr + ((dr * amountFp) shr 8)).coerceIn(0, 255)
-                        val ng = (cg + ((dg * amountFp) shr 8)).coerceIn(0, 255)
-                        val nb = (cb + ((db * amountFp) shr 8)).coerceIn(0, 255)
+                        // Clamp sharpening delta to prevent glowing white halos around dark text strokes
+                        val deltaR = ((dr * amountFp) shr 8).coerceIn(-28, 28)
+                        val deltaG = ((dg * amountFp) shr 8).coerceIn(-28, 28)
+                        val deltaB = ((db * amountFp) shr 8).coerceIn(-28, 28)
+                        val nr = (cr + deltaR).coerceIn(0, 255)
+                        val ng = (cg + deltaG).coerceIn(0, 255)
+                        val nb = (cb + deltaB).coerceIn(0, 255)
                         pixels[outRow + x] = (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
                     }
                 }
@@ -1449,10 +1499,11 @@ internal object FlatbedFallbackEngine {
 
         val mask = BooleanArray(w * h) { score[it] >= thresh }
         // Find extreme diagonal sums (TL = min x+y, TR = max x-y, BR = max x+y, BL = min x-y) on clean interior-connected foreground
-        var tlX = 0; var tlY = 0; var minSum = Int.MAX_VALUE
-        var brX = w - 1; var brY = h - 1; var maxSum = Int.MIN_VALUE
-        var trX = w - 1; var trY = 0; var maxDiff = Int.MIN_VALUE
-        var blX = 0; var blY = h - 1; var minDiff = Int.MAX_VALUE
+        // Require solid 8-neighbor density (>=5) so stray bright table specks cannot hijack paper corners
+        val minSumPts = IntArray(4); val minSumVals = IntArray(4) { Int.MAX_VALUE }
+        val maxSumPts = IntArray(4); val maxSumVals = IntArray(4) { Int.MIN_VALUE }
+        val maxDiffPts = IntArray(4); val maxDiffVals = IntArray(4) { Int.MIN_VALUE }
+        val minDiffPts = IntArray(4); val minDiffVals = IntArray(4) { Int.MAX_VALUE }
         var fgCount = 0
 
         for (y in 1 until h - 1) {
@@ -1460,26 +1511,71 @@ internal object FlatbedFallbackEngine {
             for (x in 1 until w - 1) {
                 val i = row + x
                 if (!mask[i]) continue
-                // Require at least 2 orthogonal neighbors to suppress isolated desk glint speckles
                 var nbrs = 0
                 if (mask[i - 1]) nbrs++
                 if (mask[i + 1]) nbrs++
                 if (mask[i - w]) nbrs++
                 if (mask[i + w]) nbrs++
-                if (nbrs < 2) continue
+                if (mask[i - w - 1]) nbrs++
+                if (mask[i - w + 1]) nbrs++
+                if (mask[i + w - 1]) nbrs++
+                if (mask[i + w + 1]) nbrs++
+                if (nbrs < 5) continue
 
                 fgCount++
                 val s = x + y
                 val d = x - y
-                if (s < minSum) { minSum = s; tlX = x; tlY = y }
-                if (s > maxSum) { maxSum = s; brX = x; brY = y }
-                if (d > maxDiff) { maxDiff = d; trX = x; trY = y }
-                if (d < minDiff) { minDiff = d; blX = x; blY = y }
+                if (s < minSumVals[3]) {
+                    var pos = 3
+                    while (pos > 0 && s < minSumVals[pos - 1]) {
+                        minSumVals[pos] = minSumVals[pos - 1]
+                        minSumPts[pos] = minSumPts[pos - 1]
+                        pos--
+                    }
+                    minSumVals[pos] = s; minSumPts[pos] = i
+                }
+                if (s > maxSumVals[3]) {
+                    var pos = 3
+                    while (pos > 0 && s > maxSumVals[pos - 1]) {
+                        maxSumVals[pos] = maxSumVals[pos - 1]
+                        maxSumPts[pos] = maxSumPts[pos - 1]
+                        pos--
+                    }
+                    maxSumVals[pos] = s; maxSumPts[pos] = i
+                }
+                if (d > maxDiffVals[3]) {
+                    var pos = 3
+                    while (pos > 0 && d > maxDiffVals[pos - 1]) {
+                        maxDiffVals[pos] = maxDiffVals[pos - 1]
+                        maxDiffPts[pos] = maxDiffPts[pos - 1]
+                        pos--
+                    }
+                    maxDiffVals[pos] = d; maxDiffPts[pos] = i
+                }
+                if (d < minDiffVals[3]) {
+                    var pos = 3
+                    while (pos > 0 && d < minDiffVals[pos - 1]) {
+                        minDiffVals[pos] = minDiffVals[pos - 1]
+                        minDiffPts[pos] = minDiffPts[pos - 1]
+                        pos--
+                    }
+                    minDiffVals[pos] = d; minDiffPts[pos] = i
+                }
             }
         }
-
+        val pick = if (fgCount > 24) 2 else 0
+        val minSum = minSumVals[pick]
+        val maxSum = maxSumVals[pick]
+        val maxDiff = maxDiffVals[pick]
+        val minDiff = minDiffVals[pick]
         val coverage = fgCount.toFloat() / max(1, w * h)
-        if (coverage < 0.14f || coverage > 0.96f) return EdgeMesh.default8Point()
+        if (coverage < 0.14f || coverage > 0.96f || minSum == Int.MAX_VALUE || maxSum == Int.MIN_VALUE || maxDiff == Int.MIN_VALUE || minDiff == Int.MIN_VALUE) {
+            return EdgeMesh.default8Point()
+        }
+        val tlX = minSumPts[pick] % w; val tlY = minSumPts[pick] / w
+        val brX = maxSumPts[pick] % w; val brY = maxSumPts[pick] / w
+        val trX = maxDiffPts[pick] % w; val trY = maxDiffPts[pick] / w
+        val blX = minDiffPts[pick] % w; val blY = minDiffPts[pick] / w
 
         val nTl = NormPoint(x = (tlX.toFloat() / (w - 1)).coerceIn(0.008f, 0.45f), y = (tlY.toFloat() / (h - 1)).coerceIn(0.008f, 0.45f))
         val nTr = NormPoint(x = (trX.toFloat() / (w - 1)).coerceIn(0.55f, 0.992f), y = (trY.toFloat() / (h - 1)).coerceIn(0.008f, 0.45f))
@@ -1518,7 +1614,6 @@ internal object FlatbedFallbackEngine {
             val nx = -vy / len
             val ny = vx / len
 
-            val samples = 11
             val traced = ArrayList<NormPoint>(3)
             var maxPerpDev = 0f
             for (k in listOf(0.25f, 0.50f, 0.75f)) {
@@ -1760,6 +1855,132 @@ internal object FlatbedFallbackEngine {
             ((p01 shr 8) and 0xFF) * w01 + ((p11 shr 8) and 0xFF) * w11) shr 16).coerceIn(0, 255)
         val b = (((p00 and 0xFF) * w00 + (p10 and 0xFF) * w10 +
             (p01 and 0xFF) * w01 + (p11 and 0xFF) * w11) shr 16).coerceIn(0, 255)
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    // Separable sliding-window local mean luma packed into a compact ByteArray (~1 byte/pixel).
+    private fun buildLocalMeanLumaByte(pixels: IntArray, width: Int, height: Int, radius: Int): ByteArray {
+        val total = width * height
+        val rawL = ByteArray(total)
+        val horiz = ByteArray(total)
+        for (i in 0 until total) {
+            val c = pixels[i]
+            rawL[i] = ((((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8).toByte()
+        }
+        parallelRows(height) { startY, endY ->
+            for (y in startY until endY) {
+                val row = y * width
+                var sum = 0
+                val initR = min(width - 1, radius)
+                for (x in 0..initR) sum += rawL[row + x].toInt() and 0xFF
+                for (x in 0 until width) {
+                    if (x > 0) {
+                        val addX = x + radius
+                        if (addX < width) sum += rawL[row + addX].toInt() and 0xFF
+                        val remX = x - radius - 1
+                        if (remX >= 0) sum -= rawL[row + remX].toInt() and 0xFF
+                    }
+                    val x0 = max(0, x - radius)
+                    val x1 = min(width - 1, x + radius)
+                    horiz[row + x] = (sum / (x1 - x0 + 1)).coerceIn(0, 255).toByte()
+                }
+            }
+        }
+        val out = ByteArray(total)
+        val colSum = IntArray(width)
+        val initB = min(height - 1, radius)
+        for (y in 0..initB) {
+            val rOff = y * width
+            for (x in 0 until width) colSum[x] += horiz[rOff + x].toInt() and 0xFF
+        }
+        for (y in 0 until height) {
+            val y0 = max(0, y - radius)
+            val y1 = min(height - 1, y + radius)
+            val winH = y1 - y0 + 1
+            val rOff = y * width
+            for (x in 0 until width) {
+                out[rOff + x] = (colSum[x] / winH).coerceIn(0, 255).toByte()
+            }
+            if (y + 1 < height) {
+                val remY = y - radius
+                if (remY >= 0) {
+                    val remOff = remY * width
+                    for (x in 0 until width) colSum[x] -= horiz[remOff + x].toInt() and 0xFF
+                }
+                val addY = y + 1 + radius
+                if (addY < height) {
+                    val addOff = addY * width
+                    for (x in 0 until width) colSum[x] += horiz[addOff + x].toInt() and 0xFF
+                }
+            }
+        }
+        return out
+    }
+
+    // Anti-ringing 4x4 Catmull-Rom bicubic sampler: sharpens fine digits/handwriting with zero halo overshoot.
+    private fun sampleBicubicAntiRing(pixels: IntArray, w: Int, h: Int, fx: Float, fy: Float): Int {
+        val maxX = w - 1
+        val maxY = h - 1
+        val cx = fx.coerceIn(0f, maxX.toFloat())
+        val cy = fy.coerceIn(0f, maxY.toFloat())
+        val ix = cx.toInt()
+        val iy = cy.toInt()
+        if (ix <= 0 || ix >= maxX - 1 || iy <= 0 || iy >= maxY - 1) {
+            return sampleBilinearFast(pixels, w, h, cx, cy)
+        }
+        val tx = cx - ix
+        val ty = cy - iy
+
+        fun catmullRomWeight(dRaw: Float): Float {
+            val d = abs(dRaw)
+            return when {
+                d <= 1f -> (1.5f * d - 2.5f) * d * d + 1f
+                d < 2f -> ((-0.5f * d + 2.5f) * d - 4f) * d + 2f
+                else -> 0f
+            }
+        }
+
+        val wx0 = catmullRomWeight(tx + 1f)
+        val wx1 = catmullRomWeight(tx)
+        val wx2 = catmullRomWeight(tx - 1f)
+        val wx3 = catmullRomWeight(tx - 2f)
+        val wy0 = catmullRomWeight(ty + 1f)
+        val wy1 = catmullRomWeight(ty)
+        val wy2 = catmullRomWeight(ty - 1f)
+        val wy3 = catmullRomWeight(ty - 2f)
+
+        var rAcc = 0f; var gAcc = 0f; var bAcc = 0f
+        var minR = 255; var maxR = 0
+        var minG = 255; var maxG = 0
+        var minB = 255; var maxB = 0
+
+        for (j in -1..2) {
+            val wy = when (j) { -1 -> wy0; 0 -> wy1; 1 -> wy2; else -> wy3 }
+            val rOff = (iy + j) * w
+            var rRow = 0f; var gRow = 0f; var bRow = 0f
+            for (i in -1..2) {
+                val wx = when (i) { -1 -> wx0; 0 -> wx1; 1 -> wx2; else -> wx3 }
+                val p = pixels[rOff + ix + i]
+                val pr = (p shr 16) and 0xFF
+                val pg = (p shr 8) and 0xFF
+                val pb = p and 0xFF
+                if (j in 0..1 && i in 0..1) {
+                    if (pr < minR) minR = pr; if (pr > maxR) maxR = pr
+                    if (pg < minG) minG = pg; if (pg > maxG) maxG = pg
+                    if (pb < minB) minB = pb; if (pb > maxB) maxB = pb
+                }
+                rRow += pr * wx
+                gRow += pg * wx
+                bRow += pb * wx
+            }
+            rAcc += rRow * wy
+            gAcc += gRow * wy
+            bAcc += bRow * wy
+        }
+
+        val r = rAcc.roundToInt().coerceIn(minR, maxR).coerceIn(0, 255)
+        val g = gAcc.roundToInt().coerceIn(minG, maxG).coerceIn(0, 255)
+        val b = bAcc.roundToInt().coerceIn(minB, maxB).coerceIn(0, 255)
         return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
     }
 }

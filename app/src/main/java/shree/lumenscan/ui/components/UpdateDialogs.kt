@@ -27,6 +27,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,6 +41,7 @@ import shree.lumenscan.ui.theme.LocalGlossPalette
 import shree.lumenscan.ui.theme.LumenAmber
 import shree.lumenscan.ui.theme.LumenEmerald
 import shree.lumenscan.ui.theme.embeddedWell
+import shree.lumenscan.utils.AppUpdateManager
 import shree.lumenscan.utils.PdfUtils
 import shree.lumenscan.utils.ReleaseUpdateInfo
 
@@ -54,7 +56,14 @@ fun UpdateAvailableDialog(
 ) {
     val palette = LocalGlossPalette.current
     val badgeColor = if (info.isBeta) LumenAmber else LumenEmerald
-    val badgeLabel = if (info.isBeta) "BETA" else "STABLE"
+    val badgeLabel = when {
+        info.tagName.contains("testing", ignoreCase = true) -> "TESTING"
+        info.isBeta -> "BETA"
+        else -> "STABLE"
+    }
+    val formattedNotes = remember(info.notes) {
+        AppUpdateManager.formatReleaseNotesForDisplay(info.notes)
+    }
 
     Dialog(onDismissRequest = onDismissLater) {
         GlossPanel(
@@ -133,7 +142,7 @@ fun UpdateAvailableDialog(
                     }
                 }
 
-                if (info.notes.isNotBlank()) {
+                if (formattedNotes.isNotBlank()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -142,7 +151,7 @@ fun UpdateAvailableDialog(
                             .padding(10.dp)
                     ) {
                         Text(
-                            text = info.notes,
+                            text = formattedNotes,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.verticalScroll(rememberScrollState())
