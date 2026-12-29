@@ -12,6 +12,7 @@ import java.util.WeakHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -57,7 +58,7 @@ internal object FlatbedFallbackEngine {
         }
         val latch = CountDownLatch(bands)
         val rowsPerBand = (totalRows + bands - 1) / bands
-        var firstError: Throwable? = null
+        val firstError = AtomicReference<Throwable?>(null)
         for (b in 0 until bands) {
             val startY = b * rowsPerBand
             val endY = min(totalRows, startY + rowsPerBand)
@@ -69,7 +70,7 @@ internal object FlatbedFallbackEngine {
                 try {
                     task(startY, endY)
                 } catch (t: Throwable) {
-                    firstError = t
+                    firstError.compareAndSet(null, t)
                 } finally {
                     latch.countDown()
                 }
@@ -80,7 +81,7 @@ internal object FlatbedFallbackEngine {
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
-        firstError?.let { throw it }
+        firstError.get()?.let { throw it }
     }
 
     //eng Builds a compact <=280px EdgeSnapField safely off the Main thread for zero-jank Crop handle snapping.
@@ -529,46 +530,66 @@ internal object FlatbedFallbackEngine {
         val br = corners[2]
         val bl = corners[3]
 
-        val topW = hypot((tr.x - tl.x) * sw, (tr.y - tl.y) * sh)
-        val botW = hypot((br.x - bl.x) * sw, (br.y - bl.y) * sh)
-        val leftH = hypot((bl.x - tl.x) * sw, (bl.y - tl.y) * sh)
-        val rightH = hypot((br.x - tr.x) * sw, (br.y - tr.y) * sh)
-
-        var outW = max(320, ((topW + botW) * 0.5f).roundToInt())
-        var outH = max(320, ((leftH + rightH) * 0.5f).roundToInt())
         val safeMaxDim = maxOutputDim.coerceIn(160, 2600)
-        val scale = min(1f, safeMaxDim.toFloat() / max(outW, outH))
-        outW = max(160, (outW * scale).roundToInt())
-        outH = max(160, (outH * scale).roundToInt())
+        // Guard against full 12-50MP bitmaps allocating gigantic IntArray(sw * sh) on the Java heap
+        val maxSrcDim = max(safeMaxDim, 2600)
+        val longestSrc = max(sw, sh)
+        val workingSrc = if (longestSrc > maxSrcDim) {
+            val s = maxSrcDim.toFloat() / longestSrc.toFloat()
+            val rw = max(16, (sw * s).roundToInt())
+            val rh = max(16, (sh * s).roundToInt())
+            Bitmap.createScaledBitmap(source, rw, rh, true)
+        } else {
+            source
+        }
+        return try {
+            val wsw = workingSrc.width
+            val wsh = workingSrc.height
 
-        val dstPixels = warpRegionToPixels(
-            source = source,
-            sw = sw,
-            sh = sh,
-            mesh = mesh,
-            corners = corners,
-            outW = outW,
-            outH = outH,
-            filterCode = filterCode,
-            flatbedDewarp = flatbedDewarp,
-            dewarpMode = dewarpMode,
-            ocrSkewHintDeg = ocrSkewHintDeg,
-            manualSkewDeg = manualSkewDeg
-        )
+            val topW = hypot((tr.x - tl.x) * wsw, (tr.y - tl.y) * wsh)
+            val botW = hypot((br.x - bl.x) * wsw, (br.y - bl.y) * wsh)
+            val leftH = hypot((bl.x - tl.x) * wsw, (bl.y - tl.y) * wsh)
+            val rightH = hypot((br.x - tr.x) * wsw, (br.y - tr.y) * wsh)
 
-        applyFlatbedPipeline(
-            pixels = dstPixels,
-            width = outW,
-            height = outH,
-            filterCode = filterCode,
-            brightness = brightness,
-            contrast = contrast,
-            sharpness = sharpness
-        )
+            var outW = max(320, ((topW + botW) * 0.5f).roundToInt())
+            var outH = max(320, ((leftH + rightH) * 0.5f).roundToInt())
+            val scale = min(1f, safeMaxDim.toFloat() / max(outW, outH))
+            outW = max(160, (outW * scale).roundToInt())
+            outH = max(160, (outH * scale).roundToInt())
 
-        val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        out.setPixels(dstPixels, 0, outW, 0, 0, outW, outH)
-        return out
+            val dstPixels = warpRegionToPixels(
+                source = workingSrc,
+                sw = wsw,
+                sh = wsh,
+                mesh = mesh,
+                corners = corners,
+                outW = outW,
+                outH = outH,
+                filterCode = filterCode,
+                flatbedDewarp = flatbedDewarp,
+                dewarpMode = dewarpMode,
+                ocrSkewHintDeg = ocrSkewHintDeg,
+                manualSkewDeg = manualSkewDeg
+            )
+
+            applyFlatbedPipeline(
+                pixels = dstPixels,
+                width = outW,
+                height = outH,
+                filterCode = filterCode,
+                brightness = brightness,
+                contrast = contrast,
+                sharpness = sharpness
+            )
+
+            val out = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            out.setPixels(dstPixels, 0, outW, 0, 0, outW, outH)
+            out
+        } finally {
+            if (workingSrc !== source && !workingSrc.isRecycled) {
+                workingSrc.recycle()
+            }
+        }
     }
 
     //eng Scoped helper so srcPixels goes out of scope right after warping, saving 25-40 MB before filtering runs.
@@ -1393,10 +1414,11 @@ internal object FlatbedFallbackEngine {
                     }
                     val x0 = max(0, x - radius)
                     val x1 = min(width - 1, x + radius)
-                    val invCount = 1f / (winH * (x1 - x0 + 1))
-                    val mean = winSum.toFloat() * invCount
-                    val variance = max(0f, winSq.toFloat() * invCount - mean * mean)
-                    val stdDev = sqrt(variance)
+                    val invCount = 1.0 / (winH * (x1 - x0 + 1)).toDouble()
+                    val meanD = winSum.toDouble() * invCount
+                    val varianceD = max(0.0, winSq.toDouble() * invCount - meanD * meanD)
+                    val mean = meanD.toFloat()
+                    val stdDev = sqrt(varianceD).toFloat()
                     val thresh = mean * (1f + kDiv128 * stdDev - k) + bias
                     val v = lumaBytes[pRow + x].toInt() and 0xFF
 

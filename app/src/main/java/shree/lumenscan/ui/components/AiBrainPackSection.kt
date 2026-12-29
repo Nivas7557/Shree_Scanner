@@ -461,9 +461,10 @@ fun AiBrainPackSection(
                 }
 
                 // Installed hash line
-                if (isInstalled && !state?.sha256Short.isNullOrBlank()) {
+                val installedState = state
+                if (isInstalled && installedState != null && installedState.sha256Short.isNotBlank()) {
                     Text(
-                        text = "${catalog.formatLabel} · ${AiBrainPackManager.formatSize(state!!.installedBytes)} · SHA-256 ${state.sha256Short}…",
+                        text = "${catalog.formatLabel} · ${AiBrainPackManager.formatSize(installedState.installedBytes)} · SHA-256 ${installedState.sha256Short}…",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

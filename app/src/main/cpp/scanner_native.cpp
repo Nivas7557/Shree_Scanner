@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <exception>
+#include <mutex>
 #include <queue>
 #include <thread>
 #include <utility>
@@ -58,19 +60,40 @@ void parallelForRows(int startRow, int endRow, Fn&& fn) {
     }
     std::vector<std::thread> workers;
     workers.reserve(static_cast<size_t>(numThreads - 1));
+    std::exception_ptr firstError = nullptr;
+    std::mutex errMutex;
     int chunk = total / numThreads;
     int rem = total % numThreads;
     int cur = startRow;
     for (int t = 0; t < numThreads - 1; ++t) {
         int next = cur + chunk + (t < rem ? 1 : 0);
         workers.emplace_back([&, cur, next]() {
-            fn(cur, next);
+            try {
+                fn(cur, next);
+            } catch (...) {
+                std::lock_guard<std::mutex> lock(errMutex);
+                if (!firstError) {
+                    firstError = std::current_exception();
+                }
+            }
         });
         cur = next;
     }
-    fn(cur, endRow);
+    try {
+        fn(cur, endRow);
+    } catch (...) {
+        std::lock_guard<std::mutex> lock(errMutex);
+        if (!firstError) {
+            firstError = std::current_exception();
+        }
+    }
     for (auto& w : workers) {
-        w.join();
+        if (w.joinable()) {
+            w.join();
+        }
+    }
+    if (firstError) {
+        std::rethrow_exception(firstError);
     }
 }
 
@@ -515,8 +538,16 @@ void estimateLocalPaperBg(
     int dh,
     std::vector<float>& bgLow,
     int& lw,
-    int& lh
+    int& lh,
+    int stride = 1,
+    int channelOffset = 0
 ) {
+    if (dw <= 0 || dh <= 0) {
+        lw = 16;
+        lh = 16;
+        bgLow.assign(lw * lh, 255.0f);
+        return;
+    }
     const int ds = 6;
     lw = std::max(16, dw / ds);
     lh = std::max(16, dh / ds);
@@ -526,16 +557,18 @@ void estimateLocalPaperBg(
     std::vector<float> histSamples;
     histSamples.reserve(lw * lh);
     for (int y = 0; y < lh; ++y) {
-        int sy0 = y * ds;
+        int sy0 = std::min(dh - 1, y * ds);
         int sy1 = std::min(dh, sy0 + ds);
         for (int x = 0; x < lw; ++x) {
-            int sx0 = x * ds;
+            int sx0 = std::min(dw - 1, x * ds);
             int sx1 = std::min(dw, sx0 + ds);
             float m1 = 0.0f;
             float m2 = 0.0f;
             for (int sy = sy0; sy < sy1; ++sy) {
                 for (int sx = sx0; sx < sx1; ++sx) {
-                    float v = gray[sy * dw + sx];
+                    size_t off = static_cast<size_t>(sy * dw + sx) * static_cast<size_t>(stride) +
+                        static_cast<size_t>(channelOffset);
+                    float v = gray[off];
                     if (v > m1) {
                         m2 = m1;
                         m1 = v;
@@ -2752,6 +2785,9 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
         AndroidBitmap_unlockPixels(env, srcBitmap);
         return;
     }
+    bool srcLocked = true;
+    bool dstLocked = true;
+    try {
 
     std::vector<Pt> topCtrl = unpackPoints(env, topPtsArr);
     std::vector<Pt> rightCtrl = unpackPoints(env, rightPtsArr);
@@ -2764,8 +2800,8 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
     std::vector<int> leftSegModes = unpackIntArray(env, leftSegModesArr);
 
     if (topCtrl.size() < 2 || rightCtrl.size() < 2 || bottomCtrl.size() < 2 || leftCtrl.size() < 2) {
-        AndroidBitmap_unlockPixels(env, srcBitmap);
-        AndroidBitmap_unlockPixels(env, outBitmap);
+        if (srcLocked) { AndroidBitmap_unlockPixels(env, srcBitmap); srcLocked = false; }
+        if (dstLocked) { AndroidBitmap_unlockPixels(env, outBitmap); dstLocked = false; }
         return;
     }
 
@@ -2917,7 +2953,10 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
         }
     });
     const bool anyOutOfFrame = anyOutOfFrameAtomic.load(std::memory_order_relaxed);
-    AndroidBitmap_unlockPixels(env, srcBitmap);
+    if (srcLocked) {
+        AndroidBitmap_unlockPixels(env, srcBitmap);
+        srcLocked = false;
+    }
 
     // Stage 1.5: Intelligent Paper Fill for Out-of-Frame / Torn-Corner Extensions & Deskew Slivers
     // Estimates local lighting-matched paper tone and smoothly feathers the boundary (zero edge streaks or harsh cutouts!)
@@ -3129,6 +3168,7 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
             }
         }
     }
+    std::vector<uint8_t>().swap(outOfFrameMask);
 
     // Stage 2: Preserve exact projective geometry from Stage 1 (global deskew already applied cleanly;
     // skipping non-linear 3-band parabolic shear prevents wavy text, bent tables, and double-resampling blur!)
@@ -3150,29 +3190,29 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
     int bgW = 0, bgH = 0;
 
     if (filterMode != 0) {
+        auto runWithErr = [&](std::exception_ptr& errOut, std::mutex& errMtx, auto&& task) {
+            try {
+                task();
+            } catch (...) {
+                std::lock_guard<std::mutex> lock(errMtx);
+                if (!errOut) errOut = std::current_exception();
+            }
+        };
+        std::exception_ptr stage3Err = nullptr;
+        std::mutex stage3Mtx;
         if (filterMode == 5 || filterMode == 1 || filterMode == 6) {
-            std::vector<float> planeR(dw * dh), planeG(dw * dh), planeB(dw * dh);
-            parallelForRows(0, dh, [&](int yStart, int yEnd) {
-                for (int y = yStart; y < yEnd; ++y) {
-                    int rowBase = y * dw;
-                    for (int x = 0; x < dw; ++x) {
-                        int i = rowBase + x;
-                        planeR[i] = warpedRGB[i * 3];
-                        planeG[i] = warpedRGB[i * 3 + 1];
-                        planeB[i] = warpedRGB[i * 3 + 2];
-                    }
-                }
-            });
-            int tmpWG = 0, tmpHG = 0, tmpWB = 0, tmpHB = 0;
-            std::thread tInt([&]() { buildIntegral(gray, dw, dh, integral); });
-            std::thread tBgL([&]() { estimateLocalPaperBg(gray, dw, dh, localBg, bgW, bgH); });
-            std::thread tBgR([&]() { estimateLocalPaperBg(planeR, dw, dh, localBgR, tmpWG, tmpHG); });
-            std::thread tBgG([&]() { estimateLocalPaperBg(planeG, dw, dh, localBgG, tmpWB, tmpHB); });
-            estimateLocalPaperBg(planeB, dw, dh, localBgB, tmpWB, tmpHB);
-            tInt.join();
-            tBgL.join();
-            tBgR.join();
-            tBgG.join();
+            // Read interleaved RGB directly via stride=3 to save ~200 MB peak RAM on high-MP pages
+            // and give every worker thread independent output dimension variables.
+            int tmpWR = 0, tmpHR = 0, tmpWG = 0, tmpHG = 0, tmpWB = 0, tmpHB = 0;
+            std::thread tInt([&]() { runWithErr(stage3Err, stage3Mtx, [&]() { buildIntegral(gray, dw, dh, integral); }); });
+            std::thread tBgL([&]() { runWithErr(stage3Err, stage3Mtx, [&]() { estimateLocalPaperBg(gray, dw, dh, localBg, bgW, bgH); }); });
+            std::thread tBgR([&]() { runWithErr(stage3Err, stage3Mtx, [&]() { estimateLocalPaperBg(warpedRGB, dw, dh, localBgR, tmpWR, tmpHR, 3, 0); }); });
+            std::thread tBgG([&]() { runWithErr(stage3Err, stage3Mtx, [&]() { estimateLocalPaperBg(warpedRGB, dw, dh, localBgG, tmpWG, tmpHG, 3, 1); }); });
+            runWithErr(stage3Err, stage3Mtx, [&]() { estimateLocalPaperBg(warpedRGB, dw, dh, localBgB, tmpWB, tmpHB, 3, 2); });
+            if (tInt.joinable()) tInt.join();
+            if (tBgL.joinable()) tBgL.join();
+            if (tBgR.joinable()) tBgR.join();
+            if (tBgG.joinable()) tBgG.join();
         } else if (filterMode == 2) {
             std::vector<float> graySq(dw * dh);
             parallelForRows(0, dh, [&](int yStart, int yEnd) {
@@ -3184,16 +3224,17 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                     }
                 }
             });
-            std::thread tInt([&]() { buildIntegral(gray, dw, dh, integral); });
-            std::thread tSq([&]() { buildIntegral(graySq, dw, dh, sqIntegral); });
-            estimateLocalPaperBg(gray, dw, dh, localBg, bgW, bgH);
-            tInt.join();
-            tSq.join();
+            std::thread tInt([&]() { runWithErr(stage3Err, stage3Mtx, [&]() { buildIntegral(gray, dw, dh, integral); }); });
+            std::thread tSq([&]() { runWithErr(stage3Err, stage3Mtx, [&]() { buildIntegral(graySq, dw, dh, sqIntegral); }); });
+            runWithErr(stage3Err, stage3Mtx, [&]() { estimateLocalPaperBg(gray, dw, dh, localBg, bgW, bgH); });
+            if (tInt.joinable()) tInt.join();
+            if (tSq.joinable()) tSq.join();
         } else {
-            std::thread tInt([&]() { buildIntegral(gray, dw, dh, integral); });
-            estimateLocalPaperBg(gray, dw, dh, localBg, bgW, bgH);
-            tInt.join();
+            std::thread tInt([&]() { runWithErr(stage3Err, stage3Mtx, [&]() { buildIntegral(gray, dw, dh, integral); }); });
+            runWithErr(stage3Err, stage3Mtx, [&]() { estimateLocalPaperBg(gray, dw, dh, localBg, bgW, bgH); });
+            if (tInt.joinable()) tInt.join();
         }
+        if (stage3Err) std::rethrow_exception(stage3Err);
     }
 
     int bwRadius = std::max(14, static_cast<int>(std::min(dw, dh) * 0.026f));
@@ -3502,7 +3543,19 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
         }
     });
 
-    AndroidBitmap_unlockPixels(env, outBitmap);
+    if (dstLocked) {
+        AndroidBitmap_unlockPixels(env, outBitmap);
+        dstLocked = false;
+    }
+    } catch (...) {
+        if (srcLocked) AndroidBitmap_unlockPixels(env, srcBitmap);
+        if (dstLocked) AndroidBitmap_unlockPixels(env, outBitmap);
+        jclass oomCls = env->FindClass("java/lang/OutOfMemoryError");
+        if (oomCls != nullptr) {
+            env->ThrowNew(oomCls, "Native scanner processing ran out of memory");
+            env->DeleteLocalRef(oomCls);
+        }
+    }
 }
 
 // Fast Zero-Allocation Live Camera Y-Plane Analyzer (Real-Time Tiny Neural Quad + Focus Sharpness):
@@ -3549,10 +3602,10 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeAnalyzeLiveYuv(
     double lapSum = 0.0;
     int lapCnt = 0;
     for (int ry = y0Raw + 2; ry < y1Raw - 2; ry += stepY) {
-        if ((ry + 1) * rowStride + x1Raw >= yLen) break;
-        const uint8_t* rUp = yBytes + (ry - 1) * rowStride;
-        const uint8_t* rCur = yBytes + ry * rowStride;
-        const uint8_t* rDn = yBytes + (ry + 1) * rowStride;
+        if (rowStride <= 0 || static_cast<int64_t>(ry + 1) * static_cast<int64_t>(rowStride) + x1Raw >= yLen) break;
+        const uint8_t* rUp = yBytes + static_cast<int64_t>(ry - 1) * rowStride;
+        const uint8_t* rCur = yBytes + static_cast<int64_t>(ry) * rowStride;
+        const uint8_t* rDn = yBytes + static_cast<int64_t>(ry + 1) * rowStride;
         for (int rx = x0Raw + 2; rx < x1Raw - 2; rx += stepX) {
             float lap = std::fabs(
                 4.0f * static_cast<float>(rCur[rx]) -
@@ -4762,6 +4815,9 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeEnhanceCapturedBitma
         AndroidBitmap_unlockPixels(env, srcBitmap);
         return;
     }
+    bool srcLocked = true;
+    bool dstLocked = true;
+    try {
 
     const int dw = static_cast<int>(srcInfo.width);
     const int dh = static_cast<int>(srcInfo.height);
@@ -4789,7 +4845,10 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeEnhanceCapturedBitma
             }
         }
     });
-    AndroidBitmap_unlockPixels(env, srcBitmap);
+    if (srcLocked) {
+        AndroidBitmap_unlockPixels(env, srcBitmap);
+        srcLocked = false;
+    }
 
     const float noiseSigma = estimateImageNoiseSigma(gray, dw, dh);
     denoisePreservingText(rgb, gray, dw, dh, noiseSigma, false);
@@ -4842,7 +4901,19 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeEnhanceCapturedBitma
         }
     });
 
-    AndroidBitmap_unlockPixels(env, outBitmap);
+    if (dstLocked) {
+        AndroidBitmap_unlockPixels(env, outBitmap);
+        dstLocked = false;
+    }
+    } catch (...) {
+        if (srcLocked) AndroidBitmap_unlockPixels(env, srcBitmap);
+        if (dstLocked) AndroidBitmap_unlockPixels(env, outBitmap);
+        jclass oomCls = env->FindClass("java/lang/OutOfMemoryError");
+        if (oomCls != nullptr) {
+            env->ThrowNew(oomCls, "Native capture enhancement ran out of memory");
+            env->DeleteLocalRef(oomCls);
+        }
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

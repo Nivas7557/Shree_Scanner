@@ -1,3 +1,6 @@
+# Keep readable file names and line numbers in release crash logs
+-keepattributes SourceFile,LineNumberTable
+
 # Keep native JNI entry points for LumenScan C++ scanner engine
 -keepclassmembers class shree.lumenscan.nativebridge.NativeScannerEngine {
     native <methods>;

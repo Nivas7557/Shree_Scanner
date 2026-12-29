@@ -205,7 +205,9 @@ fun CropMeshCanvas(
     val currentOnSelectPage by rememberUpdatedState(onSelectPage)
     val currentIsBusy by rememberUpdatedState(scanningEdges || applying)
 
-    val imageBitmap = remember(sourceBitmap) { sourceBitmap.asImageBitmap() }
+    val imageBitmap = remember(sourceBitmap) {
+        if (!sourceBitmap.isRecycled) sourceBitmap.asImageBitmap() else null
+    }
     var snapField by remember(sourceBitmap) { mutableStateOf<shree.lumenscan.nativebridge.EdgeSnapField?>(null) }
     LaunchedEffect(sourceBitmap) {
         snapField = withContext(Dispatchers.Default) {
@@ -772,7 +774,7 @@ fun CropMeshCanvas(
                         )
                     }
             ) {
-                if (imageRect.width <= 0f) return@Canvas
+                if (imageRect.width <= 0f || imageBitmap == null || sourceBitmap.isRecycled) return@Canvas
                 drawImage(
                     image = imageBitmap,
                     dstOffset = IntOffset(imageRect.left.roundToInt(), imageRect.top.roundToInt()),
@@ -1218,11 +1220,13 @@ fun CropMeshCanvas(
                         val top = size.height * 0.5f - cy
 
                         clipRect {
-                            drawImage(
-                                image = imageBitmap,
-                                dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
-                                dstSize = IntSize(drawW.roundToInt(), drawH.roundToInt())
-                            )
+                            if (imageBitmap != null && !sourceBitmap.isRecycled) {
+                                drawImage(
+                                    image = imageBitmap,
+                                    dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+                                    dstSize = IntSize(drawW.roundToInt(), drawH.roundToInt())
+                                )
+                            }
                         }
 
                         val midX = size.width * 0.5f

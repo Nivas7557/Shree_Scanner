@@ -79,7 +79,8 @@ object Camera2HardwareManager {
         )
 
         val candidates = mutableListOf<Candidate>()
-        for (camId in cm.cameraIdList) {
+        val cameraIds = runCatching { cm.cameraIdList }.getOrDefault(emptyArray())
+        for (camId in cameraIds) {
             val chars = runCatching { cm.getCameraCharacteristics(camId) }.getOrNull() ?: continue
             if (chars.get(CameraCharacteristics.LENS_FACING) != desiredFacing) continue
 

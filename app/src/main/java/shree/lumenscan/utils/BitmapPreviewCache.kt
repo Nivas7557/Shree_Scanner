@@ -68,7 +68,12 @@ object BitmapPreviewCache {
                 true
             )
         } else {
-            val cfg = source.config ?: Bitmap.Config.ARGB_8888
+            val rawCfg = source.config ?: Bitmap.Config.ARGB_8888
+            val cfg = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && rawCfg == Bitmap.Config.HARDWARE) {
+                Bitmap.Config.ARGB_8888
+            } else {
+                rawCfg
+            }
             source.copy(cfg, false)
         }
         if (displayBmp != null && !displayBmp.isRecycled) {

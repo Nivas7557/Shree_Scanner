@@ -317,12 +317,23 @@ object LocalFileManagerEngine {
         val longest = maxOf(opts.outWidth, opts.outHeight)
         if (longest <= 0) return null
         var sample = 1
-        while (longest / (sample * 2) >= targetLongestPx) sample *= 2
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+        while (sample < 64 && longest / (sample * 2) >= targetLongestPx) sample *= 2
+        var raw: Bitmap? = null
+        var attempt = 0
+        while (raw == null && attempt < 4) {
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            raw = try {
+                BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+            } catch (_: OutOfMemoryError) {
+                sample = (sample * 2).coerceAtMost(64)
+                null
+            }
+            attempt++
         }
-        val raw = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
+        if (raw == null) return null
         val orientation = runCatching {
             ExifInterface(file.absolutePath).getAttributeInt(
                 ExifInterface.TAG_ORIENTATION,
@@ -346,9 +357,13 @@ object LocalFileManagerEngine {
             }
             else -> return raw
         }
-        val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
-        if (rotated !== raw) raw.recycle()
-        return rotated
+        return try {
+            val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+            if (rotated !== raw) raw.recycle()
+            rotated
+        } catch (_: OutOfMemoryError) {
+            raw
+        }
     }
 
     //eng Creates a new subfolder safely without overwriting an existing folder or escaping the parent.

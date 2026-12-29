@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import shree.lumenscan.utils.AiBrainPackManager
+import shree.lumenscan.utils.CrashLogger
 import java.io.File
 import java.nio.FloatBuffer
 import kotlin.math.exp
@@ -314,6 +315,7 @@ object OnnxAiBrainEngine {
             )
             result.first to true
         } catch (t: Throwable) {
+            CrashLogger.recordNonFatal("OnnxAiBrainEngine.process(${active.id})", t)
             val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
             _lastRunStatus.value = RunStatus(
                 phase = RunPhase.ERROR,
@@ -382,10 +384,17 @@ object OnnxAiBrainEngine {
             defaultH = if (isFourClass) 224 else 80,
             defaultW = if (isFourClass) 224 else 160
         )
-        val scaled = Bitmap.createScaledBitmap(source, inW, inH, true)
+        val safeSource = if (source.config == Bitmap.Config.HARDWARE) {
+            source.copy(Bitmap.Config.ARGB_8888, false)
+        } else source
+        val scaled = Bitmap.createScaledBitmap(safeSource, inW, inH, true)
         val px = IntArray(inW * inH)
-        scaled.getPixels(px, 0, inW, 0, 0, inW, inH)
-        if (scaled !== source) scaled.recycle()
+        try {
+            scaled.getPixels(px, 0, inW, 0, 0, inW, inH)
+        } finally {
+            if (scaled !== safeSource && !scaled.isRecycled) scaled.recycle()
+            if (safeSource !== source && !safeSource.isRecycled) safeSource.recycle()
+        }
 
         val mean = floatArrayOf(0.485f, 0.456f, 0.406f)
         val std = floatArrayOf(0.229f, 0.224f, 0.225f)
@@ -416,9 +425,11 @@ object OnnxAiBrainEngine {
         val shape = if (nchw) longArrayOf(1, 3, inH.toLong(), inW.toLong()) else longArrayOf(1, inH.toLong(), inW.toLong(), 3)
         return OnnxTensor.createTensor(env, buf, shape).use { tensor ->
             session.run(mapOf(inputName to tensor)).use { out ->
+                if (out.size() <= 0) error("Empty classifier output")
                 val outTensor = out[0] as? OnnxTensor ?: error("Unexpected classifier output")
                 val fb = outTensor.floatBuffer
                 val n = fb.remaining()
+                if (n <= 0) error("Empty classifier logits")
                 val logits = FloatArray(n) { fb.get() }
                 val probs = softmax(logits)
                 var bestIdx = 0
@@ -456,10 +467,17 @@ object OnnxAiBrainEngine {
         val inputName = session.inputNames.firstOrNull() ?: error("No ONNX input tensor")
         val (inH, inW, nchw) = resolveInputSpec(session.inputInfo[inputName], defaultH = 712, defaultW = 488)
 
-        val scaled = Bitmap.createScaledBitmap(source, inW, inH, true)
+        val safeSource = if (source.config == Bitmap.Config.HARDWARE) {
+            source.copy(Bitmap.Config.ARGB_8888, false)
+        } else source
+        val scaled = Bitmap.createScaledBitmap(safeSource, inW, inH, true)
         val px = IntArray(inW * inH)
-        scaled.getPixels(px, 0, inW, 0, 0, inW, inH)
-        if (scaled !== source) scaled.recycle()
+        try {
+            scaled.getPixels(px, 0, inW, 0, 0, inW, inH)
+        } finally {
+            if (scaled !== safeSource && !scaled.isRecycled) scaled.recycle()
+            if (safeSource !== source && !safeSource.isRecycled) safeSource.recycle()
+        }
 
         val buf = FloatBuffer.allocate(3 * inH * inW)
         val plane = inH * inW
@@ -484,6 +502,7 @@ object OnnxAiBrainEngine {
         val shape = if (nchw) longArrayOf(1, 3, inH.toLong(), inW.toLong()) else longArrayOf(1, inH.toLong(), inW.toLong(), 3)
         return OnnxTensor.createTensor(env, buf, shape).use { tensor ->
             session.run(mapOf(inputName to tensor)).use { out ->
+                if (out.size() <= 0) error("Empty UVDoc output")
                 val outTensor = out[0] as? OnnxTensor ?: error("Unexpected UVDoc output")
                 val outShape = outTensor.info.shape
                 val fb = outTensor.floatBuffer
@@ -527,8 +546,17 @@ object OnnxAiBrainEngine {
     ): Bitmap {
         val w = src.width
         val h = src.height
+        val plane = gw * gh
+        if (grid.size < plane * 2) error("Invalid UVDoc grid size: ${grid.size} < ${plane * 2}")
+        val readableSrc = if (src.config == Bitmap.Config.HARDWARE) {
+            src.copy(Bitmap.Config.ARGB_8888, false)
+        } else src
         val srcPx = IntArray(w * h)
-        src.getPixels(srcPx, 0, w, 0, 0, w, h)
+        try {
+            readableSrc.getPixels(srcPx, 0, w, 0, 0, w, h)
+        } finally {
+            if (readableSrc !== src && !readableSrc.isRecycled) readableSrc.recycle()
+        }
         val dstPx = IntArray(w * h)
 
         var minVal = Float.POSITIVE_INFINITY
@@ -539,12 +567,15 @@ object OnnxAiBrainEngine {
                 if (v > maxVal) maxVal = v
             }
         }
-        val isNegOneToOne = minVal < -0.05f || maxVal <= 1.25f && minVal < 0f
-        val plane = gw * gh
+        if (!minVal.isFinite() || !maxVal.isFinite()) {
+            error("UVDoc grid contains only non-finite values")
+        }
+        val isNegOneToOne = minVal < -0.05f || (maxVal <= 1.25f && minVal < 0f)
 
         fun sampleGrid(c: Int, gx: Int, gy: Int): Float {
             val raw = if (nchw) grid[c * plane + gy * gw + gx] else grid[(gy * gw + gx) * 2 + c]
-            return if (isNegOneToOne) (raw + 1f) * 0.5f else raw
+            val finiteRaw = if (raw.isFinite()) raw else 0f
+            return if (isNegOneToOne) (finiteRaw + 1f) * 0.5f else finiteRaw
         }
 
         for (y in 0 until h) {
@@ -584,6 +615,7 @@ object OnnxAiBrainEngine {
 
     private fun tensorRgbToBitmap(data: FloatArray, w: Int, h: Int, nchw: Boolean): Bitmap {
         val plane = w * h
+        if (data.size < plane * 3) error("Invalid UVDoc RGB tensor size: ${data.size} < ${plane * 3}")
         val px = IntArray(plane)
         var maxV = 0f
         val checkLen = min(data.size, 4096)

@@ -8,6 +8,7 @@ import shree.lumenscan.model.EdgeMesh
 import shree.lumenscan.model.EdgeSide
 import shree.lumenscan.model.FilterMode
 import shree.lumenscan.model.NormPoint
+import shree.lumenscan.utils.CrashLogger
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -882,6 +883,7 @@ object NativeScannerEngine {
     ): Bitmap {
         if (source.isRecycled) return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         val safeMesh = if (mesh.corners.size == 4) mesh else EdgeMesh.default8Point()
+        val safeOutDim = maxOutputDim.coerceIn(160, 3000)
         val rgba = ensureArgb8888(source)
         return try {
             //eng Keep tamper-proof seal enforcement active for both native C++ and Kotlin fallback pipelines.
@@ -889,19 +891,36 @@ object NativeScannerEngine {
                 return rgba.copy(Bitmap.Config.ARGB_8888, false)
             }
             if (!isLoaded) {
-                return FlatbedFallbackEngine.warpAndFilter(
-                    source = rgba,
-                    mesh = safeMesh,
-                    filterCode = filterCode,
-                    brightness = brightness,
-                    contrast = contrast,
-                    sharpness = sharpness,
-                    maxOutputDim = maxOutputDim,
-                    flatbedDewarp = flatbedDewarp,
-                    dewarpMode = dewarpMode,
-                    ocrSkewHintDeg = ocrSkewHintDeg,
-                    manualSkewDeg = manualSkewDeg
-                )
+                return try {
+                    FlatbedFallbackEngine.warpAndFilter(
+                        source = rgba,
+                        mesh = safeMesh,
+                        filterCode = filterCode,
+                        brightness = brightness,
+                        contrast = contrast,
+                        sharpness = sharpness,
+                        maxOutputDim = safeOutDim,
+                        flatbedDewarp = flatbedDewarp,
+                        dewarpMode = dewarpMode,
+                        ocrSkewHintDeg = ocrSkewHintDeg,
+                        manualSkewDeg = manualSkewDeg
+                    )
+                } catch (oom: OutOfMemoryError) {
+                    CrashLogger.recordNonFatal("NativeScannerEngine.fallbackWarp.OOM", oom)
+                    FlatbedFallbackEngine.warpAndFilter(
+                        source = rgba,
+                        mesh = safeMesh,
+                        filterCode = filterCode,
+                        brightness = brightness,
+                        contrast = contrast,
+                        sharpness = sharpness,
+                        maxOutputDim = min(safeOutDim, 1600),
+                        flatbedDewarp = false,
+                        dewarpMode = DewarpMode.PLANAR,
+                        ocrSkewHintDeg = ocrSkewHintDeg,
+                        manualSkewDeg = manualSkewDeg
+                    )
+                }
             }
             val sw = rgba.width.toFloat()
             val sh = rgba.height.toFloat()
@@ -918,11 +937,9 @@ object NativeScannerEngine {
 
             var outW = max(320, ((topW + botW) * 0.5f).roundToInt())
             var outH = max(320, ((leftH + rightH) * 0.5f).roundToInt())
-            val scale = min(1.0f, maxOutputDim.toFloat() / max(outW, outH))
+            val scale = min(1.0f, safeOutDim.toFloat() / max(outW, outH))
             outW = max(160, (outW * scale).roundToInt())
             outH = max(160, (outH * scale).roundToInt())
-
-            val outBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
 
             val topCtrl = packPoints(listOf(tl) + safeMesh.topPoints + listOf(tr))
             val rightCtrl = packPoints(listOf(tr) + safeMesh.rightPoints + listOf(br))
@@ -934,45 +951,83 @@ object NativeScannerEngine {
             val bottomSegModes = safeMesh.segmentModesArrayForSide(EdgeSide.BOTTOM, reversed = true)
             val leftSegModes = safeMesh.segmentModesArrayForSide(EdgeSide.LEFT, reversed = true)
 
-            nativeWarpAndFilter(
-                srcBitmap = rgba,
-                topPts = topCtrl,
-                rightPts = rightCtrl,
-                bottomPts = bottomCtrl,
-                leftPts = leftCtrl,
-                topSegModes = topSegModes,
-                rightSegModes = rightSegModes,
-                bottomSegModes = bottomSegModes,
-                leftSegModes = leftSegModes,
-                filterMode = filterCode,
-                brightness = brightness,
-                contrast = contrast,
-                sharpness = sharpness,
-                flatbedDewarp = flatbedDewarp,
-                dewarpMode = dewarpMode.code,
-                ocrSkewHintDeg = ocrSkewHintDeg,
-                manualSkewDeg = manualSkewDeg,
-                outBitmap = outBitmap
-            )
-            outBitmap
+            try {
+                val outBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+                nativeWarpAndFilter(
+                    srcBitmap = rgba,
+                    topPts = topCtrl,
+                    rightPts = rightCtrl,
+                    bottomPts = bottomCtrl,
+                    leftPts = leftCtrl,
+                    topSegModes = topSegModes,
+                    rightSegModes = rightSegModes,
+                    bottomSegModes = bottomSegModes,
+                    leftSegModes = leftSegModes,
+                    filterMode = filterCode,
+                    brightness = brightness,
+                    contrast = contrast,
+                    sharpness = sharpness,
+                    flatbedDewarp = flatbedDewarp,
+                    dewarpMode = dewarpMode.code,
+                    ocrSkewHintDeg = ocrSkewHintDeg,
+                    manualSkewDeg = manualSkewDeg,
+                    outBitmap = outBitmap
+                )
+                outBitmap
+            } catch (oom: OutOfMemoryError) {
+                CrashLogger.recordNonFatal("NativeScannerEngine.nativeWarp.OOM", oom)
+                val retryScale = min(1.0f, 1600f / max(outW, outH))
+                val rw = max(160, (outW * retryScale).roundToInt())
+                val rh = max(160, (outH * retryScale).roundToInt())
+                val retryOut = Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888)
+                nativeWarpAndFilter(
+                    srcBitmap = rgba,
+                    topPts = topCtrl,
+                    rightPts = rightCtrl,
+                    bottomPts = bottomCtrl,
+                    leftPts = leftCtrl,
+                    topSegModes = topSegModes,
+                    rightSegModes = rightSegModes,
+                    bottomSegModes = bottomSegModes,
+                    leftSegModes = leftSegModes,
+                    filterMode = filterCode,
+                    brightness = brightness,
+                    contrast = contrast,
+                    sharpness = sharpness,
+                    flatbedDewarp = false,
+                    dewarpMode = DewarpMode.PLANAR.code,
+                    ocrSkewHintDeg = ocrSkewHintDeg,
+                    manualSkewDeg = manualSkewDeg,
+                    outBitmap = retryOut
+                )
+                retryOut
+            }
+        } catch (t: Throwable) {
+            CrashLogger.recordNonFatal("NativeScannerEngine.warpInternal", t)
+            throw t
         } finally {
-            if (rgba !== source) rgba.recycle()
+            if (rgba !== source && !rgba.isRecycled) rgba.recycle()
         }
     }
 
     // Splits a two-page book spread along the longer axis into two sequential pages
     fun splitBookSpreadBitmap(bitmap: Bitmap): List<Bitmap> {
         if (bitmap.isRecycled || bitmap.width < 2 || bitmap.height < 2) return emptyList()
-        return if (bitmap.width >= bitmap.height) {
-            val mid = bitmap.width / 2
-            val left = Bitmap.createBitmap(bitmap, 0, 0, mid, bitmap.height)
-            val right = Bitmap.createBitmap(bitmap, mid, 0, bitmap.width - mid, bitmap.height)
-            listOf(left, right)
-        } else {
-            val mid = bitmap.height / 2
-            val top = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, mid)
-            val bottom = Bitmap.createBitmap(bitmap, 0, mid, bitmap.width, bitmap.height - mid)
-            listOf(top, bottom)
+        return try {
+            if (bitmap.width >= bitmap.height) {
+                val mid = bitmap.width / 2
+                val left = Bitmap.createBitmap(bitmap, 0, 0, mid, bitmap.height)
+                val right = Bitmap.createBitmap(bitmap, mid, 0, bitmap.width - mid, bitmap.height)
+                listOf(left, right)
+            } else {
+                val mid = bitmap.height / 2
+                val top = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, mid)
+                val bottom = Bitmap.createBitmap(bitmap, 0, mid, bitmap.width, bitmap.height - mid)
+                listOf(top, bottom)
+            }
+        } catch (oom: OutOfMemoryError) {
+            CrashLogger.recordNonFatal("NativeScannerEngine.splitBookSpreadBitmap.OOM", oom)
+            emptyList()
         }
     }
 
@@ -980,7 +1035,12 @@ object NativeScannerEngine {
     fun rotateBitmap(bitmap: Bitmap, degrees: Int): Bitmap {
         if (bitmap.isRecycled || degrees % 360 == 0) return bitmap
         val matrix = Matrix().apply { postRotate(degrees.toFloat()) }
-        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        return try {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        } catch (oom: OutOfMemoryError) {
+            CrashLogger.recordNonFatal("NativeScannerEngine.rotateBitmap.OOM", oom)
+            bitmap
+        }
     }
 
     private fun ensureArgb8888(bitmap: Bitmap): Bitmap {

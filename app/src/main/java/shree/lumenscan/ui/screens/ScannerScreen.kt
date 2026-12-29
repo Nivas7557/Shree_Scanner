@@ -512,74 +512,100 @@ fun ScannerScreen(
         safetyMaxDim: Int
     ): Bitmap? = withContext(Dispatchers.IO) {
         suspendCancellableCoroutine { cont ->
-            cap.takePicture(
-                captureExecutor,
-                object : ImageCapture.OnImageCapturedCallback() {
-                    override fun onCaptureSuccess(image: ImageProxy) {
-                        val resultBmp: Bitmap? = try {
-                            val buffer = image.planes.firstOrNull()?.buffer
-                            if (buffer == null) {
-                                null
-                            } else {
-                                val bytes = ByteArray(buffer.remaining())
-                                buffer.get(bytes)
-                                //eng Read JPEG bounds first and apply inSampleSize so 50MP+ sensors never spike RAM or trigger GC freezes.
-                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                                var sample = 1
-                                while (bounds.outWidth / sample > safetyMaxDim || bounds.outHeight / sample > safetyMaxDim) {
-                                    sample *= 2
-                                }
-                                val decodeOpts = BitmapFactory.Options().apply {
-                                    inSampleSize = sample
-                                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                                }
-                                val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
-                                val rotated = if (decoded != null) {
-                                    NativeScannerEngine.rotateBitmap(
-                                        decoded,
-                                        image.imageInfo.rotationDegrees
-                                    ).also { if (it !== decoded) decoded.recycle() }
-                                } else {
-                                    null
-                                }
-                                if (rotated == null) {
+            try {
+                cap.takePicture(
+                    captureExecutor,
+                    object : ImageCapture.OnImageCapturedCallback() {
+                        override fun onCaptureSuccess(image: ImageProxy) {
+                            val resultBmp: Bitmap? = try {
+                                val buffer = image.planes.firstOrNull()?.buffer
+                                if (buffer == null) {
                                     null
                                 } else {
-                                    // Preserve native sensor pixels; only clamp extreme >4800px images to avoid OOM
-                                    val maxDim = max(rotated.width, rotated.height)
-                                    if (maxDim > safetyMaxDim) {
-                                        val scale = safetyMaxDim.toFloat() / maxDim.toFloat()
-                                        val scaled = Bitmap.createScaledBitmap(
-                                            rotated,
-                                            max(1, (rotated.width * scale).roundToInt()),
-                                            max(1, (rotated.height * scale).roundToInt()),
-                                            true
-                                        )
-                                        rotated.recycle()
-                                        scaled
+                                    val bytes = ByteArray(buffer.remaining())
+                                    buffer.get(bytes)
+                                    //eng Read JPEG bounds first and apply inSampleSize so 50MP+ sensors never spike RAM or trigger GC freezes.
+                                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                                    var sample = 1
+                                    while (sample < 64 && (bounds.outWidth / sample > safetyMaxDim || bounds.outHeight / sample > safetyMaxDim)) {
+                                        sample *= 2
+                                    }
+                                    var decoded: Bitmap? = null
+                                    var attempt = 0
+                                    while (decoded == null && attempt < 4) {
+                                        val decodeOpts = BitmapFactory.Options().apply {
+                                            inSampleSize = sample
+                                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                                        }
+                                        decoded = try {
+                                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+                                        } catch (oom: OutOfMemoryError) {
+                                            shree.lumenscan.utils.CrashLogger.recordNonFatal("ScannerScreen.decodeCapture.OOM(sample=$sample)", oom)
+                                            sample = (sample * 2).coerceAtMost(64)
+                                            null
+                                        }
+                                        attempt++
+                                    }
+                                    val rotated = if (decoded != null) {
+                                        NativeScannerEngine.rotateBitmap(
+                                            decoded,
+                                            image.imageInfo.rotationDegrees
+                                        ).also { if (it !== decoded && !decoded.isRecycled) decoded.recycle() }
                                     } else {
-                                        rotated
+                                        null
+                                    }
+                                    if (rotated == null) {
+                                        null
+                                    } else {
+                                        val maxDim = max(rotated.width, rotated.height)
+                                        if (maxDim > safetyMaxDim) {
+                                            val scale = safetyMaxDim.toFloat() / maxDim.toFloat()
+                                            try {
+                                                val scaled = Bitmap.createScaledBitmap(
+                                                    rotated,
+                                                    max(1, (rotated.width * scale).roundToInt()),
+                                                    max(1, (rotated.height * scale).roundToInt()),
+                                                    true
+                                                )
+                                                if (scaled !== rotated && !rotated.isRecycled) rotated.recycle()
+                                                scaled
+                                            } catch (oom: OutOfMemoryError) {
+                                                shree.lumenscan.utils.CrashLogger.recordNonFatal("ScannerScreen.scaleCapture.OOM", oom)
+                                                rotated
+                                            }
+                                        } else {
+                                            rotated
+                                        }
                                     }
                                 }
+                            } catch (t: Throwable) {
+                                shree.lumenscan.utils.CrashLogger.recordNonFatal("ScannerScreen.onCaptureSuccess", t)
+                                null
+                            } finally {
+                                runCatching { image.close() }
                             }
-                        } finally {
-                            image.close()
+                            if (cont.isActive) {
+                                cont.resume(resultBmp)
+                            } else {
+                                resultBmp?.recycle()
+                            }
                         }
-                        if (cont.isActive) {
-                            cont.resume(resultBmp)
-                        } else {
-                            resultBmp?.recycle()
-                        }
-                    }
 
-                    override fun onError(exception: ImageCaptureException) {
-                        if (cont.isActive) {
-                            cont.resume(null)
+                        override fun onError(exception: ImageCaptureException) {
+                            shree.lumenscan.utils.CrashLogger.recordNonFatal("ScannerScreen.onCaptureError(${exception.imageCaptureError})", exception)
+                            if (cont.isActive) {
+                                cont.resume(null)
+                            }
                         }
                     }
+                )
+            } catch (t: Throwable) {
+                shree.lumenscan.utils.CrashLogger.recordNonFatal("ScannerScreen.takePicture", t)
+                if (cont.isActive) {
+                    cont.resume(null)
                 }
-            )
+            }
         }
     }
 
@@ -590,7 +616,7 @@ fun ScannerScreen(
         isCapturing = true
         capturingAtomic.set(true)
         val lockedCorners = activeDetectedCorners
-        val safetyCap = max(4600, activeResolution.maxProcessingDim).coerceAtMost(4800)
+        val safetyCap = activeResolution.maxProcessingDim.coerceIn(2400, 3200)
         val currentMode = captureMode
 
         scope.launch {

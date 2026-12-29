@@ -339,18 +339,24 @@ object ScanStorage {
         val dir = if (isRaw) rawImagesDir(context) else processedImagesDir(context)
         dir.mkdirs()
         val file = File(dir, "${prefix}_${System.currentTimeMillis()}_${(1000..9999).random()}.$ext")
+        val safeBmp = if (bitmap.config == Bitmap.Config.HARDWARE) {
+            runCatching { bitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return ""
+        } else bitmap
         val ok = try {
             FileOutputStream(file).use { fos ->
                 val compressed = if (usePng) {
-                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                    safeBmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
                 } else {
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(70, 99), fos)
+                    safeBmp.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(70, 99), fos)
                 }
                 fos.flush()
                 compressed
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            CrashLogger.recordNonFatal("ScanStorage.saveBitmapFile", t)
             false
+        } finally {
+            if (safeBmp !== bitmap && !safeBmp.isRecycled) safeBmp.recycle()
         }
         if (!ok || !file.exists() || file.length() <= 0L) {
             runCatching { file.delete() }
@@ -375,14 +381,27 @@ object ScanStorage {
         if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
 
         var sample = 1
-        while (opts.outWidth / sample > targetDim || opts.outHeight / sample > targetDim) {
+        while (sample < 64 && (opts.outWidth / sample > targetDim || opts.outHeight / sample > targetDim)) {
             sample *= 2
         }
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+        var attempt = 0
+        while (attempt < 4) {
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = try {
+                BitmapFactory.decodeFile(path, decodeOpts)
+            } catch (oom: OutOfMemoryError) {
+                CrashLogger.recordNonFatal("ScanStorage.decodeSampledBitmap.OOM(sample=$sample)", oom)
+                sample = (sample * 2).coerceAtMost(64)
+                attempt++
+                continue
+            }
+            if (decoded != null) return decoded
+            return null
         }
-        return BitmapFactory.decodeFile(path, decodeOpts)
+        return null
     }
 
     // EXIF-aware sampled file decoder so imported cloud/gallery photos never OOM or appear sideways

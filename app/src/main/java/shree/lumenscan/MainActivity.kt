@@ -965,8 +965,11 @@ class MainActivity : ComponentActivity() {
                         dewarpMode = dewarpMode,
                         maxOutputDim = 1100
                     )
-                    ocrSkewHint = OcrUtils.estimateSkewAngleDegrees(probeBmp)
-                    probeBmp.recycle()
+                    ocrSkewHint = try {
+                        OcrUtils.estimateSkewAngleDegrees(probeBmp)
+                    } finally {
+                        if (!probeBmp.isRecycled) probeBmp.recycle()
+                    }
                 }
                 val hasExternalOnnx = flatbedDewarp &&
                     dewarpMode != DewarpMode.PLANAR &&
@@ -2254,7 +2257,12 @@ class MainActivity : ComponentActivity() {
                     putExtra(Intent.EXTRA_STREAM, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                startActivity(Intent.createChooser(shareIntent, "Share Scanned PDF"))
+                runCatching {
+                    startActivity(Intent.createChooser(shareIntent, "Share Scanned PDF"))
+                }.onFailure {
+                    shree.lumenscan.utils.CrashLogger.recordNonFatal("MainActivity.sharePdfFile", it)
+                    showToast("No app available to share this PDF")
+                }
             }
 
             fun shareDocxFile(docxFile: File) {
@@ -2268,7 +2276,12 @@ class MainActivity : ComponentActivity() {
                     putExtra(Intent.EXTRA_STREAM, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                startActivity(Intent.createChooser(shareIntent, "Share Word Document (.docx)"))
+                runCatching {
+                    startActivity(Intent.createChooser(shareIntent, "Share Word Document (.docx)"))
+                }.onFailure {
+                    shree.lumenscan.utils.CrashLogger.recordNonFatal("MainActivity.shareDocxFile", it)
+                    showToast("No app available to share this document")
+                }
             }
 
             fun shareZipFile(zipFile: File) {
@@ -2282,7 +2295,12 @@ class MainActivity : ComponentActivity() {
                     putExtra(Intent.EXTRA_STREAM, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                startActivity(Intent.createChooser(shareIntent, "Share Batch JPGs (.zip)"))
+                runCatching {
+                    startActivity(Intent.createChooser(shareIntent, "Share Batch JPGs (.zip)"))
+                }.onFailure {
+                    shree.lumenscan.utils.CrashLogger.recordNonFatal("MainActivity.shareZipFile", it)
+                    showToast("No app available to share this ZIP archive")
+                }
             }
 
             // Converts scanned pages into live Exact-Original-Format Word View:
@@ -2344,7 +2362,8 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         wordDocument = doc
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        shree.lumenscan.utils.CrashLogger.recordNonFatal("MainActivity.openWordViewForPages", t)
                         showToast("Could not convert scan to Word layout")
                         showWordViewDialog = false
                     } finally {
@@ -2369,7 +2388,12 @@ class MainActivity : ComponentActivity() {
                     putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                startActivity(Intent.createChooser(shareIntent, "Share ${pdfFiles.size} Scanned PDFs"))
+                runCatching {
+                    startActivity(Intent.createChooser(shareIntent, "Share ${pdfFiles.size} Scanned PDFs"))
+                }.onFailure {
+                    shree.lumenscan.utils.CrashLogger.recordNonFatal("MainActivity.sharePdfFiles", it)
+                    showToast("No app available to share these PDFs")
+                }
             }
 
             fun shareImageFiles(imageFiles: List<File>) {
@@ -2390,7 +2414,12 @@ class MainActivity : ComponentActivity() {
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                 }
-                startActivity(Intent.createChooser(shareIntent, "Share Scanned Images"))
+                runCatching {
+                    startActivity(Intent.createChooser(shareIntent, "Share Scanned Images"))
+                }.onFailure {
+                    shree.lumenscan.utils.CrashLogger.recordNonFatal("MainActivity.shareImageFiles", it)
+                    showToast("No app available to share these images")
+                }
             }
 
             fun exportDocToDriveWithOptions(

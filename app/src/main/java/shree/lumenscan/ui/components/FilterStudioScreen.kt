@@ -494,28 +494,36 @@ fun FilterStudioScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         // Right side: Enhanced (applies live GPU intensity filter during slider drags)
-                        val afterImg = remember(afterBmp) { afterBmp.asImageBitmap() }
-                        Image(
-                            bitmap = afterImg,
-                            contentDescription = "Enhanced",
-                            contentScale = ContentScale.Fit,
-                            colorFilter = liveIntensityColorFilter,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        val afterImg = remember(afterBmp) {
+                            if (!afterBmp.isRecycled) afterBmp.asImageBitmap() else null
+                        }
+                        if (afterImg != null) {
+                            Image(
+                                bitmap = afterImg,
+                                contentDescription = "Enhanced",
+                                contentScale = ContentScale.Fit,
+                                colorFilter = liveIntensityColorFilter,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                         // Left side: Pixel-aligned Original clipped to splitRatio
-                        val beforeImg = remember(beforeBmp) { beforeBmp.asImageBitmap() }
-                        Image(
-                            bitmap = beforeImg,
-                            contentDescription = "Original",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .drawWithContent {
-                                    clipRect(right = size.width * splitRatio) {
-                                        this@drawWithContent.drawContent()
+                        val beforeImg = remember(beforeBmp) {
+                            if (!beforeBmp.isRecycled) beforeBmp.asImageBitmap() else null
+                        }
+                        if (beforeImg != null) {
+                            Image(
+                                bitmap = beforeImg,
+                                contentDescription = "Original",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .drawWithContent {
+                                        clipRect(right = size.width * splitRatio) {
+                                            this@drawWithContent.drawContent()
+                                        }
                                     }
-                                }
-                        )
+                            )
+                        }
                         // Glowing vertical divider curtain + thumb handle
                         val accentLine = glossPalette.accent
                         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -638,15 +646,19 @@ fun FilterStudioScreen(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            if (bmpToDraw != null) {
-                                val pageImg = remember(bmpToDraw) { bmpToDraw.asImageBitmap() }
-                                Image(
-                                    bitmap = pageImg,
-                                    contentDescription = documentTitle,
-                                    contentScale = ContentScale.Fit,
-                                    colorFilter = if (pageIdx == activeIndex) liveIntensityColorFilter else null,
-                                    modifier = Modifier.fillMaxSize()
-                                )
+                            if (bmpToDraw != null && !bmpToDraw.isRecycled) {
+                                val pageImg = remember(bmpToDraw) {
+                                    if (!bmpToDraw.isRecycled) bmpToDraw.asImageBitmap() else null
+                                }
+                                if (pageImg != null) {
+                                    Image(
+                                        bitmap = pageImg,
+                                        contentDescription = documentTitle,
+                                        contentScale = ContentScale.Fit,
+                                        colorFilter = if (pageIdx == activeIndex) liveIntensityColorFilter else null,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
                             }
                         }
                     }

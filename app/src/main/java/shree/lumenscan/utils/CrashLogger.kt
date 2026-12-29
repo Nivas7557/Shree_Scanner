@@ -1,6 +1,7 @@
 package shree.lumenscan.utils
 
 import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -15,6 +16,7 @@ import shree.lumenscan.model.AppSettings
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.net.HttpURLConnection
@@ -85,9 +87,11 @@ object CrashLogger {
     private const val MAX_LOGS = 25
     private const val LOGS_DIR = "crash_logs"
     private const val LOGS_FILE = "entries.json"
+    private const val EMERGENCY_FATAL_FILE = "last_fatal.txt"
     private const val CRASH_PREFS = "lumenscan_crash_prefs"
     private const val KEY_LAST_PROMPTED_FATAL_ID = "last_prompted_fatal_id"
     private const val KEY_LAST_PROMPTED_ADMIN_ID = "last_prompted_admin_id"
+    private const val KEY_LAST_INGESTED_EXIT_TS = "last_ingested_exit_ts"
     private const val KEY_REPORTED_FINGERPRINTS = "reported_error_fingerprints"
     private const val KEY_AUTO_WEBHOOK_TIMESTAMPS = "auto_webhook_timestamps"
     private const val DEDUP_WINDOW_MS = 7L * 24L * 60L * 60L * 1000L
@@ -112,6 +116,9 @@ object CrashLogger {
 
         previousHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            //eng Step 1: Write a tiny allocation-minimal plain-text record with fsync BEFORE JSON work so OOM crashes are never lost.
+            writeEmergencyFatalFile(ctx, thread.name, throwable)
+            //eng Step 2: Also try full structured JSON write synchronously.
             runCatching {
                 writeEntryInternal(
                     context = ctx,
@@ -121,11 +128,48 @@ object CrashLogger {
                     customTag = null,
                     syncWrite = true
                 )
+                // Remove emergency fallback only after structured JSON succeeded & synced.
+                runCatching { emergencyFatalFile(ctx).delete() }
             }
             val prev = previousHandler
             if (prev != null) {
                 prev.uncaughtException(thread, throwable)
             }
+        }
+    }
+
+    private fun writeEmergencyFatalFile(context: Context, threadName: String, throwable: Throwable) {
+        try {
+            val file = emergencyFatalFile(context)
+            val sb = StringBuilder(1024)
+            sb.append(System.currentTimeMillis()).append('\n')
+            sb.append(threadName.ifBlank { "unknown" }).append('\n')
+            sb.append(currentBreadcrumb.ifBlank { "Unknown" }).append('\n')
+            sb.append(throwable::class.java.simpleName.ifBlank { throwable::class.java.name }).append('\n')
+            sb.append(throwable.message?.replace('\n', ' ')?.take(400).orEmpty()).append('\n')
+            val trace = throwable.stackTrace
+            val limit = minOf(trace.size, 40)
+            for (i in 0 until limit) {
+                sb.append("    at ").append(trace[i].toString()).append('\n')
+            }
+            val cause = throwable.cause
+            if (cause != null && cause !== throwable) {
+                sb.append("Caused by: ").append(cause::class.java.name)
+                cause.message?.let { sb.append(": ").append(it.take(240)) }
+                sb.append('\n')
+                val cTrace = cause.stackTrace
+                val cLimit = minOf(cTrace.size, 20)
+                for (i in 0 until cLimit) {
+                    sb.append("    at ").append(cTrace[i].toString()).append('\n')
+                }
+            }
+            FileOutputStream(file, false).use { fos ->
+                fos.write(sb.toString().toByteArray(Charsets.UTF_8))
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+        } catch (_: Throwable) {
+            // Never let emergency logger throw inside UncaughtExceptionHandler.
         }
     }
 
@@ -153,6 +197,13 @@ object CrashLogger {
                 syncWrite = false
             )
         }
+    }
+
+    fun recordNonFatal(
+        tag: String,
+        throwable: Throwable
+    ) {
+        recordNonFatal(appContext, tag, throwable)
     }
 
     fun recordTestLog(context: Context) {
@@ -189,12 +240,143 @@ object CrashLogger {
      * to send it to the GitHub Issues inbox. Subsequent launches will not repeat the same crash.
      */
     fun consumePendingFatalCrash(context: Context): CrashLogEntry? {
+        ingestEmergencyAndHistoricalCrashes(context)
         val latestFatal = loadLogs(context).firstOrNull { it.severity == CrashSeverity.FATAL } ?: return null
         val prefs = context.getSharedPreferences(CRASH_PREFS, Context.MODE_PRIVATE)
         val lastId = prefs.getString(KEY_LAST_PROMPTED_FATAL_ID, null)
         if (lastId == latestFatal.id) return null
         prefs.edit().putString(KEY_LAST_PROMPTED_FATAL_ID, latestFatal.id).apply()
         return latestFatal
+    }
+
+    /**
+     * Imports any OOM-safe emergency plain-text fatal trace AND (on Android 11+) queries
+     * ActivityManager.getHistoricalProcessExitReasons so native C++ crashes (SIGSEGV/SIGABRT),
+     * ANRs, and Low-Memory Kills that bypass Java's UncaughtExceptionHandler appear in Crash Logs.
+     */
+    fun ingestEmergencyAndHistoricalCrashes(context: Context) {
+        val ctx = context.applicationContext
+        synchronized(lock) {
+            // 1. Recover OOM-safe emergency plain-text crash file if JSON write failed mid-OOM.
+            val emergency = emergencyFatalFile(ctx)
+            if (emergency.exists() && emergency.length() > 0L) {
+                runCatching {
+                    val lines = emergency.readLines(Charsets.UTF_8)
+                    val ts = lines.getOrNull(0)?.toLongOrNull() ?: emergency.lastModified()
+                    val thread = lines.getOrNull(1)?.ifBlank { "unknown" } ?: "unknown"
+                    val screen = lines.getOrNull(2)?.ifBlank { "Unknown" } ?: "Unknown"
+                    val exName = lines.getOrNull(3)?.ifBlank { "FatalError" } ?: "FatalError"
+                    val msg = lines.getOrNull(4).orEmpty()
+                    val stack = if (lines.size > 5) lines.drop(5).joinToString("\n").take(MAX_STACK_CHARS) else exName
+                    val entry = CrashLogEntry(
+                        id = UUID.randomUUID().toString(),
+                        timestampMillis = ts,
+                        severity = CrashSeverity.FATAL,
+                        exceptionType = "$exName (Recovered)",
+                        message = msg,
+                        threadName = thread,
+                        screenBreadcrumb = screen,
+                        appVersion = AppConstants.versionDisplay(ctx),
+                        deviceInfo = "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${AppConstants.primaryAbi()}",
+                        memorySummary = "Recovered emergency trace",
+                        stackTrace = stack
+                    )
+                    val updated = (listOf(entry) + loadLogsUnsafe(ctx)).take(MAX_LOGS)
+                    writeLogsUnsafe(ctx, updated)
+                }
+                runCatching { emergency.delete() }
+            }
+
+            // 2. Android 11+ (API 30+) historical process exit reasons (native crashes, ANR, LMK kills).
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                runCatching {
+                    val prefs = ctx.getSharedPreferences(CRASH_PREFS, Context.MODE_PRIVATE)
+                    val lastTs = prefs.getLong(KEY_LAST_INGESTED_EXIT_TS, 0L)
+                    val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@runCatching
+                    val reasons = am.getHistoricalProcessExitReasons(ctx.packageName, 0, 10)
+                    if (reasons.isNullOrEmpty()) return@runCatching
+
+                    val existingLogs = loadLogsUnsafe(ctx).toMutableList()
+                    var newestTs = lastTs
+                    val newEntries = mutableListOf<CrashLogEntry>()
+
+                    for (info in reasons.sortedBy { it.timestamp }) {
+                        if (info.timestamp <= lastTs) continue
+                        if (info.timestamp > newestTs) newestTs = info.timestamp
+
+                        val reason = info.reason
+                        val isRelevant = reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
+                            reason == ApplicationExitInfo.REASON_ANR ||
+                            reason == ApplicationExitInfo.REASON_LOW_MEMORY ||
+                            reason == ApplicationExitInfo.REASON_CRASH
+                        if (!isRelevant) continue
+
+                        // Skip Java REASON_CRASH if our UncaughtExceptionHandler already logged a FATAL within 5s.
+                        if (reason == ApplicationExitInfo.REASON_CRASH &&
+                            existingLogs.any {
+                                it.severity == CrashSeverity.FATAL && kotlin.math.abs(it.timestampMillis - info.timestamp) < 5_000L
+                            }
+                        ) {
+                            continue
+                        }
+
+                        val reasonLabel = when (reason) {
+                            ApplicationExitInfo.REASON_CRASH_NATIVE -> "Native C++ Crash (SIGABRT/SIGSEGV)"
+                            ApplicationExitInfo.REASON_ANR -> "App Not Responding (ANR)"
+                            ApplicationExitInfo.REASON_LOW_MEMORY -> "Killed by Android (Out of Memory / LMK)"
+                            ApplicationExitInfo.REASON_CRASH -> "Unhandled Process Crash"
+                            else -> "Unexpected Exit ($reason)"
+                        }
+
+                        val traceSnippet = runCatching {
+                            info.traceInputStream?.use { stream ->
+                                val buf = ByteArray(10_240)
+                                val read = stream.read(buf)
+                                if (read > 0) String(buf, 0, read, Charsets.UTF_8) else ""
+                            }.orEmpty()
+                        }.getOrDefault("")
+
+                        val pssMb = (info.pss / 1024L).coerceAtLeast(0L)
+                        val rssMb = (info.rss / 1024L).coerceAtLeast(0L)
+                        val desc = info.description?.trim().orEmpty()
+                        val fullDetail = buildString {
+                            appendLine("Exit Reason: $reasonLabel (code=$reason, status=${info.status})")
+                            appendLine("Process:     ${info.processName}")
+                            appendLine("PSS / RSS:   $pssMb MB / $rssMb MB")
+                            if (desc.isNotBlank()) appendLine("Description: $desc")
+                            if (traceSnippet.isNotBlank()) {
+                                appendLine("--- System Trace / Tombstone ---")
+                                appendLine(traceSnippet.trim())
+                            }
+                        }.take(MAX_STACK_CHARS)
+
+                        newEntries.add(
+                            CrashLogEntry(
+                                id = UUID.randomUUID().toString(),
+                                timestampMillis = info.timestamp,
+                                severity = CrashSeverity.FATAL,
+                                exceptionType = reasonLabel,
+                                message = desc.ifBlank { "Captured by Android ProcessExitInfo (PSS ${pssMb} MB / RSS ${rssMb} MB)" },
+                                threadName = info.processName.ifBlank { "native/system" },
+                                screenBreadcrumb = "Previous Session",
+                                appVersion = AppConstants.versionDisplay(ctx),
+                                deviceInfo = "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${AppConstants.primaryAbi()}",
+                                memorySummary = "PSS ${pssMb} MB · RSS ${rssMb} MB",
+                                stackTrace = fullDetail
+                            )
+                        )
+                    }
+
+                    if (newEntries.isNotEmpty()) {
+                        val merged = (newEntries.sortedByDescending { it.timestampMillis } + existingLogs).take(MAX_LOGS)
+                        writeLogsUnsafe(ctx, merged)
+                    }
+                    if (newestTs > lastTs) {
+                        prefs.edit().putLong(KEY_LAST_INGESTED_EXIT_TS, newestTs).apply()
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -316,14 +498,17 @@ object CrashLogger {
         true
     }
 
-    fun loadLogs(context: Context): List<CrashLogEntry> = synchronized(lock) {
-        val file = logsFile(context)
-        if (!file.exists()) return emptyList()
-        runCatching {
-            val arr = JSONArray(file.readText())
-            (0 until arr.length()).mapNotNull { idx -> parseEntry(arr.optJSONObject(idx)) }
-                .sortedByDescending { it.timestampMillis }
-        }.getOrDefault(emptyList())
+    fun loadLogs(context: Context): List<CrashLogEntry> {
+        ingestEmergencyAndHistoricalCrashes(context)
+        return synchronized(lock) {
+            val file = logsFile(context)
+            if (!file.exists()) return emptyList()
+            runCatching {
+                val arr = JSONArray(file.readText())
+                (0 until arr.length()).mapNotNull { idx -> parseEntry(arr.optJSONObject(idx)) }
+                    .sortedByDescending { it.timestampMillis }
+            }.getOrDefault(emptyList())
+        }
     }
 
     fun deleteLog(context: Context, id: String): List<CrashLogEntry> = synchronized(lock) {
@@ -555,6 +740,9 @@ object CrashLogger {
     private fun logsFile(context: Context): File =
         File(logsDir(context), LOGS_FILE)
 
+    private fun emergencyFatalFile(context: Context): File =
+        File(logsDir(context), EMERGENCY_FATAL_FILE)
+
     private fun loadLogsUnsafe(context: Context): List<CrashLogEntry> {
         val file = logsFile(context)
         if (!file.exists()) return emptyList()
@@ -587,9 +775,18 @@ object CrashLogger {
             )
         }
         runCatching {
-            tmp.writeText(arr.toString())
+            val bytes = arr.toString().toByteArray(Charsets.UTF_8)
+            FileOutputStream(tmp, false).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
             if (!tmp.renameTo(target)) {
-                target.writeText(arr.toString())
+                FileOutputStream(target, false).use { fos ->
+                    fos.write(bytes)
+                    fos.flush()
+                    runCatching { fos.fd.sync() }
+                }
                 tmp.delete()
             }
         }

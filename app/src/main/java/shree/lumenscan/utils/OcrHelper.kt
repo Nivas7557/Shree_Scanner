@@ -96,6 +96,9 @@ object OcrHelper {
                         ocrBmp.recycle()
                     }
                 }
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                CrashLogger.recordNonFatal("OcrHelper.extractWithLayout", err)
             }
         }
 
@@ -106,22 +109,29 @@ object OcrHelper {
 
     //eng Executes one ML Kit OCR pass using the shared recognizer and converts blocks into structured layout output.
     private suspend fun runLayoutPass(ocrBmp: Bitmap): OcrLayoutResult {
-        val image = InputImage.fromBitmap(ocrBmp, 0)
-        return withTimeoutOrNull(18_000L) {
-            suspendCancellableCoroutine { cont ->
-                sharedRecognizer.process(image)
-                    .addOnSuccessListener { result ->
-                        val structured = buildLayoutResult(result)
-                        if (cont.isActive) cont.resume(structured)
-                    }
-                    .addOnFailureListener {
-                        if (cont.isActive) cont.resume(emptyResult())
-                    }
-                    .addOnCanceledListener {
-                        if (cont.isActive) cont.cancel()
-                    }
-            }
-        } ?: emptyResult()
+        val safeBmp = if (ocrBmp.config == Bitmap.Config.HARDWARE) {
+            ocrBmp.copy(Bitmap.Config.ARGB_8888, false)
+        } else ocrBmp
+        return try {
+            val image = InputImage.fromBitmap(safeBmp, 0)
+            withTimeoutOrNull(18_000L) {
+                suspendCancellableCoroutine { cont ->
+                    sharedRecognizer.process(image)
+                        .addOnSuccessListener { result ->
+                            val structured = buildLayoutResult(result)
+                            if (cont.isActive) cont.resume(structured)
+                        }
+                        .addOnFailureListener {
+                            if (cont.isActive) cont.resume(emptyResult())
+                        }
+                        .addOnCanceledListener {
+                            if (cont.isActive) cont.resume(emptyResult())
+                        }
+                }
+            } ?: emptyResult()
+        } finally {
+            if (safeBmp !== ocrBmp && !safeBmp.isRecycled) safeBmp.recycle()
+        }
     }
 
     // Copies text to the Android system clipboard using a dynamic app label.

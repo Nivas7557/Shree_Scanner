@@ -147,9 +147,14 @@ object PdfUtils {
                         }
                         else -> return decoded
                     }
-                    val corrected = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-                    if (corrected !== decoded) decoded.recycle()
-                    return corrected
+                    return try {
+                        val corrected = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                        if (corrected !== decoded) decoded.recycle()
+                        corrected
+                    } catch (oom: OutOfMemoryError) {
+                        CrashLogger.recordNonFatal("PdfUtils.decodeUriWithExif.rotateOOM", oom)
+                        decoded
+                    }
                 }
             }
 
@@ -215,9 +220,21 @@ object PdfUtils {
         watermarkText: String,
         isCleanDocumentPaper: Boolean = false
     ): Bitmap {
-        val targetW = max(180, (source.width * scale).roundToInt())
-        val targetH = max(180, (source.height * scale).roundToInt())
-        val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        val minSide = max(1, min(source.width, source.height))
+        val effectiveScale = max(scale, 180f / minSide.toFloat()).coerceAtMost(max(scale, 1.0f))
+        val targetW = max(1, (source.width * effectiveScale).roundToInt())
+        val targetH = max(1, (source.height * effectiveScale).roundToInt())
+        val out = try {
+            Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        } catch (oom: OutOfMemoryError) {
+            CrashLogger.recordNonFatal("PdfUtils.scaleBitmapCrisp.OOM", oom)
+            val fallbackScale = min(0.65f, 1400f / max(1, max(source.width, source.height)).toFloat())
+            Bitmap.createBitmap(
+                max(1, (source.width * fallbackScale).roundToInt()),
+                max(1, (source.height * fallbackScale).roundToInt()),
+                Bitmap.Config.ARGB_8888
+            )
+        }
         val canvas = Canvas(out)
         canvas.drawColor(Color.WHITE)
 
@@ -630,7 +647,7 @@ object PdfUtils {
         //eng Always route PDF exports through ScanStorage.exportCacheDir so public/sandbox storage rules stay consistent.
         val outDir = ScanStorage.exportCacheDir(context).apply { mkdirs() }
         val appFolder = AppConstants.folderName(context)
-        val safeName = sanitizeFilename(title, "$appFolder-Document")
+        val safeName = sanitizeFilename(title, "$appFolder-Document").take(120)
         val outFile = File(outDir, "$safeName.pdf")
         val footerDateLabel = java.text.SimpleDateFormat("dd MMM yyyy", Locale.US)
             .format(java.util.Date())
@@ -1271,9 +1288,11 @@ object PdfUtils {
                     try {
                         pdf.openPage(i).use { page ->
                             val maxSide = max(1, max(page.width, page.height))
-                            val scale = min(1.85f, 1650f / maxSide.toFloat()).coerceAtLeast(0.5f)
-                            val w = max(200, (page.width * scale).roundToInt())
-                            val h = max(200, (page.height * scale).roundToInt())
+                            val minPageSide = max(1, min(page.width, page.height))
+                            val rawScale = min(1.85f, 1650f / maxSide.toFloat()).coerceAtLeast(0.5f)
+                            val scale = max(rawScale, 200f / minPageSide.toFloat()).coerceAtMost(2400f / maxSide.toFloat())
+                            val w = max(1, (page.width * scale).roundToInt())
+                            val h = max(1, (page.height * scale).roundToInt())
                             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                             try {
                                 Canvas(bmp).drawColor(Color.WHITE)
