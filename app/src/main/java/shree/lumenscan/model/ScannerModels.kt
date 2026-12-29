@@ -352,11 +352,10 @@ enum class UpdateChannel(val label: String, val summary: String) {
 }
 
 enum class DewarpMode(val code: Int, val label: String, val shortLabel: String, val summary: String) {
-    AUTO(0, "Smart Flat (5–10%)", "Smart", "Confidence-gated 2D rectifier for gentle tilts & ripples without over-warping"),
-    CYLINDER(1, "Pro 1: 3D Roll", "Roll", "Developable cylinder unroller for curved books & rolled pages"),
-    TEXTLINE(2, "Pro 2: Textline", "Lines", "Multi-band baseline leveler for wavy & fluttered text"),
-    PLANAR(3, "Off (Planar 2D)", "Off", "Rigid 4-point perspective only — zero extra warping"),
-    AI_BRAIN(4, "AI Brain (Deep)", "AI Brain", "Uses downloaded on-device pack for >10% bends; falls back safely to Smart Flat")
+    AUTO(0, "Smart 3D Auto", "Auto 3D", "Zero-hardcode differential skew spline + 3D depth unrolling gated cleanly on flat pages"),
+    CYLINDER(1, "Pro 1: 3D Roll", "Roll", "Arc-length isometric unrolling for curved books, gutters & rolled sheets"),
+    TEXTLINE(2, "Pro 2: Textline", "Lines", "Smooth multi-band differential skew leveling for wavy or tilted rows"),
+    PLANAR(3, "Off (Planar 2D)", "Off", "Rigid 4-point perspective only — zero extra warping")
 }
 
 data class AppSettings(
@@ -396,10 +395,7 @@ data class AppSettings(
     // GitHub Releases self-update channel preference & duplicate-suppression state
     val updateChannel: UpdateChannel = UpdateChannel.STABLE,
     val skippedUpdateTag: String = "",
-    val updateRepoSlug: String = "",
-    // Optional on-device AI Brain (document unwarping model pack) URL & smart gating toggle
-    val aiBrainModelUrl: String = "",
-    val aiBrainAutoUse: Boolean = true
+    val updateRepoSlug: String = ""
 )
 
 data class ScanPage(

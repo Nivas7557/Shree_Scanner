@@ -110,9 +110,9 @@ import kotlinx.coroutines.delay
 
 enum class SettingsCategory(val label: String, val fullTitle: String, val subtitle: String) {
     SCAN_AI(
-        label = "Scan & AI",
-        fullTitle = "Scanner & AI Engine",
-        subtitle = "Default filter, resolution, dewarp & AI pack"
+        label = "Scan & 3D",
+        fullTitle = "Scanner & 3D Engine",
+        subtitle = "Default filter, resolution, 3D dewarp & edge snap"
     ),
     APPEARANCE(
         label = "Appearance",

@@ -793,9 +793,27 @@ internal object FlatbedFallbackEngine {
         val hasMicro = microField.active
 
         val dstPixels = IntArray(outW * outH)
+        val outOfFrameMask = BooleanArray(outW * outH)
+        var anyOutOfFrame = false
         val swMax = (sw - 1).toFloat()
         val shMax = (sh - 1).toFloat()
 
+        // Precompute 1D LUTs for Stage 1 single-pass 3D unrolling + differential skew + depth scaling
+        val bandTanY = FloatArray(outH)
+        val unrollULut = FloatArray(outW)
+        val depthScaleVLut = FloatArray(outW)
+        if (hasMicro) {
+            for (y in 0 until outH) {
+                bandTanY[y] = microField.sampleBandSkewTan(y * invH)
+            }
+            for (x in 0 until outW) {
+                val rawU = x * invW
+                unrollULut[x] = microField.sampleUnrolledU(rawU)
+                depthScaleVLut[x] = microField.sampleDepthScaleV(rawU)
+            }
+        }
+
+        val outOfFrameFlags = BooleanArray(outH)
         parallelRows(outH) { startY, endY ->
             if (h != null) {
                 val h0 = h[0]; val h1 = h[1]; val h2 = h[2]
@@ -808,6 +826,8 @@ internal object FlatbedFallbackEngine {
                     val baseX = h1 * rawV + h2
                     val baseY = h4 * rawV + h5
                     val baseD = h7 * rawV + 1.0
+                    val tanBandRow = if (hasMicro) bandTanY[y] else 0f
+                    var rowOut = false
                     for (x in 0 until outW) {
                         val rawU = x * invW
                         var uF: Float
@@ -818,7 +838,8 @@ internal object FlatbedFallbackEngine {
                             uF = ((dx * cosA - dy * sinA) * invFit / aspect + 0.5f)
                             vF = ((dx * sinA + dy * cosA) * invFit + 0.5f)
                             if (uF < 0f || uF > 1f || vF < 0f || vF > 1f) {
-                                dstPixels[rowOffset + x] = Color.WHITE
+                                outOfFrameMask[rowOffset + x] = true
+                                rowOut = true
                                 continue
                             }
                         } else {
@@ -827,10 +848,19 @@ internal object FlatbedFallbackEngine {
                         }
 
                         if (hasMicro) {
+                            // 1) Arc-length isometric 3D horizontal unrolling (identity when flat)
+                            val uIso = unrollULut[x]
+                            uF = (uF + (uIso - rawU)).coerceIn(-0.02f, 1.02f)
+                            // 2) Smooth differential skew θ(v) + vertical depth foreshortening scale
+                            val uRel = rawU - 0.5f
+                            val dScale = depthScaleVLut[x]
+                            vF = ((vF - 0.5f) * dScale + 0.5f + tanBandRow * uRel)
+                            // 3) Elastic damped-Laplacian micro-dewarp residual
                             uF += microField.sampleDx(rawU, rawV)
                             vF += microField.sampleDy(rawU, rawV)
                             if (uF < -0.02f || uF > 1.02f || vF < -0.02f || vF > 1.02f) {
-                                dstPixels[rowOffset + x] = Color.WHITE
+                                outOfFrameMask[rowOffset + x] = true
+                                rowOut = true
                                 continue
                             }
                         }
@@ -858,13 +888,15 @@ internal object FlatbedFallbackEngine {
                             fx += dX * swMax
                             fy += dY * shMax
                         }
-                        // Torn/outside frame pixels cleanly pad white paper edge; interior uses anti-ringing Catmull-Rom bicubic
+                        // Mark torn/outside frame pixels for dynamic local paper & micro-grain diffusion
                         if (fx < -0.5f || fx > swMax + 0.5f || fy < -0.5f || fy > shMax + 0.5f) {
-                            dstPixels[rowOffset + x] = Color.WHITE
+                            outOfFrameMask[rowOffset + x] = true
+                            rowOut = true
                         } else {
                             dstPixels[rowOffset + x] = sampleBicubicAntiRing(srcPixels, sw, sh, fx, fy)
                         }
                     }
+                    if (rowOut) outOfFrameFlags[y] = true
                 }
             } else {
                 for (y in startY until endY) {
@@ -883,7 +915,244 @@ internal object FlatbedFallbackEngine {
                 }
             }
         }
+        for (flag in outOfFrameFlags) {
+            if (flag) {
+                anyOutOfFrame = true
+                break
+            }
+        }
+        if (anyOutOfFrame) {
+            fillOutOfFrameCornersWithPaper(dstPixels, outOfFrameMask, outW, outH, addNaturalGrain = (filterCode == 0))
+        }
         return dstPixels
+    }
+
+    // Dynamic local paper tone diffusion + empirical micro-grain synthesis for out-of-frame/torn/skewed corners.
+    private fun fillOutOfFrameCornersWithPaper(
+        pixels: IntArray,
+        outMask: BooleanArray,
+        w: Int,
+        h: Int,
+        addNaturalGrain: Boolean
+    ) {
+        if (w < 8 || h < 8) return
+        val stepY = max(1, h / 40)
+        val stepX = max(1, w / 40)
+        val lumList = ArrayList<Float>(1700)
+        val rList = ArrayList<Float>(1700)
+        val gList = ArrayList<Float>(1700)
+        val bList = ArrayList<Float>(1700)
+
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val idx = y * w + x
+                if (!outMask[idx]) {
+                    val c = pixels[idx]
+                    val r = ((c shr 16) and 0xFF).toFloat()
+                    val g = ((c shr 8) and 0xFF).toFloat()
+                    val b = (c and 0xFF).toFloat()
+                    lumList.add(0.299f * r + 0.587f * g + 0.114f * b)
+                    rList.add(r); gList.add(g); bList.add(b)
+                }
+                x += stepX
+            }
+            y += stepY
+        }
+        if (lumList.size < 12) {
+            for (i in outMask.indices) if (outMask[i]) pixels[i] = Color.WHITE
+            return
+        }
+        val order = lumList.indices.sortedBy { lumList[it] }
+        val lo = (order.size * 65) / 100
+        val hi = max(lo + 1, (order.size * 92) / 100)
+        var sr = 0.0; var sg = 0.0; var sb = 0.0
+        for (k in lo until hi) {
+            val oi = order[k]
+            sr += rList[oi]; sg += gList[oi]; sb += bList[oi]
+        }
+        val invCnt = 1.0 / (hi - lo)
+        val paperR = (sr * invCnt).toFloat()
+        val paperG = (sg * invCnt).toFloat()
+        val paperB = (sb * invCnt).toFloat()
+        val paperLuma = 0.299f * paperR + 0.587f * paperG + 0.114f * paperB
+        val q50 = lumList[order[order.size / 2]]
+        val q90 = lumList[order[(order.size * 90) / 100]]
+        val paperSpread = max(12f, q90 - q50)
+        val minValidPaperL = max(35f, paperLuma - paperSpread * 1.45f)
+        val maxValidChroma = (paperSpread * 1.35f).coerceIn(24f, 62f)
+
+        // Empirical micro-grain std dev from clean flat paper interior pixels (zero hardcoded 2.4f)
+        val grainSamples = ArrayList<Float>(512)
+        if (addNaturalGrain) {
+            val gStepY = max(2, h / 48)
+            val gStepX = max(2, w / 48)
+            var gy = 1
+            while (gy < h - 1) {
+                var gx = 1
+                while (gx < w - 1) {
+                    val idx = gy * w + gx
+                    if (!outMask[idx] && !outMask[idx - 1] && !outMask[idx + 1]) {
+                        val c = pixels[idx]
+                        val l = 0.299f * ((c shr 16) and 0xFF) + 0.587f * ((c shr 8) and 0xFF) + 0.114f * (c and 0xFF)
+                        if (l >= minValidPaperL) {
+                            val cl = pixels[idx - 1]
+                            val cr = pixels[idx + 1]
+                            val ll = 0.299f * ((cl shr 16) and 0xFF) + 0.587f * ((cl shr 8) and 0xFF) + 0.114f * (cl and 0xFF)
+                            val lr = 0.299f * ((cr shr 16) and 0xFF) + 0.587f * ((cr shr 8) and 0xFF) + 0.114f * (cr and 0xFF)
+                            val hp = abs(l - (ll + lr) * 0.5f)
+                            if (hp < paperSpread * 0.5f) grainSamples.add(hp)
+                        }
+                    }
+                    gx += gStepX
+                }
+                gy += gStepY
+            }
+        }
+        val paperGrainSigma = if (grainSamples.size >= 16) {
+            grainSamples.sort()
+            (grainSamples[grainSamples.size / 2] * 1.48f).coerceIn(0.4f, 4.5f)
+        } else 0.9f
+
+        // Coarse 36x36 lighting-matched paper tone grid diffused smoothly into out-of-frame corners
+        val gw = 36
+        val gh = 36
+        val gR = FloatArray(gw * gh)
+        val gG = FloatArray(gw * gh)
+        val gB = FloatArray(gw * gh)
+        val gW = FloatArray(gw * gh)
+        val sY = max(1, h / 180)
+        val sX = max(1, w / 180)
+        y = 0
+        while (y < h) {
+            val cy = min(gh - 1, (y * gh) / max(1, h))
+            var x = 0
+            while (x < w) {
+                val idx = y * w + x
+                if (!outMask[idx]) {
+                    val c = pixels[idx]
+                    val r = ((c shr 16) and 0xFF).toFloat()
+                    val g = ((c shr 8) and 0xFF).toFloat()
+                    val b = (c and 0xFF).toFloat()
+                    val l = 0.299f * r + 0.587f * g + 0.114f * b
+                    val chroma = max(r, max(g, b)) - min(r, min(g, b))
+                    if (l >= minValidPaperL && chroma <= maxValidChroma) {
+                        val gi = cy * gw + min(gw - 1, (x * gw) / max(1, w))
+                        gR[gi] += r; gG[gi] += g; gB[gi] += b; gW[gi] += 1f
+                    }
+                }
+                x += sX
+            }
+            y += sY
+        }
+        val valid = BooleanArray(gw * gh)
+        for (i in valid.indices) {
+            if (gW[i] > 0.5f) {
+                gR[i] /= gW[i]; gG[i] /= gW[i]; gB[i] /= gW[i]
+                valid[i] = true
+            } else {
+                gR[i] = paperR; gG[i] = paperG; gB[i] = paperB
+            }
+        }
+        repeat(12) {
+            val nR = gR.copyOf(); val nG = gG.copyOf(); val nB = gB.copyOf()
+            val nV = valid.copyOf()
+            for (gy in 0 until gh) {
+                for (gx in 0 until gw) {
+                    val gi = gy * gw + gx
+                    if (valid[gi]) continue
+                    var ar = 0f; var ag = 0f; var ab = 0f; var cnt = 0
+                    if (gx > 0 && valid[gi - 1]) { ar += gR[gi - 1]; ag += gG[gi - 1]; ab += gB[gi - 1]; cnt++ }
+                    if (gx + 1 < gw && valid[gi + 1]) { ar += gR[gi + 1]; ag += gG[gi + 1]; ab += gB[gi + 1]; cnt++ }
+                    if (gy > 0 && valid[gi - gw]) { ar += gR[gi - gw]; ag += gG[gi - gw]; ab += gB[gi - gw]; cnt++ }
+                    if (gy + 1 < gh && valid[gi + gw]) { ar += gR[gi + gw]; ag += gG[gi + gw]; ab += gB[gi + gw]; cnt++ }
+                    if (cnt > 0) {
+                        nR[gi] = (ar / cnt) * 0.92f + paperR * 0.08f
+                        nG[gi] = (ag / cnt) * 0.92f + paperG * 0.08f
+                        nB[gi] = (ab / cnt) * 0.92f + paperB * 0.08f
+                        nV[gi] = true
+                    }
+                }
+            }
+            System.arraycopy(nR, 0, gR, 0, gR.size)
+            System.arraycopy(nG, 0, gG, 0, gG.size)
+            System.arraycopy(nB, 0, gB, 0, gB.size)
+            System.arraycopy(nV, 0, valid, 0, valid.size)
+        }
+
+        // 2-pass Manhattan distance field for seamless feathered boundary blending
+        val featherPx = (min(w, h) / 140).coerceIn(6, 14)
+        val dist = ByteArray(w * h) { if (outMask[it]) 0 else (featherPx + 1).toByte() }
+        for (py in 0 until h) {
+            val row = py * w
+            for (px in 0 until w) {
+                val i = row + px
+                var d = dist[i].toInt() and 0xFF
+                if (d == 0) continue
+                if (px > 0) { val nd = (dist[i - 1].toInt() and 0xFF) + 1; if (nd < d) d = nd }
+                if (py > 0) { val nd = (dist[i - w].toInt() and 0xFF) + 1; if (nd < d) d = nd }
+                dist[i] = d.toByte()
+            }
+        }
+        for (py in h - 1 downTo 0) {
+            val row = py * w
+            for (px in w - 1 downTo 0) {
+                val i = row + px
+                var d = dist[i].toInt() and 0xFF
+                if (d == 0) continue
+                if (px + 1 < w) { val nd = (dist[i + 1].toInt() and 0xFF) + 1; if (nd < d) d = nd }
+                if (py + 1 < h) { val nd = (dist[i + w].toInt() and 0xFF) + 1; if (nd < d) d = nd }
+                dist[i] = d.toByte()
+            }
+        }
+
+        val invW = (gw - 1).toFloat() / max(1, w - 1)
+        val invH = (gh - 1).toFloat() / max(1, h - 1)
+        val grainAmp = paperGrainSigma * 1.85f
+        for (py in 0 until h) {
+            val row = py * w
+            val fy = py * invH
+            val y0 = fy.toInt().coerceIn(0, gh - 2)
+            val ty = fy - y0
+            for (px in 0 until w) {
+                val i = row + px
+                val d = dist[i].toInt() and 0xFF
+                if (d > featherPx) continue
+                val fx = px * invW
+                val x0 = fx.toInt().coerceIn(0, gw - 2)
+                val tx = fx - x0
+                val i00 = y0 * gw + x0
+                val i10 = i00 + 1
+                val i01 = i00 + gw
+                val i11 = i01 + 1
+                val pr = (gR[i00] + (gR[i10] - gR[i00]) * tx) * (1f - ty) + (gR[i01] + (gR[i11] - gR[i01]) * tx) * ty
+                val pg = (gG[i00] + (gG[i10] - gG[i00]) * tx) * (1f - ty) + (gG[i01] + (gG[i11] - gG[i01]) * tx) * ty
+                val pb = (gB[i00] + (gB[i10] - gB[i00]) * tx) * (1f - ty) + (gB[i01] + (gB[i11] - gB[i01]) * tx) * ty
+
+                if (d == 0) {
+                    var grain = 0f
+                    if (addNaturalGrain) {
+                        var hHash = (px * 374761393) + (py * 668265263)
+                        hHash = (hHash xor (hHash ushr 13)) * 1274126177
+                        grain = (((hHash ushr 24) and 0xFF) / 255f - 0.5f) * grainAmp
+                    }
+                    val ri = (pr + grain).roundToInt().coerceIn(0, 255)
+                    val gi = (pg + grain).roundToInt().coerceIn(0, 255)
+                    val bi = (pb + grain).roundToInt().coerceIn(0, 255)
+                    pixels[i] = (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
+                } else {
+                    val t = d.toFloat() / (featherPx + 1)
+                    val keepW = t * t * (3f - 2f * t)
+                    val fillW = 1f - keepW
+                    val c = pixels[i]
+                    val ri = (((c shr 16) and 0xFF) * keepW + pr * fillW).roundToInt().coerceIn(0, 255)
+                    val gi = (((c shr 8) and 0xFF) * keepW + pg * fillW).roundToInt().coerceIn(0, 255)
+                    val bi = ((c and 0xFF) * keepW + pb * fillW).roundToInt().coerceIn(0, 255)
+                    pixels[i] = (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
+                }
+            }
+        }
     }
 
     fun enhanceCapturedBitmap(source: Bitmap, sharpness: Float = 24f): Bitmap {
@@ -1014,9 +1283,17 @@ internal object FlatbedFallbackEngine {
         }
     }
 
-    private class BgGrid(val gw: Int, val gh: Int, val r: FloatArray, val g: FloatArray, val b: FloatArray)
+    private class BgGrid(
+        val gw: Int,
+        val gh: Int,
+        val r: FloatArray,
+        val g: FloatArray,
+        val b: FloatArray,
+        val noiseSigma: Float,
+        val dynamicFloor: Float
+    )
 
-    //eng Multi-scale envelope paper field: separates low-chroma bright paper from dark photos/shadows/yellow casts.
+    // Multi-scale envelope paper field: derives adaptive illumination floor & noise floor directly from image quantiles.
     private fun estimateFlatbedPaperField(pixels: IntArray, w: Int, h: Int): BgGrid {
         val gw = 64.coerceIn(16, min(w, 64))
         val gh = ((gw.toFloat() * h) / max(1, w)).roundToInt().coerceIn(16, min(h, 88))
@@ -1074,16 +1351,35 @@ internal object FlatbedFallbackEngine {
             }
         }
 
-        // Compute 75th-percentile global paper floor so large dark photos can't drag surrounding paper black
+        // Estimate image noise sigma cleanly on a compact stride grid (zero hardcoded ISO threshold)
+        val nW = min(96, w)
+        val nH = min(128, h)
+        val nLuma = FloatArray(nW * nH)
+        for (ny in 0 until nH) {
+            val sy = (ny * h) / nH
+            val row = sy * w
+            for (nx in 0 until nW) {
+                val c = pixels[row + (nx * w) / nW]
+                nLuma[ny * nW + nx] = 0.299f * ((c shr 16) and 0xFF) + 0.587f * ((c shr 8) and 0xFF) + 0.114f * (c and 0xFF)
+            }
+        }
+        val noiseSigma = MicroDewarpField.estimateNoiseSigma(nLuma, nW, nH)
+
+        // Adaptive illumination floor derived from trimmed paper percentiles (p25, p75) + noise sigma
         val sortedL = lumaSamples.sortedArray()
+        val p25 = sortedL[(sortedL.size * 25) / 100]
         val p75 = sortedL[(sortedL.size * 75) / 100]
-        val floor = (p75 * 0.68f).coerceIn(85f, 210f)
+        val dynamicSpread = max(12f, p75 - p25)
+        val floor = max(p75 * 0.62f, p75 - dynamicSpread * 1.45f).coerceIn(
+            (48f + noiseSigma * 3.8f).coerceAtMost(120f),
+            215f
+        )
 
         val dilR = max(3, min(gw, gh) / 11)
         val rDil = dilateAndSmoothGrid(rGrid, gw, gh, dilR, floor)
         val gDil = dilateAndSmoothGrid(gGrid, gw, gh, dilR, floor)
         val bDil = dilateAndSmoothGrid(bGrid, gw, gh, dilR, floor)
-        return BgGrid(gw, gh, rDil, gDil, bDil)
+        return BgGrid(gw, gh, rDil, gDil, bDil, noiseSigma, floor)
     }
 
     private fun dilateAndSmoothGrid(src: FloatArray, gw: Int, gh: Int, dilRad: Int, floor: Float): FloatArray {
@@ -1184,13 +1480,34 @@ internal object FlatbedFallbackEngine {
         val bgR = bg.r
         val bgG = bg.g
         val bgB = bg.b
+        val noiseSigma = bg.noiseSigma
+        val minSafeBg = (52f + noiseSigma * 3.8f).coerceIn(55f, 132f)
 
-        // Compact 1-byte-per-pixel local mean luma field for noise-gated local ink contrast & glare stroke protection
+        // Compact 1-byte-per-pixel local mean luma field for HF/LF ink separation & glare stroke protection
         val lceRadius = (min(width, height) / 110).coerceIn(6, 14)
         val localMeanLuma = buildLocalMeanLumaByte(pixels, width, height, lceRadius)
 
         parallelRows(height) { startY, endY ->
+            var prevLuma = FloatArray(width)
+            var curLuma = FloatArray(width)
+            var nextLuma = FloatArray(width)
+            fun fillLumaRow(rowY: Int, dst: FloatArray) {
+                val base = rowY * width
+                for (xi in 0 until width) {
+                    val px = pixels[base + xi]
+                    dst[xi] = (((px shr 16) and 0xFF) * 77 + ((px shr 8) and 0xFF) * 150 + (px and 0xFF) * 29 shr 8).toFloat()
+                }
+            }
+            if (startY < endY) {
+                fillLumaRow(startY, curLuma)
+                System.arraycopy(curLuma, 0, prevLuma, 0, width)
+            }
             for (y in startY until endY) {
+                if (y + 1 < endY) {
+                    fillLumaRow(y + 1, nextLuma)
+                } else {
+                    System.arraycopy(curLuma, 0, nextLuma, 0, width)
+                }
                 val fy = y * yScale
                 val y0 = fy.toInt().coerceIn(0, gh - 1)
                 val y1 = min(gh - 1, y0 + 1)
@@ -1207,9 +1524,9 @@ internal object FlatbedFallbackEngine {
                     val i00 = bgRow0 + x0; val i10 = bgRow0 + x1
                     val i01 = bgRow1 + x0; val i11 = bgRow1 + x1
 
-                    val br = max(78f, bgR[i00] * w00 + bgR[i10] * w10 + bgR[i01] * w01 + bgR[i11] * w11)
-                    val bgg = max(78f, bgG[i00] * w00 + bgG[i10] * w10 + bgG[i01] * w01 + bgG[i11] * w11)
-                    val bb = max(78f, bgB[i00] * w00 + bgB[i10] * w10 + bgB[i01] * w01 + bgB[i11] * w11)
+                    val br = max(minSafeBg, bgR[i00] * w00 + bgR[i10] * w10 + bgR[i01] * w01 + bgR[i11] * w11)
+                    val bgg = max(minSafeBg, bgG[i00] * w00 + bgG[i10] * w10 + bgG[i01] * w01 + bgG[i11] * w11)
+                    val bb = max(minSafeBg, bgB[i00] * w00 + bgB[i10] * w10 + bgB[i01] * w01 + bgB[i11] * w11)
 
                     val c = pixels[row + x]
                     val rRaw = ((c shr 16) and 0xFF).toFloat()
@@ -1224,27 +1541,34 @@ internal object FlatbedFallbackEngine {
                     val normLuma = 0.299f * nr + 0.587f * ng + 0.114f * nb
                     val normChroma = max(nr, max(ng, nb)) - min(nr, min(ng, nb))
 
-                    // Noise-gated local stroke contrast boosts faded pen/pencil digits without amplifying flat paper noise
-                    val rawLumaByte = (((rRaw.toInt() * 77 + gRaw.toInt() * 150 + bRaw.toInt() * 29) shr 8)).toFloat()
-                    val strokeDeficit = (localMeanLuma[row + x].toInt() and 0xFF).toFloat() - rawLumaByte
+                    // True HF vs LF Ink/Shadow Separation:
+                    // Compute local gradient magnitude from immutable luma rows so smooth low-frequency dark
+                    // corners / vignetting receive hfGate ≈ 0 (ZERO dark-corner burn!), while crisp strokes get boosted.
+                    val rawLumaByte = curLuma[x]
+                    val localMean = (localMeanLuma[row + x].toInt() and 0xFF).toFloat()
+                    val strokeDeficit = localMean - rawLumaByte
+
+                    val xl = if (x > 0) x - 1 else 0
+                    val xr = if (x + 1 < width) x + 1 else width - 1
+                    val gradMag = abs(curLuma[xr] - curLuma[xl]) + abs(nextLuma[x] - prevLuma[x])
+                    val hfGate = MicroDewarpField.computeHighFreqInkGate(strokeDeficit, gradMag, noiseSigma)
+
                     var lceNr = nr
                     var lceNg = ng
                     var lceNb = nb
-                    if (strokeDeficit > 4.2f) {
-                        val pull = ((strokeDeficit - 4.2f) * 0.48f).coerceIn(0f, 36f)
-                        val denomL = max(48f, (localMeanLuma[row + x].toInt() and 0xFF).toFloat())
-                        val lceScale = (1f - pull / denomL).coerceIn(0.52f, 1f)
+                    if (hfGate > 0.02f) {
+                        val pull = (strokeDeficit * 0.52f * hfGate).coerceIn(0f, 38f)
+                        val lceScale = (1f - pull / max(48f, localMean)).coerceIn(0.50f, 1f)
                         lceNr *= lceScale
                         lceNg *= lceScale
                         lceNb *= lceScale
                     }
 
-                    // Smooth paper-white ramp with stroke protection preserves faded handwriting in bright glare corners
+                    // Smooth paper-white ramp with HF stroke protection preserves faded handwriting in glare corners
                     val linL = ((normLuma - inkBlackPoint) * invRange).coerceIn(0f, 1f)
                     val curvedL = if (gA <= 0.01f) linL else (linL * linL * gA + linL * gB).coerceIn(0f, 1f)
                     val lumaGain = if (normLuma > 0.02f) curvedL / normLuma else 0f
 
-                    // Blend luminance-scaled color with channel-stretched color so blue pens/red seals retain vivid chroma
                     val sr = ((lceNr - inkBlackPoint * 0.65f) * (1f / max(0.25f, paperLift - inkBlackPoint * 0.65f))).coerceIn(0f, 1f)
                     val sg = ((lceNg - inkBlackPoint * 0.65f) * (1f / max(0.25f, paperLift - inkBlackPoint * 0.65f))).coerceIn(0f, 1f)
                     val sb = ((lceNb - inkBlackPoint * 0.65f) * (1f / max(0.25f, paperLift - inkBlackPoint * 0.65f))).coerceIn(0f, 1f)
@@ -1264,7 +1588,7 @@ internal object FlatbedFallbackEngine {
                         outB = ml + (outB - ml) * saturationBoost
                     }
 
-                    val strokeProtect = (1f - (strokeDeficit - 5.0f) / 12.0f).coerceIn(0f, 1f)
+                    val strokeProtect = (1f - hfGate * 0.92f).coerceIn(0f, 1f)
                     if (normLuma >= paperLift && normChroma < 0.14f && strokeProtect > 0.01f) {
                         val t = ((normLuma - paperLift) / 0.055f).coerceIn(0f, 1f)
                         val whiteBlend = t * t * (3f - 2f * t) * strokeProtect
@@ -1284,6 +1608,10 @@ internal object FlatbedFallbackEngine {
                     val bi = outB.toInt().coerceIn(0, 255)
                     pixels[row + x] = (0xFF shl 24) or (ri shl 16) or (gi shl 8) or bi
                 }
+                val recycled = prevLuma
+                prevLuma = curLuma
+                curLuma = nextLuma
+                nextLuma = recycled
             }
         }
     }

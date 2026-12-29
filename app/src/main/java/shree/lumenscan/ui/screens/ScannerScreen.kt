@@ -162,7 +162,6 @@ import shree.lumenscan.nativebridge.FrameQualityMetrics
 import shree.lumenscan.nativebridge.LiveFrameAnalysis
 import shree.lumenscan.nativebridge.NativeScannerEngine
 import shree.lumenscan.nativebridge.NeuralDocumentSegmenter
-import shree.lumenscan.nativebridge.OnnxAiBrainEngine
 import shree.lumenscan.ui.theme.LocalGlossPalette
 import shree.lumenscan.ui.theme.LumenAmber
 import shree.lumenscan.ui.theme.LumenEmerald
@@ -241,12 +240,6 @@ fun ScannerScreen(
     }
     var showResolutionMenu by remember { mutableStateOf(false) }
 
-    // Pre-warm any active downloaded ONNX AI Brain pack on IO thread so the live indicator reflects real readiness.
-    val onnxStatus by OnnxAiBrainEngine.lastRunStatus.collectAsState()
-    LaunchedEffect(Unit) {
-        OnnxAiBrainEngine.warmUpActivePack(context)
-    }
-
     var hasCameraPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
@@ -320,67 +313,150 @@ fun ScannerScreen(
 
     // Live inertial hand-shake intensity measured via gyroscope (with accelerometer delta fallback).
     var gyroMotionLevel by remember { mutableFloatStateOf(0f) }
+    // Live display-aligned tilt for the leveling spirit bubble (-1f..1f where 0,0 is flat/level).
+    var levelTiltX by remember { mutableFloatStateOf(0f) }
+    var levelTiltY by remember { mutableFloatStateOf(0f) }
+    var levelTiltDeg by remember { mutableFloatStateOf(0f) }
+    var hasLevelSensor by remember { mutableStateOf(false) }
     var prevStableCorners by remember { mutableStateOf<List<NormPoint>>(emptyList()) }
     var stabilityCount by remember { mutableIntStateOf(0) }
     var isCapturing by remember { mutableStateOf(false) }
     var lastAutoTriggerMs by remember { mutableLongStateOf(0L) }
-    var showShutterPulse by remember { mutableStateOf(false) }
+    val shutterAnim = remember { Animatable(0f) }
     var shutterNonce by remember { mutableIntStateOf(0) }
+    val isPhoneLevel = hasLevelSensor && hypot(levelTiltX.toDouble(), levelTiltY.toDouble()) <= 0.17
 
-    // Monitors device hand stability via gyroscope/accelerometer so capture waits out micro-shake.
+    // Monitors device hand stability (gyro) and 2D tilt angle (gravity/accelerometer) for the spirit bubble.
     DisposableEffect(hasCameraPermission) {
         if (!hasCameraPermission) return@DisposableEffect onDispose {}
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val displayManager = context.getSystemService(android.hardware.display.DisplayManager::class.java)
         val gyroSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-        val accelSensor = if (gyroSensor == null) sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) else null
-        val activeSensor = gyroSensor ?: accelSensor
-        if (sensorManager == null || activeSensor == null) {
+        val gravitySensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+        val accelSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        val tiltSensor = gravitySensor ?: accelSensor
+        val motionFallbackSensor = if (gyroSensor == null) accelSensor else null
+        hasLevelSensor = tiltSensor != null
+        if (sensorManager == null || (gyroSensor == null && tiltSensor == null)) {
             return@DisposableEffect onDispose {}
         }
 
         val lastAccel = FloatArray(3)
         var hasLastAccel = false
+        var smoothSx = 0f
+        var smoothSy = 0f
+        var hasTiltSample = false
+
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
-                val rawMotion = if (event.sensor.type == Sensor.TYPE_GYROSCOPE) {
-                    hypot(
-                        hypot(event.values[0].toDouble(), event.values[1].toDouble()),
-                        event.values[2].toDouble()
-                    ).toFloat()
-                } else {
-                    if (!hasLastAccel) {
-                        lastAccel[0] = event.values[0]
-                        lastAccel[1] = event.values[1]
-                        lastAccel[2] = event.values[2]
-                        hasLastAccel = true
-                        0f
-                    } else {
-                        val dx = event.values[0] - lastAccel[0]
-                        val dy = event.values[1] - lastAccel[1]
-                        val dz = event.values[2] - lastAccel[2]
-                        lastAccel[0] = event.values[0]
-                        lastAccel[1] = event.values[1]
-                        lastAccel[2] = event.values[2]
-                        (hypot(hypot(dx.toDouble(), dy.toDouble()), dz.toDouble()) * 0.35).toFloat()
+                when (event.sensor.type) {
+                    Sensor.TYPE_GYROSCOPE -> {
+                        val rawMotion = hypot(
+                            hypot(event.values[0].toDouble(), event.values[1].toDouble()),
+                            event.values[2].toDouble()
+                        ).toFloat()
+                        gyroMotionLevel = (gyroMotionLevel * 0.70f + rawMotion * 0.30f).coerceIn(0f, 5f)
+                    }
+                    Sensor.TYPE_GRAVITY, Sensor.TYPE_ACCELEROMETER -> {
+                        if (motionFallbackSensor != null && event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
+                            if (!hasLastAccel) {
+                                lastAccel[0] = event.values[0]
+                                lastAccel[1] = event.values[1]
+                                lastAccel[2] = event.values[2]
+                                hasLastAccel = true
+                            } else {
+                                val dx = event.values[0] - lastAccel[0]
+                                val dy = event.values[1] - lastAccel[1]
+                                val dz = event.values[2] - lastAccel[2]
+                                lastAccel[0] = event.values[0]
+                                lastAccel[1] = event.values[1]
+                                lastAccel[2] = event.values[2]
+                                val rawMotion = (hypot(hypot(dx.toDouble(), dy.toDouble()), dz.toDouble()) * 0.35).toFloat()
+                                gyroMotionLevel = (gyroMotionLevel * 0.70f + rawMotion * 0.30f).coerceIn(0f, 5f)
+                            }
+                        }
+
+                        if (tiltSensor != null && event.sensor.type == tiltSensor.type) {
+                            val ax = event.values[0]
+                            val ay = event.values[1]
+                            val az = event.values[2]
+                            val rotation = displayManager?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.rotation
+                                ?: android.view.Surface.ROTATION_0
+                            // Remap sensor vector into upright display coordinates so bubble floats toward the higher edge.
+                            val rawSx = when (rotation) {
+                                android.view.Surface.ROTATION_90 -> -ay
+                                android.view.Surface.ROTATION_180 -> -ax
+                                android.view.Surface.ROTATION_270 -> ay
+                                else -> ax
+                            }
+                            val rawSy = when (rotation) {
+                                android.view.Surface.ROTATION_90 -> ax
+                                android.view.Surface.ROTATION_180 -> -ay
+                                android.view.Surface.ROTATION_270 -> -ax
+                                else -> ay
+                            }
+                            // When held upright (wall/board scan), level only horizontal roll smoothly.
+                            val uprightMode = kotlin.math.abs(az) < 4.0f
+                            val effectiveSy = if (uprightMode) 0f else rawSy
+                            val alpha = if (event.sensor.type == Sensor.TYPE_GRAVITY) 0.22f else 0.14f
+                            if (!hasTiltSample) {
+                                smoothSx = rawSx
+                                smoothSy = effectiveSy
+                                hasTiltSample = true
+                            } else {
+                                smoothSx = smoothSx * (1f - alpha) + rawSx * alpha
+                                smoothSy = smoothSy * (1f - alpha) + effectiveSy * alpha
+                            }
+                            val mag = hypot(smoothSx.toDouble(), smoothSy.toDouble()).toFloat()
+                            val g = 9.81f
+                            val deg = Math.toDegrees(kotlin.math.asin((mag / g).coerceIn(0f, 1f).toDouble())).toFloat()
+                            // ±2.5 m/s² (~14.8°) maps smoothly to full outer bubble ring travel.
+                            val maxG = 2.5f
+                            var nx = smoothSx / maxG
+                            var ny = -smoothSy / maxG // Canvas +Y points down, so negate for upward tilt.
+                            val dist = hypot(nx.toDouble(), ny.toDouble()).toFloat()
+                            if (dist > 1f) {
+                                nx /= dist
+                                ny /= dist
+                            }
+                            levelTiltX = nx
+                            levelTiltY = ny
+                            levelTiltDeg = deg
+                        }
                     }
                 }
-                gyroMotionLevel = (gyroMotionLevel * 0.70f + rawMotion * 0.30f).coerceIn(0f, 5f)
             }
 
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
         }
-        sensorManager.registerListener(listener, activeSensor, SensorManager.SENSOR_DELAY_UI)
+        gyroSensor?.let { sensorManager.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI) }
+        tiltSensor?.let { sensorManager.registerListener(listener, it, SensorManager.SENSOR_DELAY_UI) }
+        if (motionFallbackSensor != null && motionFallbackSensor.type != tiltSensor?.type) {
+            sensorManager.registerListener(listener, motionFallbackSensor, SensorManager.SENSOR_DELAY_UI)
+        }
         onDispose {
             sensorManager.unregisterListener(listener)
         }
     }
 
-    // Triggers a brief optical shutter flash when a capture completes.
+    // Subtle haptic tick when the phone glides into flat level alignment with the document.
+    var prevLevelState by remember { mutableStateOf(false) }
+    LaunchedEffect(isPhoneLevel, showGrid) {
+        if (showGrid && isPhoneLevel && !prevLevelState) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        prevLevelState = isPhoneLevel
+    }
+
+    // Plays a crisp mechanical shutter curtain blink followed by a smooth optical white flash bloom.
     LaunchedEffect(shutterNonce) {
         if (shutterNonce > 0) {
-            showShutterPulse = true
-            delay(105L)
-            showShutterPulse = false
+            shutterAnim.snapTo(0f)
+            shutterAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 360, easing = LinearEasing)
+            )
+            shutterAnim.snapTo(0f)
         }
     }
 
@@ -639,6 +715,10 @@ fun ScannerScreen(
                     }
                 }
 
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                val snapStartedAt = System.currentTimeMillis()
+                shutterNonce++
+
                 //eng Only take 2-frame burst in genuine low light with bounded timeout so daylight captures fire instantaneously.
                 val useBurst = aiHqBurstEnabled &&
                     NativeScannerEngine.isLoaded &&
@@ -674,11 +754,14 @@ fun ScannerScreen(
                     onCaptureError("Camera capture timed out — please tap shutter again")
                     return@launch
                 }
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                shutterNonce++
 
                 when (currentMode) {
-                    UnifiedCaptureMode.SINGLE -> onDocumentCaptured(finalBmp, lockedCorners)
+                    UnifiedCaptureMode.SINGLE -> {
+                        val elapsed = System.currentTimeMillis() - snapStartedAt
+                        val remaining = (240L - elapsed).coerceAtLeast(0L)
+                        if (remaining > 0L) delay(remaining)
+                        onDocumentCaptured(finalBmp, lockedCorners)
+                    }
                     UnifiedCaptureMode.BATCH -> {
                         val queued = withContext(Dispatchers.IO) {
                             //eng Save raw batch page as fast 97% JPEG so batch shutter resets smoothly in ~90ms.
@@ -1101,6 +1184,11 @@ fun ScannerScreen(
                 edgeColor = edgeColor,
                 mlKitConfidenceActive = mlKitConfidenceActive,
                 showGrid = showGrid,
+                hasLevelSensor = hasLevelSensor,
+                levelTiltX = levelTiltX,
+                levelTiltY = levelTiltY,
+                levelTiltDeg = levelTiltDeg,
+                isPhoneLevel = isPhoneLevel,
                 captureMode = captureMode,
                 targetViewCorners = targetViewCorners,
                 glossAccent = glossPalette.accent,
@@ -1151,13 +1239,75 @@ fun ScannerScreen(
                 }
             }
 
-            // Optical shutter pulse.
-            AnimatedVisibility(
-                visible = showShutterPulse,
-                enter = fadeIn(tween(40)),
-                exit = fadeOut(tween(140))
-            ) {
-                Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.42f)))
+            // Mechanical shutter curtain + smooth optical flash bloom.
+            val shutterT = shutterAnim.value
+            if (shutterT > 0.001f && shutterT < 0.999f) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+
+                    // Smooth radial white optical flash bloom (rises cleanly as shutter opens, then decays softly)
+                    val flashAlpha = when {
+                        shutterT < 0.10f -> 0f
+                        shutterT < 0.24f -> {
+                            val r = (shutterT - 0.10f) / 0.14f
+                            r * r * (3f - 2f * r) * 0.88f
+                        }
+                        else -> {
+                            val d = ((shutterT - 0.24f) / 0.72f).coerceIn(0f, 1f)
+                            (1f - d) * (1f - d) * 0.88f
+                        }
+                    }
+                    if (flashAlpha > 0.005f) {
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = flashAlpha),
+                                    Color.White.copy(alpha = flashAlpha * 0.72f)
+                                ),
+                                center = Offset(w * 0.5f, h * 0.5f),
+                                radius = kotlin.math.max(w, h) * 0.78f
+                            )
+                        )
+                        // Subtle bright viewport glint border for crisp capture feedback
+                        val strokeW = with(density) { 3.5.dp.toPx() }
+                        drawRect(
+                            color = Color.White.copy(alpha = (flashAlpha * 0.95f).coerceIn(0f, 1f)),
+                            topLeft = Offset(strokeW * 0.5f, strokeW * 0.5f),
+                            size = androidx.compose.ui.geometry.Size(w - strokeW, h - strokeW),
+                            style = Stroke(width = strokeW)
+                        )
+                    }
+
+                    // Dual mechanical shutter blades closing smoothly inward and gliding back open
+                    val bladeCover = when {
+                        shutterT < 0.18f -> {
+                            val c = shutterT / 0.18f
+                            c * c * (3f - 2f * c)
+                        }
+                        shutterT < 0.44f -> {
+                            val o = (shutterT - 0.18f) / 0.26f
+                            1f - (o * o * (3f - 2f * o))
+                        }
+                        else -> 0f
+                    }
+                    if (bladeCover > 0.005f) {
+                        val bladeH = h * 0.50f * bladeCover
+                        val bladeColor = Color(0xF005070B)
+                        // Top shutter blade
+                        drawRect(
+                            color = bladeColor,
+                            topLeft = Offset.Zero,
+                            size = androidx.compose.ui.geometry.Size(w, bladeH)
+                        )
+                        // Bottom shutter blade
+                        drawRect(
+                            color = bladeColor,
+                            topLeft = Offset(0f, h - bladeH),
+                            size = androidx.compose.ui.geometry.Size(w, bladeH)
+                        )
+                    }
+                }
             }
 
             // Tap-to-focus metering ring.
@@ -1327,92 +1477,10 @@ fun ScannerScreen(
                 ) {
                     Icon(
                         imageVector = if (showGrid) Icons.Default.GridOn else Icons.Default.GridOff,
-                        contentDescription = if (showGrid) "Hide grid" else "Show grid",
+                        contentDescription = if (showGrid) "Hide grid & level" else "Show grid & level",
                         tint = if (showGrid) glossPalette.accent else Color.White,
                         modifier = Modifier.size(20.dp)
                     )
-                }
-            }
-        }
-
-        // Live visual indicator for downloaded ONNX AI Brain packs (hidden when running the untouched inbuilt engine).
-        val showOnnxPill = onnxStatus.phase != OnnxAiBrainEngine.RunPhase.IDLE_BUILTIN
-        AnimatedVisibility(
-            visible = showOnnxPill,
-            enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 2 },
-            exit = fadeOut(tween(150)) + slideOutVertically(tween(160)) { -it / 2 },
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 60.dp)
-        ) {
-            val pillAccent = when (onnxStatus.phase) {
-                OnnxAiBrainEngine.RunPhase.WARMING_UP -> LumenAmber
-                OnnxAiBrainEngine.RunPhase.PROCESSING -> glossPalette.accent
-                OnnxAiBrainEngine.RunPhase.READY, OnnxAiBrainEngine.RunPhase.COMPLETED -> LumenEmerald
-                OnnxAiBrainEngine.RunPhase.STANDBY -> LumenAmber
-                OnnxAiBrainEngine.RunPhase.ERROR -> LumenRose
-                OnnxAiBrainEngine.RunPhase.IDLE_BUILTIN -> Color.White
-            }
-            val pulseTransition = rememberInfiniteTransition(label = "onnxBrainPulse")
-            val pulseAlpha by pulseTransition.animateFloat(
-                initialValue = 0.45f,
-                targetValue = 1.0f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 680, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "onnxPulseAlpha"
-            )
-            val borderAlpha = if (onnxStatus.isBusy) pulseAlpha else 0.62f
-
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = Color.Black.copy(alpha = 0.72f),
-                modifier = Modifier
-                    .border(1.1.dp, pillAccent.copy(alpha = borderAlpha), RoundedCornerShape(50))
-                    .testTag("scanner_onnx_status_indicator")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (onnxStatus.isBusy) {
-                        CircularProgressIndicator(
-                            color = pillAccent,
-                            strokeWidth = 1.8.dp,
-                            modifier = Modifier.size(12.dp)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Psychology,
-                            contentDescription = "ONNX AI Brain status",
-                            tint = pillAccent,
-                            modifier = Modifier.size(13.dp)
-                        )
-                    }
-                    AnimatedContent(
-                        targetState = onnxStatus.badgeText,
-                        transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(110)) },
-                        label = "scannerOnnxBadge"
-                    ) { label ->
-                        Text(
-                            text = label,
-                            color = if (onnxStatus.isBusy) pillAccent else Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
-                    if (!onnxStatus.isBusy && (onnxStatus.phase == OnnxAiBrainEngine.RunPhase.READY || onnxStatus.phase == OnnxAiBrainEngine.RunPhase.COMPLETED)) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(LumenEmerald)
-                        )
-                    }
                 }
             }
         }
@@ -1878,6 +1946,11 @@ private fun ScannerLiveOverlay(
     edgeColor: Color,
     mlKitConfidenceActive: Boolean,
     showGrid: Boolean,
+    hasLevelSensor: Boolean,
+    levelTiltX: Float,
+    levelTiltY: Float,
+    levelTiltDeg: Float,
+    isPhoneLevel: Boolean,
     captureMode: UnifiedCaptureMode,
     targetViewCorners: List<Offset>,
     glossAccent: Color,
@@ -1888,6 +1961,23 @@ private fun ScannerLiveOverlay(
     val cornerSpring = remember {
         spring<Offset>(dampingRatio = 0.90f, stiffness = 210f)
     }
+    val bubbleSpring = remember {
+        spring<Offset>(dampingRatio = 0.85f, stiffness = 260f)
+    }
+    val animBubble by animateOffsetAsState(
+        targetValue = Offset(levelTiltX, levelTiltY),
+        animationSpec = bubbleSpring,
+        label = "spiritBubble"
+    )
+    val levelRingColor by animateColorAsState(
+        targetValue = when {
+            isPhoneLevel -> LumenEmerald
+            levelTiltDeg <= 7f -> Color.White.copy(alpha = 0.88f)
+            else -> LumenAmber.copy(alpha = 0.92f)
+        },
+        animationSpec = tween(180),
+        label = "levelRingColor"
+    )
     val animC0 by animateOffsetAsState(targetViewCorners[0], cornerSpring, label = "polyC0")
     val animC1 by animateOffsetAsState(targetViewCorners[1], cornerSpring, label = "polyC1")
     val animC2 by animateOffsetAsState(targetViewCorners[2], cornerSpring, label = "polyC2")
@@ -1949,12 +2039,115 @@ private fun ScannerLiveOverlay(
             .onSizeChanged(onOverlaySizeChanged)
     ) {
         if (showGrid) {
-            val gridTint = Color.White.copy(alpha = 0.16f)
-            val strokePx = 1.dp.toPx()
-            drawLine(gridTint, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), strokePx)
-            drawLine(gridTint, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), strokePx)
-            drawLine(gridTint, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), strokePx)
-            drawLine(gridTint, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), strokePx)
+            val w = size.width
+            val h = size.height
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val shadowTint = Color.Black.copy(alpha = 0.16f)
+            val gridTint = Color.White.copy(alpha = 0.24f)
+            val shadowStroke = 1.9.dp.toPx()
+            val gridStroke = 0.95.dp.toPx()
+
+            // Crisp 3x3 rule-of-thirds alignment grid with subtle dark backing for bright white paper visibility.
+            val x1 = w / 3f
+            val x2 = w * 2f / 3f
+            val y1 = h / 3f
+            val y2 = h * 2f / 3f
+
+            drawLine(shadowTint, Offset(x1, 0f), Offset(x1, h), shadowStroke)
+            drawLine(shadowTint, Offset(x2, 0f), Offset(x2, h), shadowStroke)
+            drawLine(shadowTint, Offset(0f, y1), Offset(w, y1), shadowStroke)
+            drawLine(shadowTint, Offset(0f, y2), Offset(w, y2), shadowStroke)
+
+            drawLine(gridTint, Offset(x1, 0f), Offset(x1, h), gridStroke)
+            drawLine(gridTint, Offset(x2, 0f), Offset(x2, h), gridStroke)
+            drawLine(gridTint, Offset(0f, y1), Offset(w, y1), gridStroke)
+            drawLine(gridTint, Offset(0f, y2), Offset(w, y2), gridStroke)
+
+            // Subtle alignment intersection ticks at the 4 thirds crossings.
+            val tickHalf = 5.5.dp.toPx()
+            val tickTint = Color.White.copy(alpha = 0.42f)
+            val tickStroke = 1.3.dp.toPx()
+            val intersections = arrayOf(Offset(x1, y1), Offset(x2, y1), Offset(x1, y2), Offset(x2, y2))
+            for (pt in intersections) {
+                drawLine(tickTint, Offset(pt.x - tickHalf, pt.y), Offset(pt.x + tickHalf, pt.y), tickStroke)
+                drawLine(tickTint, Offset(pt.x, pt.y - tickHalf), Offset(pt.x, pt.y + tickHalf), tickStroke)
+            }
+
+            // Outer edge midpoint guide ticks for keeping document edges strictly parallel to the frame.
+            val edgeTickLen = 10.dp.toPx()
+            drawLine(tickTint, Offset(cx, 0f), Offset(cx, edgeTickLen), tickStroke)
+            drawLine(tickTint, Offset(cx, h - edgeTickLen), Offset(cx, h), tickStroke)
+            drawLine(tickTint, Offset(0f, cy), Offset(edgeTickLen, cy), tickStroke)
+            drawLine(tickTint, Offset(w - edgeTickLen, cy), Offset(w, cy), tickStroke)
+
+            // Leveling spirit bubble bullseye anchored cleanly at center of preview.
+            if (hasLevelSensor) {
+                val outerR = 28.dp.toPx()
+                val targetR = 11.5.dp.toPx()
+                val bubbleR = 7.8.dp.toPx()
+                val maxTravelPx = outerR - bubbleR - 2.dp.toPx()
+                val bx = cx + animBubble.x * maxTravelPx
+                val by = cy + animBubble.y * maxTravelPx
+
+                // Translucent dark-frosted circular housing so the bubble reads cleanly over white paper.
+                drawCircle(
+                    color = Color.Black.copy(alpha = if (isPhoneLevel) 0.24f else 0.28f),
+                    radius = outerR,
+                    center = Offset(cx, cy)
+                )
+                drawCircle(
+                    color = levelRingColor.copy(alpha = if (isPhoneLevel) 0.65f else 0.34f),
+                    radius = outerR,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = if (isPhoneLevel) 1.8.dp.toPx() else 1.2.dp.toPx())
+                )
+
+                // Subtle center horizontal & vertical alignment reference ticks inside housing.
+                val crossLen = 5.dp.toPx()
+                val crossTint = Color.White.copy(alpha = 0.40f)
+                val crossStroke = 1.dp.toPx()
+                drawLine(crossTint, Offset(cx - outerR + 3.dp.toPx(), cy), Offset(cx - targetR - 2.dp.toPx(), cy), crossStroke)
+                drawLine(crossTint, Offset(cx + targetR + 2.dp.toPx(), cy), Offset(cx + outerR - 3.dp.toPx(), cy), crossStroke)
+                drawLine(crossTint, Offset(cx, cy - outerR + 3.dp.toPx()), Offset(cx, cy - targetR - 2.dp.toPx()), crossStroke)
+                drawLine(crossTint, Offset(cx, cy + targetR + 2.dp.toPx()), Offset(cx, cy + outerR - 3.dp.toPx()), crossStroke)
+
+                // Inner center bullseye ring (glows emerald when flat/level).
+                if (isPhoneLevel) {
+                    drawCircle(
+                        color = LumenEmerald.copy(alpha = 0.20f),
+                        radius = targetR + 4.dp.toPx(),
+                        center = Offset(cx, cy)
+                    )
+                }
+                drawCircle(
+                    color = levelRingColor.copy(alpha = if (isPhoneLevel) 0.95f else 0.68f),
+                    radius = targetR,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = if (isPhoneLevel) 2.dp.toPx() else 1.3.dp.toPx())
+                )
+                drawLine(crossTint, Offset(cx - crossLen, cy), Offset(cx + crossLen, cy), crossStroke)
+                drawLine(crossTint, Offset(cx, cy - crossLen), Offset(cx, cy + crossLen), crossStroke)
+
+                // Floating glass spirit bubble with subtle specular highlight.
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.96f),
+                            levelRingColor.copy(alpha = if (isPhoneLevel) 0.92f else 0.80f)
+                        ),
+                        center = Offset(bx - bubbleR * 0.28f, by - bubbleR * 0.28f),
+                        radius = bubbleR * 1.35f
+                    ),
+                    radius = bubbleR,
+                    center = Offset(bx, by)
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.82f),
+                    radius = bubbleR * 0.24f,
+                    center = Offset(bx - bubbleR * 0.30f, by - bubbleR * 0.30f)
+                )
+            }
         }
         if (captureMode == UnifiedCaptureMode.BOOK_SPLIT) {
             drawLine(

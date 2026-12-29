@@ -1193,8 +1193,6 @@ object ScanStorage {
                     put("defaultQuality", settings.defaultQuality.name)
                     put("flatbedDewarp", settings.flatbedDewarp)
                     put("dewarpMode", settings.dewarpMode.name)
-                    put("aiBrainModelUrl", settings.aiBrainModelUrl)
-                    put("aiBrainAutoUse", settings.aiBrainAutoUse)
                     put("autoDetectEdges", settings.autoDetectEdges)
                     put("magnetSnapEnabled", settings.magnetSnapEnabled)
                     put("defaultDocPrefix", settings.defaultDocPrefix)
@@ -1373,8 +1371,6 @@ object ScanStorage {
                         dewarpMode = runCatching {
                             DewarpMode.valueOf(o.optString("dewarpMode", currentSettings.dewarpMode.name))
                         }.getOrDefault(currentSettings.dewarpMode),
-                        aiBrainModelUrl = o.optString("aiBrainModelUrl", currentSettings.aiBrainModelUrl),
-                        aiBrainAutoUse = o.optBoolean("aiBrainAutoUse", currentSettings.aiBrainAutoUse),
                         autoDetectEdges = o.optBoolean("autoDetectEdges", currentSettings.autoDetectEdges),
                         magnetSnapEnabled = o.optBoolean("magnetSnapEnabled", currentSettings.magnetSnapEnabled),
                         defaultDocPrefix = o.optString("defaultDocPrefix", currentSettings.defaultDocPrefix),

@@ -640,7 +640,6 @@ fun SettingsScreen(
                     options = listOf(
                         DewarpMode.PLANAR,
                         DewarpMode.AUTO,
-                        DewarpMode.AI_BRAIN,
                         DewarpMode.CYLINDER,
                         DewarpMode.TEXTLINE
                     ),
@@ -648,8 +647,7 @@ fun SettingsScreen(
                     itemLabel = { mode ->
                         when (mode) {
                             DewarpMode.PLANAR -> "Off (2D)"
-                            DewarpMode.AUTO -> "Smart 5–10%"
-                            DewarpMode.AI_BRAIN -> "AI Brain"
+                            DewarpMode.AUTO -> "Auto 3D"
                             DewarpMode.CYLINDER -> "3D Roll"
                             DewarpMode.TEXTLINE -> "Textline"
                         }
@@ -682,17 +680,6 @@ fun SettingsScreen(
                     onCheckedChange = { onSettingsChange(settings.copy(magnetSnapEnabled = it)) },
                     icon = Icons.Default.GpsFixed,
                     testTag = "settings_toggle_magnet"
-                )
-            }
-        }
-
-        if (includeToggles) {
-            Spacer(modifier = Modifier.height(8.dp))
-            SettingsCompactGroup(caption = "AI Brain Packs", darkTheme = settings.darkTheme) {
-                AiBrainPackSection(
-                    settings = settings,
-                    onSettingsChange = onSettingsChange,
-                    onFeedback = onClearCacheFeedback
                 )
             }
         }
@@ -1835,7 +1822,7 @@ fun SettingsScreen(
             ) {
                 if (searchQuery.isEmpty()) {
                     Text(
-                        text = "Search AI pack, theme, PDF, folder, updates…",
+                        text = "Search filter, dewarp, theme, PDF, folder, updates…",
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                         maxLines = 1,
@@ -1880,7 +1867,7 @@ fun SettingsScreen(
         ) {
             if (isSearching) {
                 fun matchesQuery(keywords: String): Boolean = keywords.lowercase().contains(normalizedQuery)
-                val showScan = matchesQuery("scan scanner ai engine brain pack model download onnx tflite default filter camera resolution dewarp smart flat off roll textline auto capture edge magnet snap")
+                val showScan = matchesQuery("scan scanner engine default filter camera resolution dewarp 3d auto off roll textline skew depth auto capture edge magnet snap")
                 val showAppearance = matchesQuery("appearance dark mode light theme accent color gradient matte library layout grid list haptics vibration")
                 val showExport = matchesQuery("export ocr pdf quality page size orientation margin filename template prefix watermark naming language")
                 val showStorage = matchesQuery("storage cloud save folder downloads pictures dcim expiry bin trash retention reminder backup restore zip cache google drive mega")

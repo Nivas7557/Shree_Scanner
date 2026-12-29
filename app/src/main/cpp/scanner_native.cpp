@@ -584,13 +584,23 @@ void estimateLocalPaperBg(
         }
     }
 
-    // Compute a safe global paper brightness floor (75th percentile of bright blocks) so
-    // large dark photos/banners cannot drag local paper illumination down and invert colors
+    // Derive a dynamic global paper illumination floor from p25, p75, and trimmed spread
+    // so neither dark corners nor large photos can pull illumination down or invert ink.
     float globalPaperFloor = 135.0f;
-    if (!histSamples.empty()) {
+    if (histSamples.size() >= 16) {
+        size_t p25Idx = (histSamples.size() * 25) / 100;
+        size_t p75Idx = (histSamples.size() * 75) / 100;
+        std::nth_element(histSamples.begin(), histSamples.begin() + p75Idx, histSamples.end());
+        float p75 = histSamples[p75Idx];
+        std::nth_element(histSamples.begin(), histSamples.begin() + p25Idx, histSamples.begin() + p75Idx);
+        float p25 = histSamples[p25Idx];
+        float spread = std::max(6.0f, p75 - p25);
+        float dynamicFloor = p75 - std::min(p75 * 0.42f, spread * 1.45f + 22.0f);
+        globalPaperFloor = clampf(dynamicFloor, std::max(45.0f, p75 * 0.45f), std::max(80.0f, p75 * 0.90f));
+    } else if (!histSamples.empty()) {
         size_t pIdx = (histSamples.size() * 75) / 100;
         std::nth_element(histSamples.begin(), histSamples.begin() + pIdx, histSamples.end());
-        globalPaperFloor = clampf(histSamples[pIdx] * 0.72f, 92.0f, 215.0f);
+        globalPaperFloor = clampf(histSamples[pIdx] * 0.68f, 60.0f, 215.0f);
     }
 
     // Broad morphological dilation (~9% of shorter page edge) bridges over logos, stamps, photo boxes, and wide shadows
@@ -838,21 +848,40 @@ inline Pt evalNormalEdgeDelta(const NormalCurveEdge& e, const Pt& projEdgePt) {
     return {e.nx * d, e.ny * d};
 }
 
+float estimateImageNoiseSigma(const std::vector<float>& gray, int dw, int dh);
+
+// Smooth high-frequency vs low-frequency ink/shadow gate:
+// Returns ~0 on broad dark corners / vignetting (low gradient) and ~1 on crisp strokes.
+inline float computeHighFreqInkGate(float strokeDeficit, float localGradMag, float noiseSigma) {
+    float safeNoise = std::max(1.0f, noiseSigma);
+    float deficitLow = 2.0f + safeNoise * 0.55f;
+    float deficitHigh = deficitLow + std::max(8.0f, safeNoise * 2.2f);
+    float gradLow = 3.5f + safeNoise * 0.95f;
+    float gradHigh = gradLow + std::max(12.0f, safeNoise * 3.2f);
+    float tDef = clampf((strokeDeficit - deficitLow) / std::max(1.0f, deficitHigh - deficitLow), 0.0f, 1.0f);
+    float tGrad = clampf((localGradMag - gradLow) / std::max(1.0f, gradHigh - gradLow), 0.0f, 1.0f);
+    float sDef = tDef * tDef * (3.0f - 2.0f * tDef);
+    float sGrad = tGrad * tGrad * (3.0f - 2.0f * tGrad);
+    return sDef * sGrad;
+}
+
 // =========================================================================================
 // 3D Non-Planar Flatbed Dewarping & Text Baseline Profiling Engine
 // =========================================================================================
-// Models developable cylindrical paper roll (Z(x) = Z0 * (1 - cos(pi*x))) and multi-band
-// baseline tilt / gutter arch in a single unrolled displacement field.
+// Models 3D surface elevation Z(u) via arc-length isometric unrolling, vertical perspective
+// depth scaling, and 5-band confidence-weighted Tikhonov differential skew θ(v).
 // Evaluated directly in Stage 1 single-pass Catmull-Rom bicubic sampling (zero double-resampling blur!).
 struct DewarpGrid {
     bool active = false;
     float deskewDeg = 0.0f;
     float rollAmp = 0.0f;
     float archC2 = 0.0f;
-    std::vector<float> deltaU;      // size dw: horizontal developable cylinder unroll
+    std::vector<float> deltaU;      // size dw: legacy residual horizontal offset (kept zero when unrollU active)
+    std::vector<float> unrollU;     // size dw: monotonic arc-length isometric horizontal coordinate in [0,1]
+    std::vector<float> depthScaleV; // size dw: gentle perspective height foreshortening scale in [0.94, 1.06]
     std::vector<float> archV;       // size dw: parabolic vertical gutter arch sag correction
     std::vector<float> uRel;        // size dw: relative horizontal coordinate (u - 0.5)
-    std::vector<float> tanBandDegY; // size dh: smooth vertical spline of horizontal baseline tilt
+    std::vector<float> tanBandDegY; // size dh: C1 vertical spline of differential baseline tilt θ(v)
 };
 
 DewarpGrid estimateFlatbedDeskewAndDewarp(
@@ -941,11 +970,17 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
         }
     }
 
+    const float subNoiseSigma = estimateImageNoiseSigma(subGray, pw, ph);
+    const float inkThresh = clampf(std::max(6.5f, subNoiseSigma * 2.6f), 6.5f, 24.0f);
+    const float horizNbrThresh = inkThresh * 0.68f;
+    const float vertNbrThresh = inkThresh * 0.90f;
+    const float vertSideMax = inkThresh * 0.54f;
+
     std::vector<double> integ;
     buildIntegral(subGray, pw, ph, integ);
     int rad = std::max(3, std::min(pw, ph) / 32);
 
-    // Collect horizontal printed strokes and orthogonal table columns
+    // Collect horizontal printed strokes and orthogonal table columns (noise-adaptive, zero hardcode)
     std::vector<Pt> inkPtsTop, inkPtsBot, allInkPts, vertPts;
     inkPtsTop.reserve((pw * ph) / 10);
     inkPtsBot.reserve((pw * ph) / 10);
@@ -960,13 +995,13 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
         for (int x = x0; x < x1; ++x) {
             float mean = static_cast<float>(queryIntegralMean(integ, pw, ph, x, y, rad));
             float diff = mean - subGray[y * pw + x];
-            if (diff > 11.0f) {
+            if (diff > inkThresh) {
                 float leftD = (x > 1) ? (mean - subGray[y * pw + (x - 1)]) : 0.0f;
                 float rightD = (x + 1 < pw) ? (mean - subGray[y * pw + (x + 1)]) : 0.0f;
                 float upD = (y > 1) ? (mean - subGray[(y - 1) * pw + x]) : 0.0f;
                 float dnD = (y + 1 < ph) ? (mean - subGray[(y + 1) * pw + x]) : 0.0f;
 
-                if (leftD > 7.5f || rightD > 7.5f) {
+                if (leftD > horizNbrThresh || rightD > horizNbrThresh) {
                     Pt pt{static_cast<float>(x), static_cast<float>(y)};
                     allInkPts.push_back(pt);
                     if (y < ph / 2) {
@@ -975,7 +1010,7 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
                         inkPtsBot.push_back({x - cx, y - cy});
                     }
                 }
-                if (upD > 10.0f && dnD > 10.0f && leftD < 6.0f && rightD < 6.0f) {
+                if (upD > vertNbrThresh && dnD > vertNbrThresh && leftD < vertSideMax && rightD < vertSideMax) {
                     vertPts.push_back({static_cast<float>(x), static_cast<float>(y)});
                 }
             }
@@ -1160,31 +1195,130 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
         }
     };
 
-    // Step 4: Multi-Band Text Baseline Leveling across 3 vertical bands
-    float bandMinF[3] = {0.05f, 0.30f, 0.60f};
-    float bandMaxF[3] = {0.40f, 0.70f, 0.95f};
-    float bandDeg[3] = {0.0f, 0.0f, 0.0f};
-    bool anyBandTilted = false;
-    const double bandGainReq = strictVerticalGrid ? 1.24 : 1.12;
+    // Step 4: Intelligent Differential Skew across 5 overlapping vertical bands
+    // Uses orthogonal vertical-line cross-check + confidence-weighted Tikhonov neighbor regularization
+    // so tilted regions straighten cleanly without over-skewing straight bands.
+    constexpr int NUM_BANDS = 5;
+    const float bandMinF[NUM_BANDS] = {0.04f, 0.20f, 0.36f, 0.52f, 0.68f};
+    const float bandMaxF[NUM_BANDS] = {0.32f, 0.48f, 0.64f, 0.80f, 0.96f};
+    const float bandCenterF[NUM_BANDS] = {0.18f, 0.34f, 0.50f, 0.66f, 0.82f};
+    float rawBandDeg[NUM_BANDS] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    float bandConf[NUM_BANDS] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    const double bandGainReq = strictVerticalGrid ? 1.22 : 1.11;
 
-    for (int b = 0; b < 3; ++b) {
+    auto findVertSlantInBand = [&](float yLo, float yHi, float& bestDeg, double& zeroSc, double& bestSc, int& countOut) {
+        std::vector<Pt> vSub;
+        for (const auto& p : vertPts) {
+            if (p.y >= yLo && p.y <= yHi) vSub.push_back(p);
+        }
+        countOut = static_cast<int>(vSub.size());
+        if (vSub.size() < 28) {
+            bestDeg = deskewDeg;
+            zeroSc = 1.0;
+            bestSc = 1.0;
+            return;
+        }
+        auto evalV = [&](float deg) -> double {
+            float radA = deg * 3.14159265f / 180.0f;
+            float s = std::sin(radA);
+            float c = std::cos(radA);
+            std::vector<int> hist(pw, 0);
+            for (const auto& p : vSub) {
+                int rx = static_cast<int>((p.x - cx) * c - (p.y - cy) * s + cx + 0.5f);
+                if (rx >= 0 && rx < pw) hist[rx]++;
+            }
+            double e = 0.0;
+            for (int x = 1; x < pw; ++x) {
+                double d = static_cast<double>(hist[x] - hist[x - 1]);
+                e += d * d;
+            }
+            return e;
+        };
+        zeroSc = evalV(deskewDeg);
+        bestSc = zeroSc;
+        bestDeg = deskewDeg;
+        for (float a = deskewDeg - 3.5f; a <= deskewDeg + 3.51f; a += 0.25f) {
+            double sc = evalV(a);
+            if (sc > bestSc) {
+                bestSc = sc;
+                bestDeg = a;
+            }
+        }
+    };
+
+    for (int b = 0; b < NUM_BANDS; ++b) {
         std::vector<Pt> bPts;
-        bPts.reserve(allInkPts.size() / 2);
+        bPts.reserve(allInkPts.size() / 3);
         float yLo = ph * bandMinF[b];
         float yHi = ph * bandMaxF[b];
         for (const auto& p : allInkPts) {
             if (p.y >= yLo && p.y <= yHi) bPts.push_back(p);
         }
-        float bDeg = 0.0f;
-        double zSc = 0.0, bSc = 0.0;
+        if (bPts.size() < 36) continue;
+
+        float bDeg = deskewDeg;
+        double zSc = 1.0, bSc = 1.0;
         findSlantInSubset(bPts, bDeg, zSc, bSc);
-        float relDeg = bDeg - deskewDeg;
-        if (bPts.size() >= 45 && std::fabs(relDeg) >= 0.35f && bSc > zSc * bandGainReq) {
-            // Avoid distorting flat ruled tables/ledgers with handwritten baseline wobble
-            if (!((dewarpMode == 0 || dewarpMode == 4) && strictVerticalGrid)) {
-                bandDeg[b] = clampf(relDeg, -2.5f, 2.5f);
-                anyBandTilted = true;
+        float relH = bDeg - deskewDeg;
+        double gainH = bSc / std::max(1.0, zSc);
+
+        float vDeg = deskewDeg;
+        double vzSc = 1.0, vbSc = 1.0;
+        int vCnt = 0;
+        findVertSlantInBand(yLo, yHi, vDeg, vzSc, vbSc, vCnt);
+        float relV = vDeg - deskewDeg;
+        double gainV = vbSc / std::max(1.0, vzSc);
+
+        float estDeg = relH;
+        float conf = 0.0f;
+        if (gainH >= bandGainReq && std::fabs(relH) >= 0.22f) {
+            conf = clampf(static_cast<float>((gainH - 1.0) * 3.5), 0.1f, 1.0f);
+            // Cross-check with orthogonal vertical column lines when present in this band
+            if (vCnt >= 28 && gainV >= 1.10) {
+                if (relH * relV > 0.0f) {
+                    estDeg = relH * 0.65f + relV * 0.35f;
+                    conf = std::min(1.0f, conf * 1.25f);
+                } else if (std::fabs(relV) >= 0.35f && gainV >= 1.18) {
+                    // Contradictory horizontal vs vertical tilt: damp aggressively to avoid over-skew
+                    conf *= 0.25f;
+                }
             }
+        }
+        if (!((dewarpMode == 0 || dewarpMode == 4) && strictVerticalGrid && conf < 0.72f)) {
+            rawBandDeg[b] = clampf(estDeg, -3.2f, 3.2f);
+            bandConf[b] = conf;
+        }
+    }
+
+    // Confidence-weighted Tikhonov neighbor smoothing with zero prior + 0.18° deadzone
+    float bandDeg[NUM_BANDS] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    for (int b = 0; b < NUM_BANDS; ++b) bandDeg[b] = rawBandDeg[b] * bandConf[b];
+    const float smoothnessLambda = 0.65f;
+    const float zeroPrior = 0.12f;
+    for (int iter = 0; iter < 18; ++iter) {
+        float nextDeg[NUM_BANDS];
+        for (int b = 0; b < NUM_BANDS; ++b) {
+            float wSum = bandConf[b] + zeroPrior;
+            float num = bandConf[b] * rawBandDeg[b];
+            if (b > 0) {
+                num += smoothnessLambda * bandDeg[b - 1];
+                wSum += smoothnessLambda;
+            }
+            if (b + 1 < NUM_BANDS) {
+                num += smoothnessLambda * bandDeg[b + 1];
+                wSum += smoothnessLambda;
+            }
+            nextDeg[b] = (wSum > 1e-4f) ? (num / wSum) : 0.0f;
+        }
+        for (int b = 0; b < NUM_BANDS; ++b) bandDeg[b] = nextDeg[b];
+    }
+    bool anyBandTilted = false;
+    for (int b = 0; b < NUM_BANDS; ++b) {
+        if (std::fabs(bandDeg[b]) < 0.18f) {
+            bandDeg[b] = 0.0f;
+        } else {
+            bandDeg[b] = clampf(bandDeg[b], -2.8f, 2.8f);
+            anyBandTilted = true;
         }
     }
 
@@ -1224,7 +1358,7 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
         boundaryMidSag = (topMid.y + botMid.y) * 0.5f;
     }
 
-    // Step 7: Developable Surface Cylindrical Unroll Amplitude (rollAmp)
+    // Step 7: 3D Surface Roll Amplitude (rollAmp)
     float rollAmp = 0.0f;
     const bool clearPhysicalCurl = std::fabs(boundaryMidSag) > (strictVerticalGrid ? 0.016f : 0.010f);
     if (dewarpMode == 1 || ((dewarpMode == 0 || dewarpMode == 4) && ((archedRoll && !strictVerticalGrid) || clearPhysicalCurl))) {
@@ -1240,16 +1374,18 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
 
     // Step 8: Mode-Specific Specializations
     if (dewarpMode == 2) {
-        // Pro 2: Multi-Band Textline Leveler: bypass horizontal cylindrical roll
+        // Pro 2: Multi-Band Differential Textline Leveler (bypass horizontal cylindrical unroll)
         rollAmp = 0.0f;
         if (!anyBandTilted && allInkPts.size() >= 50) {
             bandDeg[0] = clampf(relL * 0.5f, -2.5f, 2.5f);
-            bandDeg[1] = 0.0f;
-            bandDeg[2] = clampf(relR * 0.5f, -2.5f, 2.5f);
+            bandDeg[1] = bandDeg[0] * 0.45f;
+            bandDeg[2] = 0.0f;
+            bandDeg[3] = clampf(relR * 0.22f, -2.5f, 2.5f);
+            bandDeg[4] = clampf(relR * 0.5f, -2.5f, 2.5f);
             anyBandTilted = true;
         }
     } else if (dewarpMode == 1) {
-        // Pro 1: Developable Cylindrical Paper Roll unroller
+        // Pro 1: 3D Isometric Surface Unroller
         if (std::fabs(rollAmp) < 0.008f) rollAmp = 0.020f;
         if (std::fabs(archC2) < 0.006f) archC2 = 0.012f;
     }
@@ -1269,28 +1405,66 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
     grid.rollAmp = rollAmp;
     grid.archC2 = archC2;
 
-    // Step 9: Precompute 1D vector LUTs for single-pass Stage 1 bicubic warp
-    grid.deltaU.resize(dw);
+    // Step 9: 3D Surface Depth Profile Z(u) -> Arc-Length Isometric Unrolling + Perspective Height Scaling
+    // S(u) = ∫_0^u sqrt(1 + (λ * Z'(t))^2) dt normalized to [0, 1] (strictly monotonic, identity on flat pages).
+    grid.deltaU.assign(dw, 0.0f);
+    grid.unrollU.resize(dw);
+    grid.depthScaleV.resize(dw);
     grid.archV.resize(dw);
     grid.uRel.resize(dw);
+
+    const float zPeak = (dewarpMode == 2) ? 0.0f : clampf(std::fabs(archC2) * 3.2f + std::fabs(rollAmp) * 2.4f + std::fabs(boundaryMidSag) * 1.4f, 0.0f, 0.28f);
+    const float zSign = (archC2 + rollAmp + boundaryMidSag >= 0.0f) ? 1.0f : -1.0f;
+    std::vector<float> zProf(dw, 0.0f);
     for (int x = 0; x < dw; ++x) {
         float u = static_cast<float>(x) / std::max(1, dw - 1);
         float uRel = u - 0.5f;
         grid.uRel[x] = uRel;
-        grid.deltaU[x] = rollAmp * std::sin(3.14159265f * uRel * 2.0f);
+        // Raised dome/cylinder arch profile Z(u) = Z0 * sin(pi * u)
+        zProf[x] = zPeak * zSign * std::sin(3.14159265f * u);
         grid.archV[x] = archC2 * (uRel * uRel - 0.0833f);
     }
 
-    auto interpBandDeg = [&](float vNorm) -> float {
-        if (vNorm <= 0.20f) return bandDeg[0];
-        if (vNorm >= 0.80f) return bandDeg[2];
-        if (vNorm < 0.50f) {
-            float t = (vNorm - 0.20f) / 0.30f;
-            return bandDeg[0] + (bandDeg[1] - bandDeg[0]) * (t * t * (3.0f - 2.0f * t));
-        } else {
-            float t = (vNorm - 0.50f) / 0.30f;
-            return bandDeg[1] + (bandDeg[2] - bandDeg[1]) * (t * t * (3.0f - 2.0f * t));
+    if (zPeak >= 0.006f && dw > 2) {
+        std::vector<double> arcS(dw, 0.0);
+        const double depthGain = 1.65;
+        const double du = 1.0 / static_cast<double>(dw - 1);
+        for (int x = 1; x < dw; ++x) {
+            double dzdu = static_cast<double>(zProf[x] - zProf[x - 1]) / du;
+            double seg = std::sqrt(1.0 + (depthGain * dzdu) * (depthGain * dzdu)) * du;
+            arcS[x] = arcS[x - 1] + seg;
         }
+        double totalS = std::max(1e-6, arcS[dw - 1]);
+        double zMean = 0.0;
+        for (int x = 0; x < dw; ++x) zMean += zProf[x];
+        zMean /= static_cast<double>(dw);
+        for (int x = 0; x < dw; ++x) {
+            grid.unrollU[x] = static_cast<float>(arcS[x] / totalS);
+            float zDev = zProf[x] - static_cast<float>(zMean);
+            grid.depthScaleV[x] = clampf(1.0f + zDev * 0.22f, 0.94f, 1.06f);
+        }
+        grid.unrollU[0] = 0.0f;
+        grid.unrollU[dw - 1] = 1.0f;
+    } else {
+        for (int x = 0; x < dw; ++x) {
+            grid.unrollU[x] = static_cast<float>(x) / std::max(1, dw - 1);
+            grid.depthScaleV[x] = 1.0f;
+        }
+    }
+
+    // Smooth C1 Hermite interpolation across the 5 regularized differential skew bands
+    auto interpBandDeg = [&](float vNorm) -> float {
+        if (vNorm <= bandCenterF[0]) return bandDeg[0];
+        if (vNorm >= bandCenterF[NUM_BANDS - 1]) return bandDeg[NUM_BANDS - 1];
+        for (int b = 0; b < NUM_BANDS - 1; ++b) {
+            if (vNorm <= bandCenterF[b + 1]) {
+                float span = bandCenterF[b + 1] - bandCenterF[b];
+                float t = (vNorm - bandCenterF[b]) / std::max(1e-4f, span);
+                float s = t * t * (3.0f - 2.0f * t);
+                return bandDeg[b] + (bandDeg[b + 1] - bandDeg[b]) * s;
+            }
+        }
+        return bandDeg[NUM_BANDS - 1];
     };
 
     grid.tanBandDegY.resize(dh);
@@ -2889,8 +3063,11 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                 float uDewarp = ux;
                 float vDewarp = vy;
                 if (dewarpGrid.active) {
-                    uDewarp = clampf(ux + dewarpGrid.deltaU[x], 0.0f, 1.0f);
-                    vDewarp = clampf(vy + tanBandY * dewarpGrid.uRel[x] + dewarpGrid.archV[x], 0.0f, 1.0f);
+                    float rawU = static_cast<float>(x) / std::max(1, dw - 1);
+                    float uIsoShift = dewarpGrid.unrollU[x] - rawU;
+                    float dScale = dewarpGrid.depthScaleV[x];
+                    uDewarp = clampf(ux + uIsoShift + dewarpGrid.deltaU[x], 0.0f, 1.0f);
+                    vDewarp = clampf((vy - 0.5f) * dScale + 0.5f + tanBandY * dewarpGrid.uRel[x] + dewarpGrid.archV[x], 0.0f, 1.0f);
                 }
 
                 Pt mapped;
@@ -2979,12 +3156,15 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
             }
         }
         float paperR = 246.0f, paperG = 246.0f, paperB = 244.0f;
+        float paperSpread = 14.0f;
         if (samples.size() >= 16) {
             std::sort(samples.begin(), samples.end(), [](const PaperSample& a, const PaperSample& b) {
                 return a.l < b.l;
             });
+            size_t q50 = (samples.size() * 50) / 100;
             size_t lo = (samples.size() * 65) / 100;
             size_t hi = (samples.size() * 92) / 100;
+            paperSpread = std::max(6.0f, samples[std::min(samples.size() - 1, hi)].l - samples[q50].l);
             if (hi > lo) {
                 double sr = 0.0, sg = 0.0, sb = 0.0;
                 for (size_t i = lo; i < hi; ++i) {
@@ -2999,6 +3179,41 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
             }
         }
         const float paperLuma = 0.299f * paperR + 0.587f * paperG + 0.114f * paperB;
+        // Adaptive bounds from measured paper spread (no hardcoded 0.78 / 42 constants)
+        const float minValidPaperL = std::max(paperLuma * 0.48f, paperLuma - paperSpread * 2.4f - 18.0f);
+        const float maxValidChroma = clampf(22.0f + paperSpread * 1.1f, 22.0f, 68.0f);
+
+        // Empirical micro-grain sigma measured directly from flat interior clean-paper pixels
+        float paperGrainSigma = 1.2f;
+        if (dw >= 16 && dh >= 16) {
+            std::vector<float> grainRes;
+            grainRes.reserve(800);
+            int gsy = std::max(2, dh / 48);
+            int gsx = std::max(2, dw / 48);
+            for (int y = 2; y < dh - 2; y += gsy) {
+                for (int x = 2; x < dw - 2; x += gsx) {
+                    int i = y * dw + x;
+                    if (outOfFrameMask[i] || outOfFrameMask[i - 1] || outOfFrameMask[i + 1] ||
+                        outOfFrameMask[i - dw] || outOfFrameMask[i + dw]) continue;
+                    float l = gray[i];
+                    if (l < minValidPaperL) continue;
+                    float r = warpedRGB[i * 3], g = warpedRGB[i * 3 + 1], b = warpedRGB[i * 3 + 2];
+                    float ch = std::max(r, std::max(g, b)) - std::min(r, std::min(g, b));
+                    if (ch >= maxValidChroma) continue;
+                    float gx = std::fabs(gray[i + 1] - gray[i - 1]);
+                    float gy = std::fabs(gray[i + dw] - gray[i - dw]);
+                    if (gx < 10.0f && gy < 10.0f) {
+                        float lap = std::fabs(4.0f * l - gray[i - 1] - gray[i + 1] - gray[i - dw] - gray[i + dw]) * 0.25f;
+                        grainRes.push_back(lap);
+                    }
+                }
+            }
+            if (grainRes.size() >= 16) {
+                size_t mid = grainRes.size() / 2;
+                std::nth_element(grainRes.begin(), grainRes.begin() + mid, grainRes.end());
+                paperGrainSigma = clampf(grainRes[mid] * 1.4826f, 0.4f, 6.5f);
+            }
+        }
 
         // Build coarse 48x48 local clean-paper color field so shaded/warm corners inherit local lighting smoothly
         const int gw = 48;
@@ -3021,7 +3236,7 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                 float l = gray[idx];
                 float chroma = std::max(r, std::max(g, b)) - std::min(r, std::min(g, b));
                 // Include only clean paper pixels (skip dark ink strokes, colored stamps, and dark desk edges)
-                if (l >= paperLuma * 0.78f && chroma < 42.0f) {
+                if (l >= minValidPaperL && chroma < maxValidChroma) {
                     int gx = std::min(gw - 1, (x * gw) / std::max(1, dw));
                     int gi = gy * gw + gx;
                     gridR[gi] += r;
@@ -3139,12 +3354,12 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                 float pr, pg, pb;
                 samplePaperGrid(x, y, pr, pg, pb);
                 if (d == 0) {
-                    // Subtle deterministic paper grain (+/- 1.2) in Original mode avoids synthetic flat blocks
+                    // Match real empirically measured paper micro-grain in Original mode (zero synthetic flat blocks)
                     float grain = 0.0f;
                     if (filterMode == 0) {
                         uint32_t h = static_cast<uint32_t>(x * 374761393u + y * 668265263u);
                         h = (h ^ (h >> 13)) * 1274126177u;
-                        grain = (static_cast<float>((h >> 24) & 0xFFu) / 255.0f - 0.5f) * 2.4f;
+                        grain = (static_cast<float>((h >> 24) & 0xFFu) / 255.0f - 0.5f) * (paperGrainSigma * 2.0f);
                     }
                     float fr = clampf(pr + grain, 0.0f, 255.0f);
                     float fg = clampf(pg + grain, 0.0f, 255.0f);
@@ -3248,9 +3463,11 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
 
     std::vector<float> filteredRGB(dw * dh * 3, 255.0f);
 
-    // Stage 4: Multi-Threaded Optical Filter Rendering + Noise-Gated Integral Local Contrast Enhancement
+    // Stage 4: Multi-Threaded Optical Filter Rendering + HF/LF Ink-Shadow Separation
     parallelForRows(0, dh, [&](int yStart, int yEnd) {
         for (int y = yStart; y < yEnd; ++y) {
+            int yUp = (y > 0) ? y - 1 : 0;
+            int yDn = (y + 1 < dh) ? y + 1 : dh - 1;
             for (int x = 0; x < dw; ++x) {
                 int idx = y * dw + x;
                 float r = warpedRGB[idx * 3];
@@ -3258,10 +3475,16 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                 float b = warpedRGB[idx * 3 + 2];
                 float luma = gray[idx];
 
+                // Immutable 4-neighbor gradient magnitude distinguishes sharp ink strokes from smooth dark corners
+                int xL = (x > 0) ? x - 1 : 0;
+                int xR = (x + 1 < dw) ? x + 1 : dw - 1;
+                float gradMag = std::fabs(gray[y * dw + xR] - gray[y * dw + xL]) +
+                                std::fabs(gray[yDn * dw + x] - gray[yUp * dw + x]);
+
                 float outR = r, outG = g, outB = b;
 
                 if (filterMode == 5) {
-                    // PRINTER PRO v8 (Natural Flatbed Preservation + Noise-Gated Local Ink Contrast)
+                    // PRINTER PRO v9 (Natural Flatbed Preservation + HF/LF Ink-Shadow Separation)
                     float bgL = std::max(minSafeBg, sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh));
                     float bgR = std::max(minSafeBg, sampleLowResBg(localBgR, bgW, bgH, x, y, dw, dh));
                     float bgG = std::max(minSafeBg, sampleLowResBg(localBgG, bgW, bgH, x, y, dw, dh));
@@ -3277,8 +3500,9 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
 
                     float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
                     float strokeDeficit = localMeanL - luma;
-                    if (strokeDeficit > lceNoiseGate * 0.78f) {
-                        float lcePull = clampf((strokeDeficit - lceNoiseGate * 0.78f) * 0.56f, 0.0f, 42.0f);
+                    float hfGate = computeHighFreqInkGate(strokeDeficit, gradMag, noiseSigma);
+                    if (hfGate > 0.02f) {
+                        float lcePull = clampf(strokeDeficit * 0.56f * hfGate, 0.0f, 42.0f);
                         float normScale = std::max(0.46f, 1.0f - lcePull / std::max(45.0f, localMeanL));
                         nr = clampf(nr * normScale, 0.0f, 255.0f);
                         ng = clampf(ng * normScale, 0.0f, 255.0f);
@@ -3290,8 +3514,8 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                     float minC = std::min(nr, std::min(ng, nb));
                     float normChroma = maxC - minC;
 
-                    // Protect faint ink strokes inside bright glare corners from being erased into pure white
-                    float strokeProtect = clampf(1.0f - (strokeDeficit - 5.5f) / 13.0f, 0.0f, 1.0f);
+                    // Protect faint ink strokes inside bright glare corners while letting smooth shadows bleach cleanly
+                    float strokeProtect = clampf(1.0f - hfGate * 0.92f, 0.0f, 1.0f);
                     float paperLift = clampf((normLuma - 206.0f) / 36.0f, 0.0f, 1.0f);
                     float neutralFactor = clampf((30.0f - normChroma) / 18.0f, 0.0f, 1.0f);
                     float whiteBlend = paperLift * paperLift * (3.0f - 2.0f * paperLift) * neutralFactor * strokeProtect;
@@ -3317,7 +3541,7 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                     outG = cg + (255.0f - cg) * whiteBlend;
                     outB = cb + (255.0f - cb) * whiteBlend;
                 } else if (filterMode == 6) {
-                    // AI INK-PRESERVING OCR RENDER v5
+                    // AI INK-PRESERVING OCR RENDER v6 (HF-gated so smooth dark corners never turn into fake ink)
                     float bgR = std::max(54.0f, sampleLowResBg(localBgR, bgW, bgH, x, y, dw, dh));
                     float bgG = std::max(54.0f, sampleLowResBg(localBgG, bgW, bgH, x, y, dw, dh));
                     float bgB = std::max(54.0f, sampleLowResBg(localBgB, bgW, bgH, x, y, dw, dh));
@@ -3334,12 +3558,13 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
 
                     float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
                     float localStroke = localMeanL - luma;
-                    if (localStroke > lceNoiseGate * 0.80f) {
-                        inkLuma = clampf(inkLuma - (localStroke - lceNoiseGate * 0.80f) * 0.78f, 0.0f, 255.0f);
+                    float hfGate = computeHighFreqInkGate(localStroke, gradMag, noiseSigma);
+                    if (hfGate > 0.02f) {
+                        inkLuma = clampf(inkLuma - localStroke * 0.78f * hfGate, 0.0f, 255.0f);
                     }
 
                     // Protect faint handwritten strokes inside glare corners from clipping to white before OCR
-                    float ocrStrokeProtect = clampf(1.0f - (localStroke - 5.0f) / 12.0f, 0.0f, 1.0f);
+                    float ocrStrokeProtect = clampf(1.0f - hfGate * 0.90f, 0.0f, 1.0f);
                     float v;
                     if (inkLuma >= 224.0f && chroma < 16.0f && ocrStrokeProtect > 0.75f) {
                         v = 255.0f;
@@ -3350,7 +3575,7 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                     outG = v;
                     outB = v;
                 } else if (filterMode == 1) {
-                    // MAGIC COLOR v5 (White-Balanced Flatbed Vivid + Noise-Gated Contrast)
+                    // MAGIC COLOR v6 (White-Balanced Flatbed Vivid + HF/LF Ink Separation)
                     float bgL = std::max(minSafeBg, sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh));
                     float bgR = std::max(minSafeBg, sampleLowResBg(localBgR, bgW, bgH, x, y, dw, dh));
                     float bgG = std::max(minSafeBg, sampleLowResBg(localBgG, bgW, bgH, x, y, dw, dh));
@@ -3366,8 +3591,9 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
 
                     float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
                     float localDelta = localMeanL - luma;
-                    if (localDelta > lceNoiseGate + 0.8f) {
-                        float pull = clampf((localDelta - (lceNoiseGate + 0.8f)) * 0.32f, 0.0f, 20.0f);
+                    float hfGate = computeHighFreqInkGate(localDelta, gradMag, noiseSigma);
+                    if (hfGate > 0.02f) {
+                        float pull = clampf(localDelta * 0.34f * hfGate, 0.0f, 20.0f);
                         float scaleM = std::max(0.65f, 1.0f - pull / std::max(45.0f, localMeanL));
                         nr = clampf(nr * scaleM, 0.0f, 255.0f);
                         ng = clampf(ng * scaleM, 0.0f, 255.0f);
@@ -3377,7 +3603,7 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                     float normL = 0.299f * nr + 0.587f * ng + 0.114f * nb;
                     float normChroma = std::max(nr, std::max(ng, nb)) - std::min(nr, std::min(ng, nb));
 
-                    if (normL >= 214.0f && normChroma < 22.0f && localDelta <= 7.0f) {
+                    if (normL >= 214.0f && normChroma < 22.0f && hfGate < 0.25f) {
                         float t = clampf((normL - 214.0f) / 26.0f, 0.0f, 1.0f);
                         nr += (255.0f - nr) * t;
                         ng += (255.0f - ng) * t;
@@ -3411,13 +3637,14 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                     outG = v;
                     outB = v;
                 } else if (filterMode == 3) {
-                    // GRAYSCALE v3
+                    // GRAYSCALE v4 (HF/LF separated so corner shadows stay clean)
                     float bg = sampleLowResBg(localBg, bgW, bgH, x, y, dw, dh);
                     float norm = clampf((luma / std::max(minSafeBg, bg)) * 255.0f, 0.0f, 255.0f);
                     float localMeanL = static_cast<float>(queryIntegralMean(integral, dw, dh, x, y, lceRadius));
                     float strokeDiff = localMeanL - luma;
-                    if (strokeDiff > lceNoiseGate) {
-                        norm = clampf(norm - (strokeDiff - lceNoiseGate) * 0.45f, 0.0f, 255.0f);
+                    float hfGate = computeHighFreqInkGate(strokeDiff, gradMag, noiseSigma);
+                    if (hfGate > 0.02f) {
+                        norm = clampf(norm - strokeDiff * 0.45f * hfGate, 0.0f, 255.0f);
                     }
                     float v = clampf((norm - 128.0f) * 1.32f + 134.0f, 0.0f, 255.0f);
                     outR = v;

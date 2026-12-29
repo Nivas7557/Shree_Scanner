@@ -2,7 +2,7 @@ package shree.lumenscan.ui.components
 
 import android.graphics.Bitmap
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -374,7 +374,9 @@ fun PaperShredderOverlay(
     modifier: Modifier = Modifier,
     onFinished: () -> Unit
 ) {
-    val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
+    val imageBitmap = remember(bitmap) {
+        if (!bitmap.isRecycled) bitmap.asImageBitmap() else null
+    }
     val stripCount = 18
     val particleCount = 54
     val seeds = remember(bitmap) { ShredPhysicsSeeds(stripCount, particleCount) }
@@ -382,38 +384,34 @@ fun PaperShredderOverlay(
     val haptic = LocalHapticFeedback.current
 
     LaunchedEffect(bitmap) {
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        progress.snapTo(0f)
-        // Stage 1: Anticipation & smooth glide into shredder slot (0f -> 0.30f)
-        progress.animateTo(
-            targetValue = 0.30f,
-            animationSpec = tween(durationMillis = 420, easing = androidx.compose.animation.core.CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.0f))
-        )
+        if (imageBitmap == null || bitmap.isRecycled) {
+            onFinished()
+            return@LaunchedEffect
+        }
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-
-        // Stage 2: Blade engagement with elastic crunch & rubber-band ribbon stretch (0.30f -> 0.68f)
-        progress.animateTo(
-            targetValue = 0.68f,
-            animationSpec = tween(durationMillis = 480, easing = androidx.compose.animation.core.CubicBezierEasing(0.68f, -0.45f, 0.265f, 1.45f))
-        )
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-
-        // Stage 3: Graceful fluttering fall and vaporization into thin air (0.68f -> 1.0f)
+        progress.snapTo(0f)
+        // Single continuous linear feed from top to bottom — zero pullback, stops, or sudden jumps
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 1950, easing = LinearEasing)
         )
-        delay(60L)
+        delay(40L)
         onFinished()
     }
 
     val p = progress.value
+    if (imageBitmap == null || bitmap.isRecycled) return
 
     Canvas(modifier = modifier.fillMaxSize()) {
         val canvasW = size.width
         val canvasH = size.height
         if (canvasW <= 4f || canvasH <= 4f || imageBitmap.width <= 0 || imageBitmap.height <= 0) {
             return@Canvas
+        }
+
+        fun smooth01(v: Float): Float {
+            val c = v.coerceIn(0f, 1f)
+            return c * c * (3f - 2f * c)
         }
 
         // Fit the page cleanly inside the preview stage (identical geometry to ContentScale.Fit)
@@ -424,20 +422,20 @@ fun PaperShredderOverlay(
         val baseTop = (canvasH - drawH) * 0.5f
 
         // Shredder cut line sits smoothly across the lower-middle of the stage
-        val slotY = baseTop + drawH * 0.56f
-        val slotAppear = (p / 0.14f).coerceIn(0f, 1f)
-        val slotFadeOut = (1f - ((p - 0.72f) / 0.24f).coerceIn(0f, 1f))
+        val slotY = baseTop + drawH * 0.54f
+        val slotAppear = smooth01(p / 0.10f)
+        val slotFadeOut = 1f - smooth01((p - 0.80f) / 0.18f)
         val slotAlpha = slotAppear * slotFadeOut
 
-        // Vertical feed travel: the document glides steadily downward through the shredder slot
-        val feedFraction = ((p - 0.06f) / 0.64f).coerceIn(0f, 1f)
-        val feedOffsetY = feedFraction * (drawH + 24f)
+        // Steady constant linear feed: document glides evenly downward through the metallic slot
+        val feedFraction = ((p - 0.04f) / 0.78f).coerceIn(0f, 1f)
+        val feedOffsetY = feedFraction * (drawH + 28f)
 
         // 1) UPPER UN-SHREDDED DOCUMENT (clipped strictly above the shredder blade slot)
         val upperTop = baseTop + feedOffsetY
         val upperBottom = upperTop + drawH
-        if (upperTop < slotY && upperBottom > 0f && feedFraction < 0.99f) {
-            val upperAlpha = (1f - ((feedFraction - 0.82f) / 0.18f).coerceIn(0f, 1f))
+        if (upperTop < slotY && upperBottom > 0f && feedFraction < 0.995f) {
+            val upperAlpha = 1f - smooth01((feedFraction - 0.86f) / 0.14f)
             clipRect(
                 left = 0f,
                 top = 0f,
@@ -455,10 +453,10 @@ fun PaperShredderOverlay(
             }
         }
 
-        // 2) SHREDDED VERTICAL RIBBONS EMERGING BELOW THE SLOT & DISSOLVING INTO THIN AIR
+        // 2) SHREDDED VERTICAL RIBBONS EMERGING STEADILY BELOW THE SLOT & DISSOLVING SMOOTHLY
         val srcStripW = (imageBitmap.width.toFloat() / stripCount).coerceAtLeast(1f)
         val dstStripW = (drawW / stripCount).coerceAtLeast(1f)
-        val seamGap = 1.6f * ((p - 0.08f) / 0.22f).coerceIn(0f, 1f)
+        val seamGap = 2.0f * smooth01((p - 0.08f) / 0.28f)
 
         clipRect(
             left = 0f,
@@ -467,18 +465,18 @@ fun PaperShredderOverlay(
             bottom = canvasH
         ) {
             for (i in 0 until stripCount) {
-                val localP = ((p - 0.06f - seeds.stripStagger[i]) / 0.78f).coerceIn(0f, 1f)
+                val localP = ((p - 0.04f - seeds.stripStagger[i] * 0.75f) / 0.90f).coerceIn(0f, 1f)
                 if (localP <= 0f || localP >= 1f) continue
 
-                val fallExtra = localP * localP * (drawH * 0.42f) * seeds.stripFallBoost[i]
+                // Smooth linear fall and drift so ribbons never whip or teleport
+                val fallExtra = localP * (drawH * 0.34f) * seeds.stripFallBoost[i]
                 val stripTopY = baseTop + feedOffsetY + fallExtra
-                // Dissolve ribbon smoothly as it separates and falls into thin air
-                val dissolveAlpha = (1f - ((localP - 0.28f) / 0.68f).coerceIn(0f, 1f))
+                val dissolveAlpha = 1f - smooth01((localP - 0.34f) / 0.62f)
                 if (dissolveAlpha <= 0.01f) continue
 
-                val swayX = seeds.stripDriftX[i] * localP * localP +
-                    sin(localP * 6.5f + seeds.stripCurlPhase[i]) * 5.5f * localP
-                val rotDeg = seeds.stripRotationDeg[i] * localP * localP
+                val swayX = seeds.stripDriftX[i] * localP +
+                    sin(localP * 4.5f + seeds.stripCurlPhase[i]) * 4.0f * localP
+                val rotDeg = seeds.stripRotationDeg[i] * localP
 
                 val srcX = (i * srcStripW).roundToInt().coerceIn(0, (imageBitmap.width - 1).coerceAtLeast(0))
                 val nextSrcX = ((i + 1) * srcStripW).roundToInt().coerceIn(srcX + 1, imageBitmap.width)
@@ -488,8 +486,7 @@ fun PaperShredderOverlay(
                 val sliceDstW = (dstStripW - seamGap).coerceAtLeast(1.5f)
                 val pivot = Offset(dstX + sliceDstW * 0.5f, slotY + 28f)
 
-                // Slight width taper as ribbon evaporates into thin air
-                val vaporScaleX = 1f - (localP * localP * 0.26f)
+                val vaporScaleX = 1f - (localP * 0.20f)
 
                 withTransform({
                     translate(left = swayX, top = 0f)
@@ -506,7 +503,7 @@ fun PaperShredderOverlay(
                     )
                     // Subtle dark shadow edge on each paper ribbon for crisp physical depth
                     drawRect(
-                        color = Color.Black.copy(alpha = 0.22f * dissolveAlpha),
+                        color = Color.Black.copy(alpha = 0.20f * dissolveAlpha),
                         topLeft = Offset(dstX, stripTopY),
                         size = Size(1.3f, drawH)
                     )
@@ -514,21 +511,21 @@ fun PaperShredderOverlay(
             }
         }
 
-        // 3) DISSOLVE-INTO-THIN-AIR PAPER SPECKS & LUMINOUS MIST PARTICLES
+        // 3) SMOOTH DISSOLVE-INTO-THIN-AIR PAPER SPECKS & LUMINOUS MIST PARTICLES
         for (i in 0 until particleCount) {
-            val lp = ((p - seeds.pStartDelay[i]) / 0.58f).coerceIn(0f, 1f)
+            val lp = ((p - seeds.pStartDelay[i]) / 0.56f).coerceIn(0f, 1f)
             if (lp <= 0f || lp >= 1f) continue
 
-            val fadeIn = (lp / 0.16f).coerceIn(0f, 1f)
-            val fadeOut = (1f - ((lp - 0.35f) / 0.65f).coerceIn(0f, 1f))
-            val alpha = fadeIn * fadeOut * 0.90f
+            val fadeIn = smooth01(lp / 0.22f)
+            val fadeOut = 1f - smooth01((lp - 0.36f) / 0.64f)
+            val alpha = fadeIn * fadeOut * 0.85f
             if (alpha <= 0.01f) continue
 
             val startX = baseLeft + seeds.pNormX[i] * drawW
-            val startY = slotY + 12f + (seeds.pStartDelay[i] * drawH * 0.32f)
-            val px = startX + seeds.pDriftX[i] * lp + cos(lp * 7f + i) * 10f * lp
-            val py = startY + (lp * 42f) - seeds.pLiftY[i] * lp * lp
-            val r = seeds.pSize[i] * (1f - lp * 0.55f).coerceAtLeast(0.6f)
+            val startY = slotY + 12f + (seeds.pStartDelay[i] * drawH * 0.28f)
+            val px = startX + seeds.pDriftX[i] * lp + cos(lp * 5f + i) * 7f * lp
+            val py = startY + (lp * 38f) - seeds.pLiftY[i] * lp
+            val r = seeds.pSize[i] * (1f - lp * 0.45f).coerceAtLeast(0.6f)
 
             val particleColor = when {
                 seeds.pWarmTint[i] < 0.25f -> Color(0xFFFDA4AF).copy(alpha = alpha) // soft rose spark
@@ -537,7 +534,7 @@ fun PaperShredderOverlay(
             }
 
             withTransform({
-                rotate(degrees = lp * 180f * seeds.pSpin[i], pivot = Offset(px, py))
+                rotate(degrees = lp * 135f * seeds.pSpin[i], pivot = Offset(px, py))
             }) {
                 drawRoundRect(
                     color = particleColor,
