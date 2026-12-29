@@ -213,8 +213,16 @@ private enum class PendingCloudTarget { DRIVE, MEGA }
 
 class MainActivity : ComponentActivity() {
 
-    // Holds image/PDF URIs shared into LumenScan from external apps via ACTION_SEND / ACTION_SEND_MULTIPLE
-    private val incomingSharedUris = mutableStateOf<List<Uri>>(emptyList())
+    private data class IncomingShareBatch(
+        val id: Long,
+        val uris: List<Uri>,
+        val mimeHint: String? = null
+    )
+
+    private val incomingShareSeq = java.util.concurrent.atomic.AtomicLong(0L)
+
+    // Holds image/PDF URIs shared or opened into LumenScan from external apps via ACTION_VIEW / ACTION_SEND / ACTION_SEND_MULTIPLE
+    private val incomingSharedBatch = mutableStateOf<IncomingShareBatch?>(null)
 
     // Holds launcher long-press shortcut actions (Quick Scan, ⭐ Important, Import Files)
     private val pendingShortcutAction = mutableStateOf<String?>(null)
@@ -234,7 +242,11 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         val uris = extractSharedUris(intent)
         if (uris.isNotEmpty()) {
-            incomingSharedUris.value = uris
+            incomingSharedBatch.value = IncomingShareBatch(
+                id = incomingShareSeq.incrementAndGet(),
+                uris = uris,
+                mimeHint = intent.type
+            )
         }
         extractShortcutAction(intent)?.let { pendingShortcutAction.value = it }
         if (intent.getBooleanExtra(AppUpdateManager.EXTRA_OPEN_UPDATE_INSTALL, false)) {
@@ -308,7 +320,11 @@ class MainActivity : ComponentActivity() {
 
         val initialShared = extractSharedUris(intent)
         if (initialShared.isNotEmpty()) {
-            incomingSharedUris.value = initialShared
+            incomingSharedBatch.value = IncomingShareBatch(
+                id = incomingShareSeq.incrementAndGet(),
+                uris = initialShared,
+                mimeHint = intent.type
+            )
         }
         extractShortcutAction(intent)?.let { pendingShortcutAction.value = it }
 
@@ -838,7 +854,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 val draft = withContext(Dispatchers.IO) { ScanStorage.loadDraft(this@MainActivity) }
-                if (draft != null && incomingSharedUris.value.isEmpty() && pages.isEmpty()) {
+                if (draft != null && incomingSharedBatch.value == null && pendingShareInItems.isEmpty() && pages.isEmpty()) {
                     recoverableDraft = draft
                 }
                 withContext(Dispatchers.IO) {
@@ -1624,20 +1640,22 @@ class MainActivity : ComponentActivity() {
             )
 
             fun isPdfUri(uri: Uri): Boolean {
-                val mime = contentResolver.getType(uri).orEmpty()
+                val mime = runCatching { contentResolver.getType(uri) }.getOrNull().orEmpty()
                 if (mime.equals("application/pdf", ignoreCase = true) ||
                     mime.equals("application/x-pdf", ignoreCase = true)
                 ) return true
                 if (uri.toString().endsWith(".pdf", ignoreCase = true) ||
                     uri.path?.endsWith(".pdf", ignoreCase = true) == true
                 ) return true
-                return runCatching {
+                val hasPdfName = runCatching {
                     contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                         if (cursor.moveToFirst()) {
                             cursor.getString(0).orEmpty().endsWith(".pdf", ignoreCase = true)
                         } else false
                     } ?: false
                 }.getOrDefault(false)
+                if (hasPdfName) return true
+                return FolderImportUtils.hasPdfMagicHeader(this@MainActivity, uri)
             }
 
             /**
@@ -1930,16 +1948,30 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Handle incoming Share-In intents (images/PDFs shared from other scanner apps, Gallery, or WhatsApp)
-            val sharedUris = incomingSharedUris.value
-            LaunchedEffect(sharedUris) {
-                if (sharedUris.isNotEmpty()) {
-                    incomingSharedUris.value = emptyList()
-                    val resolved = withContext(Dispatchers.IO) {
-                        sharedUris.map { uri -> FolderImportUtils.resolveUriImportFile(this@MainActivity, uri) }
+            // Handle incoming Open-With / Share-In intents (images/PDFs from Gallery, WhatsApp, or File Managers)
+            val sharedBatch = incomingSharedBatch.value
+            LaunchedEffect(sharedBatch?.id) {
+                val batch = sharedBatch ?: return@LaunchedEffect
+                incomingSharedBatch.value = null
+                // Launch in Activity/composition scope so clearing incomingSharedBatch never cancels IO staging
+                scope.launch {
+                    val staged = withContext(Dispatchers.IO) {
+                        batch.uris.mapNotNull { uri ->
+                            FolderImportUtils.stageIncomingUri(
+                                context = this@MainActivity,
+                                uri = uri,
+                                mimeHint = batch.mimeHint
+                            )
+                        }
                     }
-                    if (resolved.isNotEmpty()) {
-                        pendingShareInItems = (pendingShareInItems + resolved).distinctBy { it.sourceKey }
+                    if (staged.isNotEmpty()) {
+                        pendingShareInItems = (pendingShareInItems + staged).distinctBy { it.sourceKey }
+                        val failedCount = batch.uris.size - staged.size
+                        if (failedCount > 0) {
+                            showToast("Could not read $failedCount shared file(s)", durationMs = 3000L)
+                        }
+                    } else {
+                        showToast("Could not read shared file(s)", durationMs = 3200L)
                     }
                 }
             }
@@ -6098,6 +6130,7 @@ class MainActivity : ComponentActivity() {
                         onDismiss = { pendingShareInItems = emptyList() },
                         onDirectImport = { targetGroup ->
                             val itemsToImport = pendingShareInItems
+                            val importedKeys = itemsToImport.map { it.sourceKey }.toSet()
                             scope.launch {
                                 val count = importExternalFilesIntoLibrary(
                                     items = itemsToImport,
@@ -6105,7 +6138,7 @@ class MainActivity : ComponentActivity() {
                                     createGroupIfMissing = false,
                                     directOriginalMode = true
                                 )
-                                pendingShareInItems = emptyList()
+                                pendingShareInItems = pendingShareInItems.filterNot { it.sourceKey in importedKeys }
                                 activeTab = AppTab.LIBRARY
                                 if (count > 0) {
                                     showToast("Imported $count shared doc(s) into \"$targetGroup\"")
@@ -6116,11 +6149,12 @@ class MainActivity : ComponentActivity() {
                         },
                         onOpenInStudio = { targetGroup ->
                             val itemsToEdit = pendingShareInItems
-                            pendingShareInItems = emptyList()
+                            val editKeys = itemsToEdit.map { it.sourceKey }.toSet()
+                            pendingShareInItems = pendingShareInItems.filterNot { it.sourceKey in editKeys }
                             scope.launch {
                                 val uris = itemsToEdit.mapNotNull { item ->
-                                    item.contentUriString?.let(Uri::parse)
-                                        ?: item.filePath?.let { path -> Uri.fromFile(File(path)) }
+                                    item.filePath?.takeIf { File(it).exists() }?.let { path -> Uri.fromFile(File(path)) }
+                                        ?: item.contentUriString?.let(Uri::parse)
                                 }
                                 val decoded = decodeUrisDetailed(uris)
                                 if (decoded.bitmaps.isNotEmpty()) {

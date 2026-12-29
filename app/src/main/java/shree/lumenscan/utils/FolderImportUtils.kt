@@ -20,7 +20,10 @@ import androidx.core.content.ContextCompat
 import shree.lumenscan.model.DetectedScanFolder
 import shree.lumenscan.model.ExternalImportFile
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.util.Locale
+import java.util.UUID
 
 // Native Android Storage Access Framework (SAF) + smart public scanner-folder discovery utility.
 // Zero extra dependencies: uses built-in DocumentsContract, Environment, and PdfRenderer.
@@ -170,37 +173,60 @@ object FolderImportUtils {
         return treeUri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty().ifEmpty { "Linked Folder" }
     }
 
-    // Extracts display name, MIME type, size, and last-modified from any content:// URI (used by Share-In)
-    fun resolveUriImportFile(context: Context, uri: Uri): ExternalImportFile {
+    private const val SHARE_INBOX_DIR = "share_inbox"
+    private const val SHARE_INBOX_MAX_AGE_MS = 6L * 60L * 60L * 1000L
+    private const val MAX_SHARE_COPY_BYTES = 200L * 1024L * 1024L
+
+    // Extracts display name, MIME type, size, and last-modified from content:// or file:// URIs
+    fun resolveUriImportFile(
+        context: Context,
+        uri: Uri,
+        mimeHint: String? = null
+    ): ExternalImportFile {
         var displayName = ""
         var sizeBytes = 0L
         var lastModified = System.currentTimeMillis()
-        runCatching {
-            context.contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0) displayName = cursor.getString(nameIdx)?.trim().orEmpty()
-                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) sizeBytes = cursor.getLong(sizeIdx)
+        if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
+            val localFile = File(uri.path!!)
+            displayName = localFile.name
+            if (localFile.exists() && localFile.isFile) {
+                sizeBytes = localFile.length()
+                if (localFile.lastModified() > 0L) lastModified = localFile.lastModified()
+            }
+        } else {
+            runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (nameIdx >= 0) displayName = cursor.getString(nameIdx)?.trim().orEmpty()
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) sizeBytes = cursor.getLong(sizeIdx)
+                    }
                 }
             }
         }
-        val rawMime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
-        val mime = if (rawMime.isNotBlank() && !rawMime.equals("application/octet-stream", ignoreCase = true)) {
-            rawMime
-        } else {
-            guessMimeFromName(displayName)
-        }
+        // Resolve fallback name BEFORE guessing MIME so file:///.../doc.pdf is never misclassified as JPEG
         if (displayName.isEmpty()) {
-            val ext = if (mime.equals("application/pdf", true)) "pdf" else "jpg"
             val seg = uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
-            displayName = if (seg.contains('.')) seg else "Shared_Document.$ext"
+            if (seg.isNotEmpty()) displayName = seg
+        }
+        val rawMime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+        val mime = resolveBestMime(
+            headerMime = null,
+            providerMime = rawMime,
+            displayName = displayName,
+            mimeHint = mimeHint
+        )
+        if (displayName.isEmpty() || !displayName.contains('.')) {
+            val ext = extensionForMime(mime)
+            val base = displayName.ifEmpty { "Shared_Document" }
+            displayName = "$base.$ext"
         }
         return ExternalImportFile(
             sourceKey = buildSourceKey(displayName, sizeBytes, lastModified / 1000L),
@@ -210,6 +236,241 @@ object FolderImportUtils {
             lastModified = lastModified,
             contentUriString = uri.toString()
         )
+    }
+
+    // Immediately copies an incoming Open-With / Share-In URI into app cache while the temporary grant is alive.
+    // Sniffs file header magic bytes so mis-typed WhatsApp/file-manager PDFs and images always open properly.
+    fun stageIncomingUri(
+        context: Context,
+        uri: Uri,
+        mimeHint: String? = null
+    ): ExternalImportFile? {
+        val inboxDir = File(context.cacheDir, SHARE_INBOX_DIR)
+        runCatching {
+            if (!inboxDir.exists()) inboxDir.mkdirs()
+            val cutoff = System.currentTimeMillis() - SHARE_INBOX_MAX_AGE_MS
+            inboxDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.lastModified() < cutoff) f.delete()
+            }
+        }
+        if (!inboxDir.exists()) return null
+
+        var displayName = ""
+        var sizeBytes = 0L
+        var lastModified = System.currentTimeMillis()
+        val isFileScheme = uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()
+        if (isFileScheme) {
+            val localFile = File(uri.path!!)
+            if (!localFile.exists() || !localFile.isFile) return null
+            displayName = localFile.name
+            sizeBytes = localFile.length()
+            if (localFile.lastModified() > 0L) lastModified = localFile.lastModified()
+        } else {
+            runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (nameIdx >= 0) displayName = cursor.getString(nameIdx)?.trim().orEmpty()
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) sizeBytes = cursor.getLong(sizeIdx)
+                    }
+                }
+            }
+        }
+        if (displayName.isEmpty()) {
+            val seg = uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
+            if (seg.isNotEmpty()) displayName = seg
+        }
+
+        val tempFile = File(inboxDir, "share_${UUID.randomUUID()}.part")
+        var copiedBytes = 0L
+        val copiedOk = runCatching {
+            val inputStream = if (isFileScheme) {
+                FileInputStream(File(uri.path!!))
+            } else {
+                context.contentResolver.openInputStream(uri)
+            } ?: return@runCatching false
+            inputStream.use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        copiedBytes += read
+                        if (copiedBytes > MAX_SHARE_COPY_BYTES) return@runCatching false
+                        output.write(buf, 0, read)
+                    }
+                    output.flush()
+                }
+            }
+            copiedBytes > 0L
+        }.getOrDefault(false)
+
+        if (!copiedOk || !tempFile.exists() || tempFile.length() <= 0L) {
+            tempFile.delete()
+            return null
+        }
+
+        val headerMime = sniffMimeFromFile(tempFile)
+        val providerMime = if (isFileScheme) "" else runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+        val finalMime = resolveBestMime(
+            headerMime = headerMime,
+            providerMime = providerMime,
+            displayName = displayName,
+            mimeHint = mimeHint
+        )
+        val ext = extensionForMime(finalMime)
+        val finalFile = File(inboxDir, "share_${UUID.randomUUID()}.$ext")
+        val stagedFile = if (tempFile.renameTo(finalFile)) finalFile else tempFile
+
+        val safeName = displayName
+            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
+            .trim()
+        val finalDisplayName = when {
+            safeName.isEmpty() -> "Shared_Document.$ext"
+            safeName.contains('.') -> safeName
+            else -> "$safeName.$ext"
+        }
+        val finalSize = stagedFile.length().coerceAtLeast(sizeBytes)
+        return ExternalImportFile(
+            sourceKey = buildSourceKey(finalDisplayName, finalSize, lastModified / 1000L),
+            displayName = finalDisplayName,
+            mimeType = finalMime,
+            sizeBytes = finalSize,
+            lastModified = lastModified,
+            filePath = stagedFile.absolutePath,
+            contentUriString = null
+        )
+    }
+
+    // Checks the first 5 bytes of a content:// or file:// URI for the "%PDF-" magic header
+    fun hasPdfMagicHeader(context: Context, uri: Uri): Boolean {
+        return runCatching {
+            val stream = if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
+                FileInputStream(File(uri.path!!))
+            } else {
+                context.contentResolver.openInputStream(uri)
+            } ?: return@runCatching false
+            stream.use { input ->
+                val header = ByteArray(5)
+                var offset = 0
+                while (offset < header.size) {
+                    val read = input.read(header, offset, header.size - offset)
+                    if (read <= 0) break
+                    offset += read
+                }
+                offset == 5 &&
+                    header[0] == 0x25.toByte() && // '%'
+                    header[1] == 0x50.toByte() && // 'P'
+                    header[2] == 0x44.toByte() && // 'D'
+                    header[3] == 0x46.toByte() && // 'F'
+                    header[4] == 0x2D.toByte()    // '-'
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun sniffMimeFromFile(file: File): String? {
+        return runCatching {
+            val header = ByteArray(16)
+            val count = FileInputStream(file).use { input ->
+                var offset = 0
+                while (offset < header.size) {
+                    val read = input.read(header, offset, header.size - offset)
+                    if (read <= 0) break
+                    offset += read
+                }
+                offset
+            }
+            if (count >= 5 &&
+                header[0] == 0x25.toByte() && header[1] == 0x50.toByte() &&
+                header[2] == 0x44.toByte() && header[3] == 0x46.toByte() &&
+                header[4] == 0x2D.toByte()
+            ) {
+                return@runCatching "application/pdf"
+            }
+            if (count >= 3 &&
+                header[0] == 0xFF.toByte() && header[1] == 0xD8.toByte() && header[2] == 0xFF.toByte()
+            ) {
+                return@runCatching "image/jpeg"
+            }
+            if (count >= 8 &&
+                header[0] == 0x89.toByte() && header[1] == 0x50.toByte() &&
+                header[2] == 0x4E.toByte() && header[3] == 0x47.toByte() &&
+                header[4] == 0x0D.toByte() && header[5] == 0x0A.toByte() &&
+                header[6] == 0x1A.toByte() && header[7] == 0x0A.toByte()
+            ) {
+                return@runCatching "image/png"
+            }
+            if (count >= 12 &&
+                header[0] == 'R'.code.toByte() && header[1] == 'I'.code.toByte() &&
+                header[2] == 'F'.code.toByte() && header[3] == 'F'.code.toByte() &&
+                header[8] == 'W'.code.toByte() && header[9] == 'E'.code.toByte() &&
+                header[10] == 'B'.code.toByte() && header[11] == 'P'.code.toByte()
+            ) {
+                return@runCatching "image/webp"
+            }
+            if (count >= 2 && header[0] == 'B'.code.toByte() && header[1] == 'M'.code.toByte()) {
+                return@runCatching "image/bmp"
+            }
+            if (count >= 12 &&
+                header[4] == 'f'.code.toByte() && header[5] == 't'.code.toByte() &&
+                header[6] == 'y'.code.toByte() && header[7] == 'p'.code.toByte()
+            ) {
+                val brand = String(header, 8, 4, Charsets.US_ASCII).lowercase(Locale.US)
+                if (brand in setOf("heic", "heix", "hevc", "hevx", "mif1", "msf1")) {
+                    return@runCatching "image/heic"
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun isConcreteSupportedMime(mime: String?): Boolean {
+        val clean = mime?.trim()?.lowercase(Locale.US).orEmpty()
+        if (clean.isEmpty() || clean == "*/*" || clean == "application/octet-stream" || clean.endsWith("/*")) {
+            return false
+        }
+        return clean == "application/pdf" || clean == "application/x-pdf" || clean.startsWith("image/")
+    }
+
+    private fun resolveBestMime(
+        headerMime: String?,
+        providerMime: String?,
+        displayName: String,
+        mimeHint: String?
+    ): String {
+        if (!headerMime.isNullOrBlank()) return headerMime
+        if (isConcreteSupportedMime(providerMime)) {
+            val clean = providerMime!!.trim().lowercase(Locale.US)
+            return if (clean == "application/x-pdf") "application/pdf" else clean
+        }
+        val ext = displayName.substringAfterLast('.', "").lowercase(Locale.US)
+        if (ext == "pdf" || ext in IMAGE_EXTENSIONS) {
+            return guessMimeFromName(displayName)
+        }
+        if (isConcreteSupportedMime(mimeHint)) {
+            val clean = mimeHint!!.trim().lowercase(Locale.US)
+            return if (clean == "application/x-pdf") "application/pdf" else clean
+        }
+        return "image/jpeg"
+    }
+
+    private fun extensionForMime(mime: String): String {
+        return when (mime.lowercase(Locale.US)) {
+            "application/pdf", "application/x-pdf" -> "pdf"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/bmp" -> "bmp"
+            "image/heic" -> "heic"
+            "image/heif" -> "heif"
+            else -> "jpg"
+        }
     }
 
     // Recursively lists all PDF & image files inside a user-linked SAF folder tree (up to maxDepth)

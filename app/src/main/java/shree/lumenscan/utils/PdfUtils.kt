@@ -1297,6 +1297,11 @@ object PdfUtils {
     }
 
     fun renderPdfUriToBitmaps(context: Context, uri: Uri, maxPages: Int = 16): List<Bitmap> {
+        if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
+            val localFile = File(uri.path!!)
+            if (!localFile.exists() || !localFile.isFile) return emptyList()
+            return renderPdfFileToBitmaps(localFile, maxPages)
+        }
         val temp = File(context.cacheDir, "import_temp_${UUID.randomUUID()}.pdf")
         return try {
             val copied = context.contentResolver.openInputStream(uri)?.use { input ->
