@@ -111,7 +111,9 @@ import shree.lumenscan.model.SavedDocument
 import shree.lumenscan.model.ScanPage
 import shree.lumenscan.model.TargetPdfSize
 import shree.lumenscan.nativebridge.NativeScannerEngine
+import shree.lumenscan.nativebridge.OnnxAiBrainEngine
 import shree.lumenscan.state.rememberDocumentEditStateManager
+import shree.lumenscan.utils.AiBrainPackManager
 import shree.lumenscan.ui.components.ActiveDidYouKnowHint
 import shree.lumenscan.ui.components.BackupBuilderDialog
 import shree.lumenscan.ui.components.BackupDestination
@@ -965,6 +967,48 @@ class MainActivity : ComponentActivity() {
                     )
                     ocrSkewHint = OcrUtils.estimateSkewAngleDegrees(probeBmp)
                     probeBmp.recycle()
+                }
+                val hasExternalOnnx = flatbedDewarp &&
+                    dewarpMode != DewarpMode.PLANAR &&
+                    OnnxAiBrainEngine.hasActiveOnnxPack(this@MainActivity)
+                if (hasExternalOnnx) {
+                    val baseRgb = NativeScannerEngine.warpAndFilter(
+                        source = source,
+                        mesh = mesh,
+                        filter = FilterMode.ORIGINAL,
+                        brightness = 0f,
+                        contrast = 0f,
+                        sharpness = 0f,
+                        flatbedDewarp = false,
+                        dewarpMode = DewarpMode.PLANAR,
+                        maxOutputDim = activeMaxDim,
+                        ocrSkewHintDeg = 0f,
+                        manualSkewDeg = fineStraightenDeg
+                    )
+                    val (onnxOut, appliedByOnnx) = OnnxAiBrainEngine.applyActivePackIfReady(
+                        context = this@MainActivity,
+                        source = baseRgb,
+                        onlyForHeavyBends = appSettings.aiBrainAutoUse
+                    )
+                    if (appliedByOnnx) {
+                        val filtered = NativeScannerEngine.warpAndFilter(
+                            source = onnxOut,
+                            mesh = EdgeMesh.fullFrame(),
+                            filter = filter,
+                            brightness = brightness,
+                            contrast = contrast,
+                            sharpness = sharpness,
+                            flatbedDewarp = false,
+                            dewarpMode = DewarpMode.PLANAR,
+                            maxOutputDim = activeMaxDim,
+                            ocrSkewHintDeg = ocrSkewHint,
+                            manualSkewDeg = 0f
+                        )
+                        if (onnxOut !== baseRgb && !onnxOut.isRecycled) onnxOut.recycle()
+                        if (!baseRgb.isRecycled) baseRgb.recycle()
+                        return@withContext filtered
+                    }
+                    if (!baseRgb.isRecycled) baseRgb.recycle()
                 }
                 NativeScannerEngine.warpAndFilter(
                     source = source,

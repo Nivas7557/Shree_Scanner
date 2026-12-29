@@ -95,6 +95,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -135,9 +136,12 @@ import shree.lumenscan.model.DewarpMode
 import shree.lumenscan.model.FilterMode
 import shree.lumenscan.model.ScanPage
 import shree.lumenscan.nativebridge.NativeScannerEngine
+import shree.lumenscan.nativebridge.OnnxAiBrainEngine
 import shree.lumenscan.ui.theme.GlossyStagePill
 import shree.lumenscan.ui.theme.GlossyThumbBackButton
 import shree.lumenscan.ui.theme.LocalGlossPalette
+import shree.lumenscan.ui.theme.LumenAmber
+import shree.lumenscan.ui.theme.LumenEmerald
 import shree.lumenscan.ui.theme.LumenRose
 import shree.lumenscan.ui.theme.LumenSky
 import shree.lumenscan.ui.theme.LumenSkyDeep
@@ -720,6 +724,56 @@ fun FilterStudioScreen(
                 targetValue = if (isBatchMinimized) 64.dp else 10.dp,
                 label = "studioTopRightOffset"
             )
+
+            // Live ONNX AI Brain status pill (hidden when running the untouched inbuilt engine)
+            val onnxStatus by OnnxAiBrainEngine.lastRunStatus.collectAsState()
+            androidx.compose.animation.AnimatedVisibility(
+                visible = onnxStatus.phase != OnnxAiBrainEngine.RunPhase.IDLE_BUILTIN &&
+                    suggestedProfile == null && !processingFilter && !splitCompareMode && shreddingPage == null,
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(120)),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 12.dp, top = topRightOffset)
+            ) {
+                val badgeColor = when (onnxStatus.phase) {
+                    OnnxAiBrainEngine.RunPhase.WARMING_UP, OnnxAiBrainEngine.RunPhase.STANDBY -> LumenAmber
+                    OnnxAiBrainEngine.RunPhase.PROCESSING -> glossPalette.accent
+                    OnnxAiBrainEngine.RunPhase.READY, OnnxAiBrainEngine.RunPhase.COMPLETED -> LumenEmerald
+                    OnnxAiBrainEngine.RunPhase.ERROR -> LumenRose
+                    OnnxAiBrainEngine.RunPhase.IDLE_BUILTIN -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = overlayBg,
+                    border = BorderStroke(0.85.dp, badgeColor.copy(alpha = 0.58f)),
+                    modifier = Modifier.testTag("studio_onnx_status_badge")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (onnxStatus.isBusy) {
+                            CircularProgressIndicator(
+                                color = badgeColor,
+                                strokeWidth = 1.6.dp,
+                                modifier = Modifier.size(10.dp)
+                            )
+                        }
+                        Text(
+                            text = onnxStatus.badgeText,
+                            color = badgeColor,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
 
             // 1-tap Smart Auto-Profile suggestion chip (never silently overwrites user preferences).
             val activeSuggestion = suggestedProfile

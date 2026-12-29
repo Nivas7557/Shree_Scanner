@@ -95,6 +95,7 @@ import androidx.compose.material.icons.filled.GridOff
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -110,6 +111,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -160,7 +162,9 @@ import shree.lumenscan.nativebridge.FrameQualityMetrics
 import shree.lumenscan.nativebridge.LiveFrameAnalysis
 import shree.lumenscan.nativebridge.NativeScannerEngine
 import shree.lumenscan.nativebridge.NeuralDocumentSegmenter
+import shree.lumenscan.nativebridge.OnnxAiBrainEngine
 import shree.lumenscan.ui.theme.LocalGlossPalette
+import shree.lumenscan.ui.theme.LumenAmber
 import shree.lumenscan.ui.theme.LumenEmerald
 import shree.lumenscan.ui.theme.LumenRose
 import shree.lumenscan.utils.CameraResolutionCatalog
@@ -236,6 +240,12 @@ fun ScannerScreen(
         CameraResolutionCatalog.resolveSelectedOption(resolutionOptions, selectedResolutionId)
     }
     var showResolutionMenu by remember { mutableStateOf(false) }
+
+    // Pre-warm any active downloaded ONNX AI Brain pack on IO thread so the live indicator reflects real readiness.
+    val onnxStatus by OnnxAiBrainEngine.lastRunStatus.collectAsState()
+    LaunchedEffect(Unit) {
+        OnnxAiBrainEngine.warmUpActivePack(context)
+    }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -1295,6 +1305,88 @@ fun ScannerScreen(
                         tint = if (showGrid) glossPalette.accent else Color.White,
                         modifier = Modifier.size(20.dp)
                     )
+                }
+            }
+        }
+
+        // Live visual indicator for downloaded ONNX AI Brain packs (hidden when running the untouched inbuilt engine).
+        val showOnnxPill = onnxStatus.phase != OnnxAiBrainEngine.RunPhase.IDLE_BUILTIN
+        AnimatedVisibility(
+            visible = showOnnxPill,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 2 },
+            exit = fadeOut(tween(150)) + slideOutVertically(tween(160)) { -it / 2 },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 60.dp)
+        ) {
+            val pillAccent = when (onnxStatus.phase) {
+                OnnxAiBrainEngine.RunPhase.WARMING_UP -> LumenAmber
+                OnnxAiBrainEngine.RunPhase.PROCESSING -> glossPalette.accent
+                OnnxAiBrainEngine.RunPhase.READY, OnnxAiBrainEngine.RunPhase.COMPLETED -> LumenEmerald
+                OnnxAiBrainEngine.RunPhase.STANDBY -> LumenAmber
+                OnnxAiBrainEngine.RunPhase.ERROR -> LumenRose
+                OnnxAiBrainEngine.RunPhase.IDLE_BUILTIN -> Color.White
+            }
+            val pulseTransition = rememberInfiniteTransition(label = "onnxBrainPulse")
+            val pulseAlpha by pulseTransition.animateFloat(
+                initialValue = 0.45f,
+                targetValue = 1.0f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 680, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "onnxPulseAlpha"
+            )
+            val borderAlpha = if (onnxStatus.isBusy) pulseAlpha else 0.62f
+
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = Color.Black.copy(alpha = 0.72f),
+                modifier = Modifier
+                    .border(1.1.dp, pillAccent.copy(alpha = borderAlpha), RoundedCornerShape(50))
+                    .testTag("scanner_onnx_status_indicator")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (onnxStatus.isBusy) {
+                        CircularProgressIndicator(
+                            color = pillAccent,
+                            strokeWidth = 1.8.dp,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Psychology,
+                            contentDescription = "ONNX AI Brain status",
+                            tint = pillAccent,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                    AnimatedContent(
+                        targetState = onnxStatus.badgeText,
+                        transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(110)) },
+                        label = "scannerOnnxBadge"
+                    ) { label ->
+                        Text(
+                            text = label,
+                            color = if (onnxStatus.isBusy) pillAccent else Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                    if (!onnxStatus.isBusy && (onnxStatus.phase == OnnxAiBrainEngine.RunPhase.READY || onnxStatus.phase == OnnxAiBrainEngine.RunPhase.COMPLETED)) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(LumenEmerald)
+                        )
+                    }
                 }
             }
         }
