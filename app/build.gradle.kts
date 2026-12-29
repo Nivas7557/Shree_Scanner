@@ -386,6 +386,9 @@ dependencies {
     // Play-Services-hosted Neural Subject Segmentation (~200 KB client) for real pixel-accurate document contour masks
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
 
+    // Real on-device ONNX Runtime for executing downloaded open-source AI Brain packs (UVDoc, PP-LCNet)
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
 }

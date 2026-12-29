@@ -95,6 +95,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -135,9 +136,11 @@ import shree.lumenscan.model.DewarpMode
 import shree.lumenscan.model.FilterMode
 import shree.lumenscan.model.ScanPage
 import shree.lumenscan.nativebridge.NativeScannerEngine
+import shree.lumenscan.nativebridge.OnnxAiBrainEngine
 import shree.lumenscan.ui.theme.GlossyStagePill
 import shree.lumenscan.ui.theme.GlossyThumbBackButton
 import shree.lumenscan.ui.theme.LocalGlossPalette
+import shree.lumenscan.ui.theme.LumenEmerald
 import shree.lumenscan.ui.theme.LumenRose
 import shree.lumenscan.ui.theme.LumenSky
 import shree.lumenscan.ui.theme.LumenSkyDeep
@@ -720,6 +723,41 @@ fun FilterStudioScreen(
                 targetValue = if (isBatchMinimized) 64.dp else 10.dp,
                 label = "studioTopRightOffset"
             )
+
+            // Live engine proof pill (shows whether an ONNX AI Brain pack ran or Smart 5–10% built-in ran)
+            val engineStatus by OnnxAiBrainEngine.lastRunStatus.collectAsState()
+            androidx.compose.animation.AnimatedVisibility(
+                visible = suggestedProfile == null && !processingFilter && !splitCompareMode && shreddingPage == null,
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(120)),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 12.dp, top = topRightOffset)
+            ) {
+                val badgeColor = if (engineStatus.succeeded) LumenEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = overlayBg,
+                    border = BorderStroke(
+                        0.8.dp,
+                        if (engineStatus.succeeded) LumenEmerald.copy(alpha = 0.55f)
+                        else glossPalette.rimTop.copy(alpha = if (darkTheme) 0.35f else 0.60f)
+                    ),
+                    modifier = Modifier.testTag("studio_engine_status_badge")
+                ) {
+                    Text(
+                        text = engineStatus.badgeText,
+                        color = badgeColor,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+            }
 
             // 1-tap Smart Auto-Profile suggestion chip (never silently overwrites user preferences).
             val activeSuggestion = suggestedProfile

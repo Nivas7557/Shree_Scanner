@@ -909,16 +909,16 @@ internal object FlatbedFallbackEngine {
                     width = width,
                     height = height,
                     bg = bg,
-                    paperLift = 0.905f,
-                    inkBlackPoint = 0.16f,
-                    inkGamma = 1.30f,
-                    saturationBoost = 1.18f,
+                    paperLift = 0.865f,
+                    inkBlackPoint = 0.20f,
+                    inkGamma = 1.38f,
+                    saturationBoost = 1.24f,
                     monochrome = false,
                     brightShift = brightShift,
                     contrastMul = contrastMul
                 )
                 cleanOuterBorderFringe(pixels, width, height)
-                applyUnsharpMaskLowMem(pixels, width, height, max(0.42f, sharpAmount * 0.72f), threshold = 2)
+                applyUnsharpMaskLowMem(pixels, width, height, max(0.55f, sharpAmount * 0.85f), threshold = 2)
             }
             1 -> {
                 // MAGIC COLOR: Even illumination + crisp paper highlights + vivid photo/badge/diagram colors
@@ -928,21 +928,21 @@ internal object FlatbedFallbackEngine {
                     width = width,
                     height = height,
                     bg = bg,
-                    paperLift = 0.895f,
-                    inkBlackPoint = 0.12f,
-                    inkGamma = 1.14f,
-                    saturationBoost = 1.32f,
+                    paperLift = 0.865f,
+                    inkBlackPoint = 0.15f,
+                    inkGamma = 1.20f,
+                    saturationBoost = 1.36f,
                     monochrome = false,
                     brightShift = brightShift,
                     contrastMul = contrastMul
                 )
-                applyUnsharpMaskLowMem(pixels, width, height, max(0.28f, sharpAmount * 0.58f), threshold = 4)
+                applyUnsharpMaskLowMem(pixels, width, height, max(0.38f, sharpAmount * 0.68f), threshold = 3)
             }
             2 -> {
-                // B&W: Illumination-leveled 16KB sliding-column Sauvola thresholding (zero OOM, zero shadow blobs)
+                // B&W: Illumination-leveled 16KB sliding-column Sauvola thresholding (keeps thin handwriting strokes solid)
                 val bg = estimateFlatbedPaperField(pixels, width, height)
                 levelShadowsToLumaInPlace(pixels, width, height, bg)
-                val k = (0.21f - (contrast / 220f)).coerceIn(0.08f, 0.35f)
+                val k = (0.16f - (contrast / 220f)).coerceIn(0.07f, 0.30f)
                 val bias = (-brightShift * 0.45f).roundToInt()
                 applySauvolaSlidingColumns(pixels, width, height, k = k, ecoMode = false, bias = bias)
             }
@@ -1244,7 +1244,7 @@ internal object FlatbedFallbackEngine {
                     }
 
                     val strokeProtect = (1f - (strokeDeficit - 5.0f) / 12.0f).coerceIn(0f, 1f)
-                    if (normLuma >= paperLift && normChroma < 0.14f && strokeProtect > 0.01f) {
+                    if (normLuma >= paperLift && normChroma < 0.18f && strokeProtect > 0.01f) {
                         val t = ((normLuma - paperLift) / 0.055f).coerceIn(0f, 1f)
                         val whiteBlend = t * t * (3f - 2f * t) * strokeProtect
                         outR += (255f - outR) * whiteBlend

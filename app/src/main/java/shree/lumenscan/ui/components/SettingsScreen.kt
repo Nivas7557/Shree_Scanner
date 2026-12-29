@@ -1998,11 +1998,11 @@ fun SettingsScreen(
                     label = "settingsGroupTransition"
                 ) { activeGroup ->
                     if (activeGroup == null) {
-                        // Clean 5-Group Priority Overview (Zero clutter, zero nested tabs!)
+                        // Clean 5-Group Priority Overview anchored into lower thumb zone above the 5-tab dock
                         LazyColumn(
                             modifier = Modifier.fillMaxSize().testTag("settings_list"),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom)
                         ) {
                             item(key = "group_scan_ai") {
                                 val dewarpText = if (!settings.flatbedDewarp) "Off (2D)" else settings.dewarpMode.shortLabel

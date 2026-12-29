@@ -657,7 +657,7 @@ fun CropMeshCanvas(
                                         normX = rawNorm.x,
                                         normY = rawNorm.y,
                                         handleType = handleTypeFor(handle),
-                                        radiusNorm = if (currentMagnetEnabled) 0.026f else 0.014f,
+                                        radiusNorm = if (currentMagnetEnabled) 0.014f else 0.0f,
                                         edgeDirX = edgeDirX,
                                         edgeDirY = edgeDirY
                                     )
@@ -683,9 +683,9 @@ fun CropMeshCanvas(
                                         }
                                         lastLockedMagnetPos = rawTargetNorm
                                     } else if (prevLocked != null &&
-                                        hypot(rawNorm.x - prevLocked.x, rawNorm.y - prevLocked.y) < 0.011f
+                                        hypot(rawNorm.x - prevLocked.x, rawNorm.y - prevLocked.y) < 0.006f
                                     ) {
-                                        // Gentle sticky hold inside tight release threshold prevents snap <-> unsnap flicker
+                                        // Tight release threshold avoids sticky snap feel when dragging away manually
                                         isLockedOnEdge = true
                                         rawTargetNorm = prevLocked
                                     } else {
@@ -726,8 +726,8 @@ fun CropMeshCanvas(
                                         val projX = (baseX + nx * perpDist).coerceIn(-0.12f, 1.12f)
                                         val projY = (baseY + ny * perpDist).coerceIn(-0.12f, 1.12f)
                                         Offset(
-                                            x = (projX * 0.72f + rawTargetNorm.x * 0.28f).coerceIn(-0.12f, 1.12f),
-                                            y = (projY * 0.72f + rawTargetNorm.y * 0.28f).coerceIn(-0.12f, 1.12f)
+                                            x = (projX * 0.42f + rawTargetNorm.x * 0.58f).coerceIn(-0.12f, 1.12f),
+                                            y = (projY * 0.42f + rawTargetNorm.y * 0.58f).coerceIn(-0.12f, 1.12f)
                                         )
                                     } else rawTargetNorm
                                 } else {

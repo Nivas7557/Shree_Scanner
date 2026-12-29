@@ -63,12 +63,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import shree.lumenscan.model.AppSettings
+import shree.lumenscan.nativebridge.OnnxAiBrainEngine
 import shree.lumenscan.ui.theme.LocalGlossPalette
 import shree.lumenscan.ui.theme.LumenAmber
 import shree.lumenscan.ui.theme.LumenEmerald
@@ -224,6 +226,38 @@ fun AiBrainPackSection(
             )
         }
 
+        // Live execution proof banner (shows whether ONNX Runtime pack or built-in Smart 5–10% ran last)
+        val liveRun by OnnxAiBrainEngine.lastRunStatus.collectAsState()
+        val runColor = if (liveRun.succeeded) LumenEmerald else glossPalette.accent
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(runColor.copy(alpha = if (settings.darkTheme) 0.13f else 0.09f))
+                .border(0.7.dp, runColor.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Last run: ${liveRun.badgeText}",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp),
+                color = runColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (liveRun.detail.isNotBlank()) {
+                Text(
+                    text = liveRun.detail,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
         // Curated catalog rows (sorted small -> large)
         AiBrainPackManager.CURATED_CATALOG.forEach { catalog ->
             val state = packStates.firstOrNull { it.id == catalog.id }
@@ -303,13 +337,29 @@ fun AiBrainPackSection(
                                 }
                             }
                         }
-                        Text(
-                            text = "${catalog.fileName} · ${catalog.license}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = "${catalog.fileName} · ${catalog.license}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            val isOnnx = catalog.formatLabel.equals("ONNX", ignoreCase = true)
+                            Text(
+                                text = if (isOnnx) "ONNX live" else "Verify only",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = if (isOnnx) LumenEmerald else LumenAmber,
+                                maxLines = 1
+                            )
+                        }
                     }
                     Box(
                         modifier = Modifier
@@ -487,6 +537,7 @@ fun AiBrainPackSection(
                             }
                             IconButton(
                                 onClick = {
+                                    OnnxAiBrainEngine.releaseSession()
                                     AiBrainPackManager.deletePack(context, catalog.id)
                                     refreshStates()
                                     onFeedback("Deleted ${catalog.title}")
@@ -605,6 +656,7 @@ fun AiBrainPackSection(
                 }
                 IconButton(
                     onClick = {
+                        if (isActive) OnnxAiBrainEngine.releaseSession()
                         AiBrainPackManager.deletePack(context, customState.id)
                         refreshStates()
                         onFeedback("Deleted custom model")
