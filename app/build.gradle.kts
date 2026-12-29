@@ -237,7 +237,7 @@ android {
         }
 
         //eng Compile interactive app_defaults.txt options into BuildConfig constants with identical field names and types.
-        buildConfigField("boolean", "DEFAULT_DARK_THEME", defaultBool(false, "Dark Mode", "darkTheme").toString())
+        buildConfigField("boolean", "DEFAULT_DARK_THEME", defaultBool(true, "Dark Mode", "darkTheme").toString())
         buildConfigField("boolean", "DEFAULT_GRADIENT_THEMES", defaultBool(true, "Gradient Themes", "gradientThemesEnabled").toString())
         buildConfigField("String", "DEFAULT_GLOSS_THEME_STYLE", "\"${escapeKotlinString(defaultChoice("ROYAL_AMETHYST", themeStyleOptions, "Theme Style", "glossThemeStyle"))}\"")
         buildConfigField("int", "DEFAULT_ACTIVE_CUSTOM_THEME_SLOT", defaultActiveCustomThemeSlot().toString())

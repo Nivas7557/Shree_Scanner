@@ -352,14 +352,15 @@ enum class UpdateChannel(val label: String, val summary: String) {
 }
 
 enum class DewarpMode(val code: Int, val label: String, val shortLabel: String, val summary: String) {
-    AUTO(0, "AI Auto 3D", "Auto 3D", "Detects paper roll & levels wavy textlines"),
-    CYLINDER(1, "Pro 1: 3D Roll", "Pro 1: Roll", "Developable cylinder unroller for curved & rolled paper"),
-    TEXTLINE(2, "Pro 2: Textline", "Pro 2: Lines", "Multi-band baseline leveler for wavy fluttered paper"),
-    PLANAR(3, "Standard 2D", "Planar 2D", "Rigid 4-point perspective only (flat paper on table)")
+    AUTO(0, "Smart Flat (5–10%)", "Smart", "Confidence-gated 2D rectifier for gentle tilts & ripples without over-warping"),
+    CYLINDER(1, "Pro 1: 3D Roll", "Roll", "Developable cylinder unroller for curved books & rolled pages"),
+    TEXTLINE(2, "Pro 2: Textline", "Lines", "Multi-band baseline leveler for wavy & fluttered text"),
+    PLANAR(3, "Off (Planar 2D)", "Off", "Rigid 4-point perspective only — zero extra warping"),
+    AI_BRAIN(4, "AI Brain (Deep)", "AI Brain", "Uses downloaded on-device pack for >10% bends; falls back safely to Smart Flat")
 }
 
 data class AppSettings(
-    val darkTheme: Boolean = false,
+    val darkTheme: Boolean = true,
     val gradientThemesEnabled: Boolean = true,
     val glossThemeStyle: GlossThemeStyle = GlossThemeStyle.ROYAL_AMETHYST,
     val defaultFilter: FilterMode = FilterMode.PRINTER,
@@ -395,7 +396,10 @@ data class AppSettings(
     // GitHub Releases self-update channel preference & duplicate-suppression state
     val updateChannel: UpdateChannel = UpdateChannel.STABLE,
     val skippedUpdateTag: String = "",
-    val updateRepoSlug: String = ""
+    val updateRepoSlug: String = "",
+    // Optional on-device AI Brain (document unwarping model pack) URL & smart gating toggle
+    val aiBrainModelUrl: String = "",
+    val aiBrainAutoUse: Boolean = true
 )
 
 data class ScanPage(

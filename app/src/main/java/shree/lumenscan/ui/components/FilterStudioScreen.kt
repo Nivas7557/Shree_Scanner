@@ -271,7 +271,7 @@ fun FilterStudioScreen(
     val currentProcessing by androidx.compose.runtime.rememberUpdatedState(processingFilter)
     // Pixel-aligned warped Original bitmap generated on-demand for Split-Curtain Compare
     var alignedOriginalBitmap by remember(activePage.id) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(splitCompareMode, activePage.id, activePage.mesh, activePage.rotation, activePage.flatbedDewarp, activePage.dewarpMode, activePage.fineStraightenDeg, originalBitmap) {
+    LaunchedEffect(splitCompareMode, activePage.id, activePage.mesh, activePage.rotation, originalBitmap) {
         val origBmp = originalBitmap
         if (splitCompareMode && origBmp != null) {
             alignedOriginalBitmap = withContext(Dispatchers.Default) {
@@ -282,9 +282,9 @@ fun FilterStudioScreen(
                     brightness = 0f,
                     contrast = 0f,
                     sharpness = 0f,
-                    flatbedDewarp = activePage.flatbedDewarp,
-                    dewarpMode = activePage.dewarpMode,
-                    manualSkewDeg = activePage.fineStraightenDeg,
+                    flatbedDewarp = false,
+                    dewarpMode = DewarpMode.PLANAR,
+                    manualSkewDeg = 0f,
                     maxOutputDim = 1400
                 )
             }
@@ -566,7 +566,7 @@ fun FilterStudioScreen(
                                     .padding(horizontal = 9.dp, vertical = 3.dp)
                             ) {
                                 Text(
-                                    text = "Original",
+                                    text = "Raw Original",
                                     color = MaterialTheme.colorScheme.onSurface,
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp)
                                 )
@@ -1234,6 +1234,7 @@ fun FilterStudioScreen(
                                             Box(
                                                 modifier = Modifier
                                                     .weight(1f)
+                                                    .minimumInteractiveComponentSize()
                                                     .clip(RoundedCornerShape(8.dp))
                                                     .background(
                                                         if (isModeActive) glossPalette.accent.copy(alpha = if (darkTheme) 0.32f else 0.20f)
@@ -1249,11 +1250,11 @@ fun FilterStudioScreen(
                                                         dewarpMode = mode
                                                         onApplyFilter(activePage.filter, brightness, contrast, sharpness, flatbedDewarp, fineStraighten, mode)
                                                     }
-                                                    .padding(vertical = 4.dp),
+                                                    .padding(vertical = 4.dp, horizontal = 2.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
-                                                    text = mode.shortLabel,
+                                                    text = if (mode == DewarpMode.AI_BRAIN) "AI" else mode.shortLabel,
                                                     style = MaterialTheme.typography.labelSmall.copy(
                                                         fontWeight = if (isModeActive) FontWeight.Bold else FontWeight.Medium,
                                                         fontSize = 10.sp

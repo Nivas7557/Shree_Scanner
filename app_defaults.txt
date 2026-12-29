@@ -21,7 +21,7 @@
 
 # Default Dark mode setting (1. OFF - Soft Light, 2. ON - Studio Dark)
 # Example: Dark Mode = 2  (turns Dark Mode ON)
-Dark Mode = 1
+Dark Mode = 2
 
 # Multi-gradient ambient glass themes (1. OFF - Solid Matte, 2. ON - Multi-Gradient Glass)
 Gradient Themes = 2

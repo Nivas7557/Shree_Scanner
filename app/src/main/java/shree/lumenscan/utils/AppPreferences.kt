@@ -146,7 +146,9 @@ object AppPreferences {
                 UpdateChannel.valueOf(prefs.getString("updateChannel", defaults.updateChannel.name) ?: defaults.updateChannel.name)
             }.getOrDefault(defaults.updateChannel),
             skippedUpdateTag = prefs.getString("skippedUpdateTag", "") ?: "",
-            updateRepoSlug = prefs.getString("updateRepoSlug", defaults.updateRepoSlug) ?: defaults.updateRepoSlug
+            updateRepoSlug = prefs.getString("updateRepoSlug", defaults.updateRepoSlug) ?: defaults.updateRepoSlug,
+            aiBrainModelUrl = prefs.getString("aiBrainModelUrl", defaults.aiBrainModelUrl) ?: defaults.aiBrainModelUrl,
+            aiBrainAutoUse = prefs.getBoolean("aiBrainAutoUse", defaults.aiBrainAutoUse)
         )
     }
 
@@ -205,6 +207,8 @@ object AppPreferences {
             .putString("updateChannel", settings.updateChannel.name)
             .putString("skippedUpdateTag", settings.skippedUpdateTag)
             .putString("updateRepoSlug", settings.updateRepoSlug)
+            .putString("aiBrainModelUrl", settings.aiBrainModelUrl)
+            .putBoolean("aiBrainAutoUse", settings.aiBrainAutoUse)
             .apply()
     }
 

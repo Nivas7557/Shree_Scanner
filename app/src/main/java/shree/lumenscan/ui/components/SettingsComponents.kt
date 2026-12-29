@@ -104,14 +104,32 @@ import shree.lumenscan.utils.PdfUtils
 import shree.lumenscan.utils.StorageBreakdown
 import kotlinx.coroutines.delay
 
-enum class SettingsCategory(val label: String) {
-    ALL("All"),
-    SCAN("Scan"),
-    EXPORT("Export"),
-    APPEARANCE("Theme"),
-    SECURITY("Vault"),
-    STORAGE("Storage"),
-    DIAGNOSTICS("Tools")
+enum class SettingsCategory(val label: String, val fullTitle: String, val subtitle: String) {
+    SCAN_AI(
+        label = "Scan & AI",
+        fullTitle = "Scanner & AI Engine",
+        subtitle = "Default filter, resolution, dewarp & AI pack"
+    ),
+    APPEARANCE(
+        label = "Appearance",
+        fullTitle = "Appearance",
+        subtitle = "Dark mode, accent theme & library layout"
+    ),
+    EXPORT_OCR(
+        label = "Export",
+        fullTitle = "Export & OCR",
+        subtitle = "PDF quality, page setup, naming & OCR"
+    ),
+    STORAGE_CLOUD(
+        label = "Storage",
+        fullTitle = "Storage & Cloud",
+        subtitle = "Save folder, expiry bin, backup & Drive/MEGA"
+    ),
+    SYSTEM(
+        label = "System",
+        fullTitle = "Updates & System",
+        subtitle = "App updates, biometric lock, health & logs"
+    )
 }
 
 @Composable

@@ -1148,7 +1148,7 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
         float relDeg = bDeg - deskewDeg;
         if (bPts.size() >= 45 && std::fabs(relDeg) >= 0.35f && bSc > zSc * bandGainReq) {
             // Avoid distorting flat ruled tables/ledgers with handwritten baseline wobble
-            if (!(dewarpMode == 0 && strictVerticalGrid)) {
+            if (!((dewarpMode == 0 || dewarpMode == 4) && strictVerticalGrid)) {
                 bandDeg[b] = clampf(relDeg, -2.5f, 2.5f);
                 anyBandTilted = true;
             }
@@ -1194,7 +1194,7 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
     // Step 7: Developable Surface Cylindrical Unroll Amplitude (rollAmp)
     float rollAmp = 0.0f;
     const bool clearPhysicalCurl = std::fabs(boundaryMidSag) > (strictVerticalGrid ? 0.016f : 0.010f);
-    if (dewarpMode == 1 || (dewarpMode == 0 && ((archedRoll && !strictVerticalGrid) || clearPhysicalCurl))) {
+    if (dewarpMode == 1 || ((dewarpMode == 0 || dewarpMode == 4) && ((archedRoll && !strictVerticalGrid) || clearPhysicalCurl))) {
         if (std::fabs(archC2) > 0.005f) {
             rollAmp = clampf(archC2 * 0.36f, -0.04f, 0.04f);
         } else if (hasCurves && clearPhysicalCurl) {

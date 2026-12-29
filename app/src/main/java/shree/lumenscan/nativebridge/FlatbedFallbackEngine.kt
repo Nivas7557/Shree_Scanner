@@ -670,15 +670,19 @@ internal object FlatbedFallbackEngine {
 
         // Resolve skew correction angle (OCR hint, manual slider, or fast projection profile)
         var skewDeg = manualSkewDeg
+        var previewBuf: IntArray? = null
+        var previewW = 0
+        var previewH = 0
         if (abs(skewDeg) < 0.05f && abs(ocrSkewHintDeg) >= 0.1f) {
             skewDeg = ocrSkewHintDeg
         } else if (flatbedDewarp && dewarpMode != DewarpMode.PLANAR && abs(manualSkewDeg) < 0.05f && filterCode != 0) {
-            // Enable auto-deskew for both display filters and OCR natural renders (filterCode == 6)
+            // Enable auto-deskew for both display filters and OCR natural renders (filterCode == 6);
+            // keep ORIGINAL (filterCode == 0) completely raw so Split-View comparison stays truthful.
             val est = if (h == null) {
                 estimateTextSkewDeg(srcPixels, sw, sh)
             } else {
-                val pw = 320
-                val ph = max(160, ((320f * outH) / max(1, outW)).roundToInt())
+                val pw = 280
+                val ph = max(160, ((280f * outH) / max(1, outW)).roundToInt())
                 val preview = IntArray(pw * ph)
                 val pInvW = 1f / (pw - 1)
                 val pInvH = 1f / (ph - 1)
@@ -693,6 +697,9 @@ internal object FlatbedFallbackEngine {
                         preview[py * pw + px] = sampleBilinearFast(srcPixels, sw, sh, fx, fy)
                     }
                 }
+                previewBuf = preview
+                previewW = pw
+                previewH = ph
                 estimateTextSkewDeg(preview, pw, ph)
             }
             skewDeg = est
@@ -704,6 +711,65 @@ internal object FlatbedFallbackEngine {
         val sinA = sin(rad)
         val invFit = if (hasSkew) (1f + abs(sinA) * 0.45f).coerceIn(1f, 1.06f) else 1f
         val aspect = outW.toFloat() / max(1, outH)
+
+        // Tier 0 Flat Gate + Tier 1 Confidence-Gated 2D Elastic Micro-Dewarp (5–10% local wave rectifier)
+        // Skip for PLANAR ("Off") and ORIGINAL (filterCode == 0) so flat scans stay untouched & Split View shows real diff.
+        val microField = if (h != null && flatbedDewarp && dewarpMode != DewarpMode.PLANAR && filterCode != 0) {
+            val pw = if (previewW > 0) previewW else 280
+            val ph = if (previewH > 0) previewH else max(160, ((280f * outH) / max(1, outW)).roundToInt())
+            val basePreview = if (previewBuf != null && !hasSkew) {
+                previewBuf
+            } else {
+                val pBuf = IntArray(pw * ph)
+                val pInvW = 1f / (pw - 1)
+                val pInvH = 1f / (ph - 1)
+                for (py in 0 until ph) {
+                    val rv = py * pInvH
+                    for (px in 0 until pw) {
+                        val ru = px * pInvW
+                        val uP: Float
+                        val vP: Float
+                        if (hasSkew) {
+                            val dx = (ru - 0.5f) * aspect
+                            val dy = rv - 0.5f
+                            uP = (dx * cosA - dy * sinA) * invFit / aspect + 0.5f
+                            vP = (dx * sinA + dy * cosA) * invFit + 0.5f
+                        } else {
+                            uP = ru
+                            vP = rv
+                        }
+                        if (uP < 0f || uP > 1f || vP < 0f || vP > 1f) {
+                            pBuf[py * pw + px] = Color.WHITE
+                        } else {
+                            val d = h[6] * uP + h[7] * vP + 1.0
+                            val invD = if (abs(d) < 1e-6) 1e6 else 1.0 / d
+                            val fx = ((h[0] * uP + h[1] * vP + h[2]) * invD).toFloat()
+                            val fy = ((h[3] * uP + h[4] * vP + h[5]) * invD).toFloat()
+                            pBuf[py * pw + px] = sampleBilinearFast(srcPixels, sw, sh, fx, fy)
+                        }
+                    }
+                }
+                pBuf
+            }
+            when (dewarpMode) {
+                DewarpMode.CYLINDER -> MicroDewarpField.estimateFromPreview(
+                    basePreview, pw, ph, maxShiftFrac = 0.072f, gainThreshold = 1.09f,
+                    enableHorizontal = true, enableVertical = true
+                )
+                DewarpMode.TEXTLINE -> MicroDewarpField.estimateFromPreview(
+                    basePreview, pw, ph, maxShiftFrac = 0.065f, gainThreshold = 1.09f,
+                    enableHorizontal = false, enableVertical = true
+                )
+                else -> MicroDewarpField.estimateFromPreview(
+                    // AUTO ("Smart Flat 5–10%") & AI_BRAIN safe fallback: conservative clamping prevents over-warp
+                    basePreview, pw, ph, maxShiftFrac = 0.052f, gainThreshold = 1.13f,
+                    enableHorizontal = true, enableVertical = true
+                )
+            }
+        } else {
+            MicroDewarpField.INACTIVE
+        }
+        val hasMicro = microField.active
 
         val dstPixels = IntArray(outW * outH)
         val swMax = (sw - 1).toFloat()
@@ -723,8 +789,8 @@ internal object FlatbedFallbackEngine {
                     val baseD = h7 * rawV + 1.0
                     for (x in 0 until outW) {
                         val rawU = x * invW
-                        val uF: Float
-                        val vF: Float
+                        var uF: Float
+                        var vF: Float
                         if (hasSkew) {
                             val dx = (rawU - 0.5f) * aspect
                             val dy = rawV - 0.5f
@@ -739,21 +805,31 @@ internal object FlatbedFallbackEngine {
                             vF = rawV
                         }
 
-                        val denom = if (hasSkew) (h6 * uF + h7 * vF + 1.0) else (h6 * uF + baseD)
+                        if (hasMicro) {
+                            uF += microField.sampleDx(rawU, rawV)
+                            vF += microField.sampleDy(rawU, rawV)
+                            if (uF < -0.02f || uF > 1.02f || vF < -0.02f || vF > 1.02f) {
+                                dstPixels[rowOffset + x] = Color.WHITE
+                                continue
+                            }
+                        }
+
+                        val needFullEval = hasSkew || hasMicro
+                        val denom = if (needFullEval) (h6 * uF + h7 * vF + 1.0) else (h6 * uF + baseD)
                         val invD = if (abs(denom) < 1e-6) 1e6 else 1.0 / denom
-                        var fx = if (hasSkew) {
+                        var fx = if (needFullEval) {
                             ((h0 * uF + h1 * vF + h2) * invD).toFloat()
                         } else {
                             ((h0 * uF + baseX) * invD).toFloat()
                         }
-                        var fy = if (hasSkew) {
+                        var fy = if (needFullEval) {
                             ((h3 * uF + h4 * vF + h5) * invD).toFloat()
                         } else {
                             ((h3 * uF + baseY) * invD).toFloat()
                         }
                         if (hasCurveOffsets) {
-                            val lx = if (hasSkew) (uF * (outW - 1)).roundToInt().coerceIn(0, outW - 1) else x
-                            val lly = if (hasSkew) (vF * (outH - 1)).roundToInt().coerceIn(0, outH - 1) else ly
+                            val lx = if (needFullEval) (uF * (outW - 1)).roundToInt().coerceIn(0, outW - 1) else x
+                            val lly = if (needFullEval) (vF * (outH - 1)).roundToInt().coerceIn(0, outH - 1) else ly
                             val dX = (1f - vF) * topPtsArrX[lx] + vF * botPtsArrX[lx] +
                                 (1f - uF) * leftPtsArrX[lly] + uF * rightPtsArrX[lly]
                             val dY = (1f - vF) * topPtsArrY[lx] + vF * botPtsArrY[lx] +
