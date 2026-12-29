@@ -83,6 +83,12 @@ import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.NewReleases
+import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.SpaceBar
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material3.AlertDialog
@@ -597,222 +603,107 @@ fun SettingsScreen(
 
     @Composable
     fun ScanDetailsContent(includeToggles: Boolean) {
-        // Priority 1: Default Filter
-        CompactGridSwapSelector(
-            label = "Default Clarity Filter",
-            options = FilterMode.entries,
-            selected = settings.defaultFilter,
-            columns = 3,
-            itemLabel = { it.label },
-            onSelect = { onSettingsChange(settings.copy(defaultFilter = it)) },
-            darkTheme = settings.darkTheme,
-            testTagPrefix = "settings_filter"
-        )
-
-        // Priority 2: Capture Resolution
-        if (cameraOptions.isNotEmpty() && activeCam != null) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.CameraAlt,
-                            contentDescription = null,
-                            tint = glossPalette.accent,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text("Capture Resolution", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold))
-                    }
-                    Text(
-                        text = "${activeCam.dimensionsLabel} · ${activeCam.approxFileSizeLabel}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                }
-                CompactGridSwapSelector(
+        val activeDewarpMode = if (!settings.flatbedDewarp) DewarpMode.PLANAR else settings.dewarpMode
+        SettingsCompactGroup(caption = "Scanner Engine", darkTheme = settings.darkTheme) {
+            SettingsDropdownRow(
+                title = "Default Clarity Filter",
+                subtitle = "Applied automatically to new scans",
+                icon = Icons.Default.Tune,
+                options = FilterMode.entries,
+                selected = settings.defaultFilter,
+                itemLabel = { it.label },
+                onSelect = { onSettingsChange(settings.copy(defaultFilter = it)) },
+                darkTheme = settings.darkTheme,
+                testTagPrefix = "settings_filter"
+            )
+            if (cameraOptions.isNotEmpty() && activeCam != null) {
+                EmbeddedGrooveDivider(darkTheme = settings.darkTheme)
+                SettingsDropdownRow(
+                    title = "Capture Resolution",
+                    subtitle = "${activeCam.dimensionsLabel} · ${activeCam.approxFileSizeLabel}",
+                    icon = Icons.Default.CameraAlt,
                     options = cameraOptions,
                     selected = activeCam,
-                    columns = cameraOptions.size.coerceIn(1, 3),
                     itemLabel = { "${it.tierLabel} ${it.mpShortLabel}" },
+                    itemSubtitle = { "${it.dimensionsLabel} · ${it.approxFileSizeLabel}" },
                     onSelect = { onSettingsChange(settings.copy(captureResolutionId = it.id)) },
                     darkTheme = settings.darkTheme,
                     testTagPrefix = "settings_cam_res"
                 )
             }
+            if (includeToggles) {
+                EmbeddedGrooveDivider(darkTheme = settings.darkTheme)
+                SettingsDropdownRow(
+                    title = "Dewarp Engine Mode",
+                    subtitle = activeDewarpMode.summary,
+                    icon = Icons.Default.Straighten,
+                    options = listOf(
+                        DewarpMode.PLANAR,
+                        DewarpMode.AUTO,
+                        DewarpMode.AI_BRAIN,
+                        DewarpMode.CYLINDER,
+                        DewarpMode.TEXTLINE
+                    ),
+                    selected = activeDewarpMode,
+                    itemLabel = { mode ->
+                        when (mode) {
+                            DewarpMode.PLANAR -> "Off (2D)"
+                            DewarpMode.AUTO -> "Smart 5–10%"
+                            DewarpMode.AI_BRAIN -> "AI Brain"
+                            DewarpMode.CYLINDER -> "3D Roll"
+                            DewarpMode.TEXTLINE -> "Textline"
+                        }
+                    },
+                    itemSubtitle = { it.summary },
+                    onSelect = { mode ->
+                        onSettingsChange(
+                            settings.copy(
+                                flatbedDewarp = mode != DewarpMode.PLANAR,
+                                dewarpMode = mode
+                            )
+                        )
+                    },
+                    darkTheme = settings.darkTheme,
+                    testTagPrefix = "settings_dewarp"
+                )
+                EmbeddedGrooveDivider(darkTheme = settings.darkTheme)
+                SettingsToggleRow(
+                    title = "Auto-Capture Edge Detection",
+                    description = "Detects paper corners right after capture.",
+                    checked = settings.autoDetectEdges,
+                    onCheckedChange = { onSettingsChange(settings.copy(autoDetectEdges = it)) },
+                    icon = Icons.Default.AutoFixHigh,
+                    testTag = "settings_toggle_auto_ai"
+                )
+                SettingsToggleRow(
+                    title = "Magnetic Edge Snap",
+                    description = "Locks crop handles onto detected edges.",
+                    checked = settings.magnetSnapEnabled,
+                    onCheckedChange = { onSettingsChange(settings.copy(magnetSnapEnabled = it)) },
+                    icon = Icons.Default.GpsFixed,
+                    testTag = "settings_toggle_magnet"
+                )
+            }
         }
 
         if (includeToggles) {
-            EmbeddedGrooveDivider(darkTheme = settings.darkTheme)
-            // Priority 3: Dewarp Mode (Off / Smart 5-10% / AI Brain + Pro 1 Roll & Pro 2 Lines)
-            Text(
-                text = "Dewarp Engine Mode",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            val primaryModes = listOf(DewarpMode.PLANAR, DewarpMode.AUTO, DewarpMode.AI_BRAIN)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                primaryModes.forEach { mode ->
-                    val isSel = settings.dewarpMode == mode && (mode == DewarpMode.PLANAR || settings.flatbedDewarp)
-                    val label = when (mode) {
-                        DewarpMode.PLANAR -> "Off (2D)"
-                        DewarpMode.AUTO -> "Smart 5–10%"
-                        DewarpMode.AI_BRAIN -> "AI Brain"
-                        else -> mode.shortLabel
-                    }
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (isSel) glossPalette.accent.copy(alpha = if (settings.darkTheme) 0.28f else 0.16f)
-                                else glossPalette.surfaceVariant.copy(alpha = 0.48f)
-                            )
-                            .border(
-                                if (isSel) 1.dp else 0.7.dp,
-                                if (isSel) glossPalette.accent else glossPalette.rimTop.copy(alpha = if (settings.darkTheme) 0.34f else 0.70f),
-                                RoundedCornerShape(10.dp)
-                            )
-                            .clickable {
-                                onSettingsChange(
-                                    settings.copy(
-                                        flatbedDewarp = mode != DewarpMode.PLANAR,
-                                        dewarpMode = mode
-                                    )
-                                )
-                            }
-                            .testTag("settings_dewarp_${mode.name.lowercase()}")
-                            .padding(vertical = 8.dp, horizontal = 4.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 11.sp
-                            ),
-                            color = if (isSel) glossPalette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
-                    }
-                }
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsCompactGroup(caption = "AI Brain Packs", darkTheme = settings.darkTheme) {
+                AiBrainPackSection(
+                    settings = settings,
+                    onSettingsChange = onSettingsChange,
+                    onFeedback = onClearCacheFeedback
+                )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf(DewarpMode.CYLINDER, DewarpMode.TEXTLINE).forEach { mode ->
-                    val isSel = settings.flatbedDewarp && settings.dewarpMode == mode
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(
-                                if (isSel) glossPalette.accent.copy(alpha = if (settings.darkTheme) 0.26f else 0.15f)
-                                else glossPalette.surfaceVariant.copy(alpha = 0.32f)
-                            )
-                            .border(
-                                0.7.dp,
-                                if (isSel) glossPalette.accent.copy(alpha = 0.85f)
-                                else glossPalette.rimTop.copy(alpha = if (settings.darkTheme) 0.28f else 0.60f),
-                                RoundedCornerShape(9.dp)
-                            )
-                            .clickable {
-                                onSettingsChange(settings.copy(flatbedDewarp = true, dewarpMode = mode))
-                            }
-                            .testTag("settings_dewarp_${mode.name.lowercase()}")
-                            .padding(vertical = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = mode.label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 10.5.sp
-                            ),
-                            color = if (isSel) glossPalette.accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-            Text(
-                text = if (!settings.flatbedDewarp) DewarpMode.PLANAR.summary else settings.dewarpMode.summary,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            EmbeddedGrooveDivider(darkTheme = settings.darkTheme)
-            // Priority 4: Optional AI Brain Pack (Download / Import / Manage / Delete)
-            AiBrainPackSection(
-                settings = settings,
-                onSettingsChange = onSettingsChange,
-                onFeedback = onClearCacheFeedback
-            )
-
-            EmbeddedGrooveDivider(darkTheme = settings.darkTheme)
-            // Priority 5: Auto-Capture & Edge Assist
-            SettingsToggleRow(
-                title = "Auto-Capture Edge Detection",
-                description = "Detects paper corners right after capture automatically.",
-                checked = settings.autoDetectEdges,
-                onCheckedChange = { onSettingsChange(settings.copy(autoDetectEdges = it)) },
-                icon = Icons.Default.AutoFixHigh,
-                testTag = "settings_toggle_auto_ai"
-            )
-            SettingsToggleRow(
-                title = "Magnetic Edge Snap",
-                description = "Locks crop handles onto detected paper edges.",
-                checked = settings.magnetSnapEnabled,
-                onCheckedChange = { onSettingsChange(settings.copy(magnetSnapEnabled = it)) },
-                icon = Icons.Default.GpsFixed,
-                testTag = "settings_toggle_magnet"
-            )
         }
     }
 
     @Composable
     fun PageSetupContent() {
-        SegmentedSwapBar(
-            label = "Page Size",
-            options = PageSizeOption.entries,
-            selected = settings.pageSetup.pageSize,
-            itemLabel = { it.label },
-            onSelect = { onSettingsChange(settings.copy(pageSetup = settings.pageSetup.copy(pageSize = it))) },
-            darkTheme = settings.darkTheme,
-            testTagPrefix = "settings_page_size"
-        )
-        SegmentedSwapBar(
-            label = "Orientation",
-            options = PageOrientationOption.entries,
-            selected = settings.pageSetup.orientation,
-            itemLabel = { it.label },
-            onSelect = { onSettingsChange(settings.copy(pageSetup = settings.pageSetup.copy(orientation = it))) },
-            darkTheme = settings.darkTheme,
-            testTagPrefix = "settings_orientation"
-        )
-        SegmentedSwapBar(
-            label = "Page Margins",
-            options = PageMarginOption.entries,
-            selected = settings.pageSetup.margin,
-            itemLabel = { it.label },
-            onSelect = { onSettingsChange(settings.copy(pageSetup = settings.pageSetup.copy(margin = it))) },
-            darkTheme = settings.darkTheme,
-            testTagPrefix = "settings_margin"
-        )
-        SegmentedSwapBar(
-            label = "Default PDF Quality",
+        SettingsDropdownRow(
+            title = "PDF Quality",
+            subtitle = "Balance sharpness and exported file size",
+            icon = Icons.Default.HighQuality,
             options = PdfQuality.entries,
             selected = settings.defaultQuality,
             itemLabel = { it.label },
@@ -820,34 +711,42 @@ fun SettingsScreen(
             darkTheme = settings.darkTheme,
             testTagPrefix = "settings_pdf_quality"
         )
-
         EmbeddedGrooveDivider(darkTheme = settings.darkTheme)
-        val hasCustomSave = settings.customSaveTreeUri.isNotBlank()
-        SettingsActionListRow(
-            title = "Default Save Location",
-            subtitle = if (hasCustomSave) {
-                "Custom: ${settings.customSaveFolderLabel.ifBlank { "Selected Folder" }}"
-            } else {
-                "PDF/ZIP → Downloads/$appFolder · JPG → Pictures/$appFolder"
-            },
-            icon = Icons.Default.FolderOpen,
-            trailingText = if (hasCustomSave) "Change" else "Choose",
-            onClick = onPickCustomSaveFolder,
-            testTag = "settings_pick_save_folder"
+        SettingsDropdownRow(
+            title = "Page Size",
+            subtitle = "Standard output canvas dimensions",
+            icon = Icons.Default.AspectRatio,
+            options = PageSizeOption.entries,
+            selected = settings.pageSetup.pageSize,
+            itemLabel = { it.label },
+            onSelect = { onSettingsChange(settings.copy(pageSetup = settings.pageSetup.copy(pageSize = it))) },
+            darkTheme = settings.darkTheme,
+            testTagPrefix = "settings_page_size"
         )
-        if (hasCustomSave) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                TextButton(
-                    onClick = onResetSaveFolder,
-                    modifier = Modifier.testTag("settings_reset_save_folder")
-                ) {
-                    Text("Reset Default Folder")
-                }
-            }
-        }
+        EmbeddedGrooveDivider(darkTheme = settings.darkTheme)
+        SettingsDropdownRow(
+            title = "Orientation",
+            subtitle = "Rotate pages automatically or lock layout",
+            icon = Icons.Default.ScreenRotation,
+            options = PageOrientationOption.entries,
+            selected = settings.pageSetup.orientation,
+            itemLabel = { it.label },
+            onSelect = { onSettingsChange(settings.copy(pageSetup = settings.pageSetup.copy(orientation = it))) },
+            darkTheme = settings.darkTheme,
+            testTagPrefix = "settings_orientation"
+        )
+        EmbeddedGrooveDivider(darkTheme = settings.darkTheme)
+        SettingsDropdownRow(
+            title = "Page Margins",
+            subtitle = "White border spacing around scanned pages",
+            icon = Icons.Default.SpaceBar,
+            options = PageMarginOption.entries,
+            selected = settings.pageSetup.margin,
+            itemLabel = { it.label },
+            onSelect = { onSettingsChange(settings.copy(pageSetup = settings.pageSetup.copy(margin = it))) },
+            darkTheme = settings.darkTheme,
+            testTagPrefix = "settings_margin"
+        )
     }
 
     @Composable
@@ -1045,29 +944,23 @@ fun SettingsScreen(
         }
 
         EmbeddedGrooveDivider(darkTheme = settings.darkTheme)
-        // Priority 2: Expiry Bin
-        Text(
-            text = "Expiry Bin",
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.onSurface
-        )
-        CompactGridSwapSelector(
+        // Priority 2: Expiry Bin (compact overlay dropdown instead of 6-button grid)
+        SettingsDropdownRow(
+            title = "Expiry Bin Auto-Purge",
+            subtitle = if (settings.binValidityDays > 0) {
+                "Auto-delete trashed & expired scans after ${settings.binValidityDays} days"
+            } else {
+                "Manual mode: keep until you empty the Bin"
+            },
+            icon = Icons.Default.DeleteSweep,
             options = listOf(7, 15, 30, 60, 90, 0),
             selected = settings.binValidityDays,
-            columns = 3,
             itemLabel = { if (it == 0) "Manual" else "$it Days" },
+            itemSubtitle = { if (it == 0) "Never auto-delete" else "Purge after $it days in Bin" },
             onSelect = { onSettingsChange(settings.copy(binValidityDays = it)) },
             darkTheme = settings.darkTheme,
+            tint = LumenAmber,
             testTagPrefix = "settings_bin_days"
-        )
-        Text(
-            text = if (settings.binValidityDays > 0) {
-                "Trashed & expired Short-Term scans auto-purge after ${settings.binValidityDays} days."
-            } else {
-                "Manual mode: trashed scans stay until you empty the Bin."
-            },
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         SettingsToggleRow(
             title = "Expiry Reminder Alerts",
@@ -1164,24 +1057,17 @@ fun SettingsScreen(
         }
         var repoDraft by remember(resolvedRepo) { mutableStateOf(resolvedRepo) }
 
-        Text(
-            text = "App Updates",
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.onSurface
-        )
-        SegmentedSwapBar(
-            label = "Update Channel",
+        SettingsDropdownRow(
+            title = "Update Channel",
+            subtitle = settings.updateChannel.summary,
+            icon = Icons.Default.NewReleases,
             options = UpdateChannel.entries,
             selected = settings.updateChannel,
             itemLabel = { it.label },
+            itemSubtitle = { it.summary },
             onSelect = { onSettingsChange(settings.copy(updateChannel = it)) },
             darkTheme = settings.darkTheme,
             testTagPrefix = "settings_update_channel"
-        )
-        Text(
-            text = settings.updateChannel.summary,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         if (!updateStatusText.isNullOrBlank()) {
             Text(
@@ -2008,13 +1894,7 @@ fun SettingsScreen(
                 ) {
                     if (showScan) {
                         item(key = "s_scan") {
-                            SettingsSectionCard(
-                                title = "Scanner & AI Engine",
-                                subtitle = "${settings.defaultFilter.label} · ${if (settings.flatbedDewarp) settings.dewarpMode.shortLabel else "Off (2D)"}",
-                                icon = Icons.Default.Psychology,
-                                darkTheme = settings.darkTheme,
-                                testTag = "settings_section_scan"
-                            ) { ScanDetailsContent(includeToggles = true) }
+                            ScanDetailsContent(includeToggles = true)
                         }
                     }
                     if (showAppearance) {
@@ -2219,27 +2099,12 @@ fun SettingsScreen(
                             when (activeGroup) {
                                 SettingsCategory.SCAN_AI -> {
                                     item(key = "sub_scan_ai") {
-                                        SettingsSectionCard(
-                                            title = "Scanner & AI Engine",
-                                            subtitle = "Filter, resolution, confidence-gated dewarp & optional AI pack",
-                                            icon = Icons.Default.Psychology,
-                                            darkTheme = settings.darkTheme,
-                                            testTag = "settings_section_scan"
-                                        ) {
-                                            ScanDetailsContent(includeToggles = true)
-                                        }
+                                        ScanDetailsContent(includeToggles = true)
                                     }
                                 }
                                 SettingsCategory.APPEARANCE -> {
-                                    item(key = "sub_appearance") {
-                                        SettingsSectionCard(
-                                            title = "Appearance",
-                                            subtitle = activeThemeSubtitle,
-                                            icon = Icons.Default.Palette,
-                                            darkTheme = settings.darkTheme,
-                                            testTag = "settings_section_appearance"
-                                        ) {
-                                            // Priority 1: Dark Mode (Default: ON) & Gradient style
+                                    item(key = "sub_appearance_display") {
+                                        SettingsCompactGroup(caption = "Display & Layout", darkTheme = settings.darkTheme, testTag = "settings_section_appearance") {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2266,22 +2131,26 @@ fun SettingsScreen(
                                                 )
                                             }
                                             EmbeddedGrooveDivider(darkTheme = settings.darkTheme)
-                                            // Priority 2: Accent Color
-                                            ThemeSwatchStrip(compactTiles = false)
-                                            EmbeddedGrooveDivider(darkTheme = settings.darkTheme)
-                                            // Priority 3: Library Layout
-                                            CompactSplitToggleCard(
+                                            SettingsDropdownRow(
                                                 title = "Library Layout",
-                                                subtitle = if (settings.libraryGridView) "Grid View active" else "List View active",
-                                                checked = settings.libraryGridView,
-                                                onCheckedChange = { onSettingsChange(settings.copy(libraryGridView = it)) },
+                                                subtitle = "How scans are arranged in Library",
                                                 icon = if (settings.libraryGridView) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList,
+                                                options = listOf(true, false),
+                                                selected = settings.libraryGridView,
+                                                itemLabel = { if (it) "Grid View" else "List View" },
+                                                onSelect = { onSettingsChange(settings.copy(libraryGridView = it)) },
                                                 darkTheme = settings.darkTheme,
-                                                testTag = "settings_toggle_library_grid",
-                                                modifier = Modifier.fillMaxWidth()
+                                                testTagPrefix = "settings_library_layout"
                                             )
-                                            EmbeddedGrooveDivider(darkTheme = settings.darkTheme)
-                                            // Priority 4: Haptics (real system sound/vibration settings link)
+                                        }
+                                    }
+                                    item(key = "sub_appearance_accent") {
+                                        SettingsCompactGroup(caption = "Accent Color", darkTheme = settings.darkTheme) {
+                                            ThemeSwatchStrip(compactTiles = false)
+                                        }
+                                    }
+                                    item(key = "sub_appearance_feedback") {
+                                        SettingsCompactGroup(caption = "Feedback", darkTheme = settings.darkTheme) {
                                             SettingsActionListRow(
                                                 title = "Touch Haptics",
                                                 subtitle = "Controlled by system touch feedback settings",
@@ -2303,57 +2172,18 @@ fun SettingsScreen(
                                     }
                                 }
                                 SettingsCategory.EXPORT_OCR -> {
-                                    item(key = "sub_export_ocr") {
-                                        SettingsSectionCard(
-                                            title = "Export & OCR",
-                                            subtitle = "PDF quality, page setup, filename template & OCR",
-                                            icon = Icons.Default.Description,
-                                            darkTheme = settings.darkTheme,
-                                            testTag = "settings_section_export"
-                                        ) {
-                                            // Priority 1: PDF Quality
-                                            SegmentedSwapBar(
-                                                label = "Default PDF Quality",
-                                                options = PdfQuality.entries,
-                                                selected = settings.defaultQuality,
-                                                itemLabel = { it.label },
-                                                onSelect = { onSettingsChange(settings.copy(defaultQuality = it)) },
-                                                darkTheme = settings.darkTheme,
-                                                testTagPrefix = "settings_pdf_quality"
-                                            )
-                                            // Priority 2: Page Size, Orientation & Margins
-                                            SegmentedSwapBar(
-                                                label = "Page Size",
-                                                options = PageSizeOption.entries,
-                                                selected = settings.pageSetup.pageSize,
-                                                itemLabel = { it.label },
-                                                onSelect = { onSettingsChange(settings.copy(pageSetup = settings.pageSetup.copy(pageSize = it))) },
-                                                darkTheme = settings.darkTheme,
-                                                testTagPrefix = "settings_page_size"
-                                            )
-                                            SegmentedSwapBar(
-                                                label = "Orientation",
-                                                options = PageOrientationOption.entries,
-                                                selected = settings.pageSetup.orientation,
-                                                itemLabel = { it.label },
-                                                onSelect = { onSettingsChange(settings.copy(pageSetup = settings.pageSetup.copy(orientation = it))) },
-                                                darkTheme = settings.darkTheme,
-                                                testTagPrefix = "settings_orientation"
-                                            )
-                                            SegmentedSwapBar(
-                                                label = "Page Margins",
-                                                options = PageMarginOption.entries,
-                                                selected = settings.pageSetup.margin,
-                                                itemLabel = { it.label },
-                                                onSelect = { onSettingsChange(settings.copy(pageSetup = settings.pageSetup.copy(margin = it))) },
-                                                darkTheme = settings.darkTheme,
-                                                testTagPrefix = "settings_margin"
-                                            )
-                                            EmbeddedGrooveDivider(darkTheme = settings.darkTheme)
-                                            // Priority 3: Filename Template & Watermark
+                                    item(key = "sub_export_pdf") {
+                                        SettingsCompactGroup(caption = "PDF Setup", darkTheme = settings.darkTheme, testTag = "settings_section_export") {
+                                            PageSetupContent()
+                                        }
+                                    }
+                                    item(key = "sub_export_naming") {
+                                        SettingsCompactGroup(caption = "Naming & Watermark", darkTheme = settings.darkTheme) {
                                             NamingContent()
-                                            EmbeddedGrooveDivider(darkTheme = settings.darkTheme)
-                                            // Priority 4: OCR Language info
+                                        }
+                                    }
+                                    item(key = "sub_export_ocr") {
+                                        SettingsCompactGroup(caption = "Text Recognition", darkTheme = settings.darkTheme) {
                                             SettingsActionListRow(
                                                 title = "OCR Engine & Language",
                                                 subtitle = "On-device Latin OCR (English & numerals) with auto table-row sorting",
@@ -2369,26 +2199,14 @@ fun SettingsScreen(
                                 }
                                 SettingsCategory.STORAGE_CLOUD -> {
                                     item(key = "sub_storage_cloud") {
-                                        SettingsSectionCard(
-                                            title = "Storage & Cloud",
-                                            subtitle = "Save folder, expiry bin, backup & Drive/MEGA",
-                                            icon = Icons.Default.Storage,
-                                            darkTheme = settings.darkTheme,
-                                            testTag = "settings_section_storage"
-                                        ) {
+                                        SettingsCompactGroup(caption = "Folder, Bin, Backup & Cloud", darkTheme = settings.darkTheme, testTag = "settings_section_storage") {
                                             StorageSwapContent()
                                         }
                                     }
                                 }
                                 SettingsCategory.SYSTEM -> {
                                     item(key = "sub_system") {
-                                        SettingsSectionCard(
-                                            title = "Updates & System",
-                                            subtitle = "App updates, biometric lock, health & crash logs",
-                                            icon = Icons.Default.Shield,
-                                            darkTheme = settings.darkTheme,
-                                            testTag = "settings_section_diagnostics"
-                                        ) {
+                                        SettingsCompactGroup(caption = "Updates, Security & Diagnostics", darkTheme = settings.darkTheme, testTag = "settings_section_diagnostics") {
                                             DiagnosticsSwapContent()
                                         }
                                     }

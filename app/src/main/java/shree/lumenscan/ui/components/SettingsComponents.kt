@@ -37,7 +37,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -53,6 +55,8 @@ import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -1644,5 +1648,206 @@ fun EmptyCrashLogBanner(darkTheme: Boolean) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+    }
+}
+
+/**
+ * Compact anchored overlay dropdown row — replaces tall multi-button segmented strips with
+ * a crisp single-line row and a glass pill displaying the active value.
+ */
+@Composable
+fun <T> SettingsDropdownRow(
+    title: String,
+    subtitle: String? = null,
+    icon: ImageVector,
+    options: List<T>,
+    selected: T,
+    itemLabel: (T) -> String,
+    itemSubtitle: ((T) -> String?)? = null,
+    onSelect: (T) -> Unit,
+    darkTheme: Boolean,
+    tint: Color? = null,
+    testTagPrefix: String
+) {
+    val palette = LocalGlossPalette.current
+    val resolvedTint = tint ?: palette.accent
+    var expanded by remember { mutableStateOf(false) }
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { expanded = true }
+                .padding(horizontal = 4.dp, vertical = 6.dp)
+                .testTag("${testTagPrefix}_dropdown"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(resolvedTint.copy(alpha = if (darkTheme) 0.16f else 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = resolvedTint,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.5.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Box {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(resolvedTint.copy(alpha = if (darkTheme) 0.16f else 0.11f))
+                        .border(
+                            width = 0.75.dp,
+                            color = resolvedTint.copy(alpha = if (darkTheme) 0.44f else 0.34f),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = itemLabel(selected),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp
+                        ),
+                        color = if (darkTheme) palette.accent else palette.accentDeep,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Icon(
+                        imageVector = Icons.Default.ArrowDropDown,
+                        contentDescription = "Choose $title",
+                        tint = if (darkTheme) palette.accent else palette.accentDeep,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = { expanded = false },
+                    modifier = Modifier
+                        .background(palette.surfaceBase.copy(alpha = 0.98f))
+                        .testTag("${testTagPrefix}_menu")
+                ) {
+                    options.forEach { opt ->
+                        val isSelected = opt == selected
+                        val sub = itemSubtitle?.invoke(opt)
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(
+                                        text = itemLabel(opt),
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 13.5.sp
+                                        ),
+                                        color = if (isSelected) resolvedTint else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (!sub.isNullOrBlank()) {
+                                        Text(
+                                            text = sub,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            },
+                            trailingIcon = if (isSelected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "Selected",
+                                        tint = resolvedTint,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            } else null,
+                            onClick = {
+                                expanded = false
+                                onSelect(opt)
+                            },
+                            modifier = Modifier.testTag("${testTagPrefix}_opt_${itemLabel(opt).lowercase().replace(' ', '_')}")
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Clean borderless-feel grouped container with optional subtle section caption (zero duplicate headers).
+ */
+@Composable
+fun SettingsCompactGroup(
+    caption: String? = null,
+    darkTheme: Boolean,
+    testTag: String? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val palette = LocalGlossPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (!caption.isNullOrBlank()) {
+            Text(
+                text = caption.uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
+                modifier = Modifier.padding(horizontal = 6.dp)
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(palette.surfaceBase.copy(alpha = if (darkTheme) 0.78f else 0.90f))
+                .border(
+                    width = 0.8.dp,
+                    color = palette.rimTop.copy(alpha = if (darkTheme) 0.30f else 0.65f),
+                    shape = RoundedCornerShape(18.dp)
+                )
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            content = content
+        )
     }
 }
