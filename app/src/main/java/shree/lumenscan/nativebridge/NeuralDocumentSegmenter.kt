@@ -33,7 +33,7 @@ object NeuralDocumentSegmenter {
     }
 
     suspend fun segmentDocumentMask(source: Bitmap): NeuralMaskResult? = withContext(Dispatchers.Default) {
-        if (source.width < 32 || source.height < 32) return@withContext null
+        if (source.isRecycled || source.width < 32 || source.height < 32) return@withContext null
 
         val maxSide = max(source.width, source.height)
         val scale = min(1f, 384f / maxSide.toFloat())

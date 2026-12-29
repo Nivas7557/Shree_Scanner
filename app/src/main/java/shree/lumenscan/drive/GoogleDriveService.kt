@@ -404,12 +404,14 @@ object GoogleDriveService {
             if (code == 401) throw AuthExpiredException()
             val text = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
             if (code !in 200..299) {
-                shree.lumenscan.utils.CrashLogger.recordAdminHttpError(
-                    source = "Google Drive Upload",
-                    httpCode = code,
-                    detail = text
-                )
-                throw RuntimeException("Drive upload failed ($code): $text")
+                if (code >= 500) {
+                    shree.lumenscan.utils.CrashLogger.recordAdminHttpError(
+                        source = "Google Drive Upload",
+                        httpCode = code,
+                        detail = "Upload failed (HTTP $code)"
+                    )
+                }
+                throw RuntimeException("Drive upload failed ($code)")
             }
 
             val o = JSONObject(text)
@@ -451,27 +453,45 @@ object GoogleDriveService {
                     )
                     throw RuntimeException("Drive download failed ($code)")
                 }
-                val totalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: 0L
-                val buf = ByteArray(32 * 1024)
-                var readTotal = 0L
-                var lastReport = -1L
-                val step = if (totalBytes > 0L) (totalBytes / 100L).coerceAtLeast(64L * 1024L) else 128L * 1024L
-                conn.inputStream.use { input ->
-                    targetFile.outputStream().use { output ->
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            output.write(buf, 0, n)
-                            readTotal += n
-                            if (onProgress != null && (readTotal - lastReport >= step || (totalBytes > 0L && readTotal >= totalBytes))) {
-                                lastReport = readTotal
-                                onProgress(readTotal, totalBytes)
+                targetFile.parentFile?.mkdirs()
+                val tempFile = File(targetFile.parentFile, "${targetFile.name}.part")
+                runCatching { if (tempFile.exists()) tempFile.delete() }
+                var committed = false
+                try {
+                    val totalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: 0L
+                    val buf = ByteArray(32 * 1024)
+                    var readTotal = 0L
+                    var lastReport = -1L
+                    val step = if (totalBytes > 0L) (totalBytes / 100L).coerceAtLeast(64L * 1024L) else 128L * 1024L
+                    conn.inputStream.use { input ->
+                        tempFile.outputStream().use { output ->
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val n = input.read(buf)
+                                if (n <= 0) break
+                                output.write(buf, 0, n)
+                                readTotal += n
+                                if (onProgress != null && (readTotal - lastReport >= step || (totalBytes > 0L && readTotal >= totalBytes))) {
+                                    lastReport = readTotal
+                                    onProgress(readTotal, totalBytes)
+                                }
                             }
+                            output.flush()
                         }
                     }
+                    if (totalBytes > 0L && tempFile.length() != totalBytes) {
+                        throw RuntimeException("Incomplete Drive download (${tempFile.length()} / $totalBytes bytes)")
+                    }
+                    if (targetFile.exists()) runCatching { targetFile.delete() }
+                    if (!tempFile.renameTo(targetFile)) {
+                        tempFile.copyTo(targetFile, overwrite = true)
+                        tempFile.delete()
+                    }
+                    committed = true
+                    targetFile
+                } finally {
+                    if (!committed) runCatching { tempFile.delete() }
                 }
-                targetFile
             } finally {
                 conn.disconnect()
             }
@@ -524,12 +544,14 @@ object GoogleDriveService {
             if (code == 401) throw AuthExpiredException()
             val body = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
             if (code !in 200..299) {
-                shree.lumenscan.utils.CrashLogger.recordAdminHttpError(
-                    source = "Google Drive API",
-                    httpCode = code,
-                    detail = body
-                )
-                throw RuntimeException("Drive error ($code): $body")
+                if (code >= 500) {
+                    shree.lumenscan.utils.CrashLogger.recordAdminHttpError(
+                        source = "Google Drive API",
+                        httpCode = code,
+                        detail = "Drive API request failed (HTTP $code)"
+                    )
+                }
+                throw RuntimeException("Drive error ($code)")
             }
             return JSONObject(body)
         } finally {

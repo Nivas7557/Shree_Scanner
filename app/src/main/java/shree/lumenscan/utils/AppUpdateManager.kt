@@ -542,9 +542,12 @@ object AppUpdateManager {
         onProgress: (fraction: Float, bytesDone: Long, totalBytes: Long) -> Unit
     ) = withContext(Dispatchers.IO) {
         destFile.parentFile?.mkdirs()
+        val tempFile = File(destFile.parentFile, "${destFile.name}.part")
+        runCatching { if (tempFile.exists()) tempFile.delete() }
         var currentUrl = info.downloadUrl
         var redirects = 0
         var conn: HttpURLConnection? = null
+        var committed = false
 
         try {
             while (redirects < 5) {
@@ -590,7 +593,7 @@ object AppUpdateManager {
             var downloaded = 0L
 
             activeConn.inputStream.use { input ->
-                FileOutputStream(destFile).use { output ->
+                FileOutputStream(tempFile).use { output ->
                     while (true) {
                         currentCoroutineContext().ensureActive()
                         val read = input.read(buffer)
@@ -600,16 +603,27 @@ object AppUpdateManager {
                         val frac = if (total > 0L) (downloaded.toFloat() / total).coerceIn(0f, 1f) else -1f
                         onProgress(frac, downloaded, total)
                     }
+                    output.flush()
                 }
             }
 
-            if (destFile.length() < 100_000L) {
-                destFile.delete()
+            if (tempFile.length() < 100_000L || (total > 0L && tempFile.length() != total)) {
                 throw RuntimeException("Downloaded update APK appears incomplete.")
             }
+            if (destFile.exists()) {
+                runCatching { destFile.delete() }
+            }
+            if (!tempFile.renameTo(destFile)) {
+                tempFile.copyTo(destFile, overwrite = true)
+                tempFile.delete()
+            }
+            committed = true
             onProgress(1f, destFile.length(), destFile.length())
         } finally {
             conn?.disconnect()
+            if (!committed) {
+                runCatching { tempFile.delete() }
+            }
         }
     }
 

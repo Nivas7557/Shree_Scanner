@@ -254,7 +254,7 @@ object NativeScannerEngine {
 
     // Inserts ONE AI-guided knot at the exact spot where the physical paper edge bends/deviates most (+ button)
     fun addSmartAiEdgePoint(bitmap: Bitmap, mesh: EdgeMesh): Pair<EdgeMesh, Pair<EdgeSide, String>>? {
-        if (mesh.corners.size != 4) return null
+        if (bitmap.isRecycled || mesh.corners.size != 4) return null
         val tl = mesh.corners[0]
         val tr = mesh.corners[1]
         val br = mesh.corners[2]
@@ -340,6 +340,9 @@ object NativeScannerEngine {
 
     //eng Runs fast native visual document analysis (or pure-Kotlin paper/ink classifier when .so is absent).
     fun analyzeDocumentVisuals(bitmap: Bitmap): DocumentVisualAnalysis {
+        if (bitmap.isRecycled || bitmap.width < 16 || bitmap.height < 16) {
+            return DocumentVisualAnalysis(0, FilterMode.PRINTER, 0.78f, 0f, emptyList(), emptyList())
+        }
         if (!isLoaded) {
             return FlatbedFallbackEngine.analyzeDocumentVisuals(bitmap)
         }
@@ -441,7 +444,7 @@ object NativeScannerEngine {
     // Step 2 of 2-Step AI: Keeps the user's 4 corners 100% LOCKED and runs C++ Viterbi edge tracing
     // ONLY along the 4 sides between those exact fixed corners to place remaining curve/edge points!
     fun traceEdgeCurvesKeepingCorners(bitmap: Bitmap, lockedMesh: EdgeMesh): EdgeMesh {
-        if (lockedMesh.corners.size != 4) return lockedMesh
+        if (bitmap.isRecycled || lockedMesh.corners.size != 4) return lockedMesh
         if (!isLoaded) {
             return FlatbedFallbackEngine.traceEdgeCurvesKeepingCorners(bitmap, lockedMesh)
         }
@@ -500,6 +503,7 @@ object NativeScannerEngine {
 
     //eng Runs C++ hybrid AI paper detection (or pure-Kotlin bright-sheet edge fallback when .so is absent).
     fun detectEdges(bitmap: Bitmap, neuralMask: NeuralMaskResult? = null): EdgeMesh {
+        if (bitmap.isRecycled || bitmap.width < 16 || bitmap.height < 16) return EdgeMesh.default8Point()
         if (!isLoaded) return FlatbedFallbackEngine.detectEdges(bitmap, neuralMask)
         val rgba = ensureArgb8888(bitmap)
         val raw = try {
@@ -700,7 +704,7 @@ object NativeScannerEngine {
         edgeDirX: Float = 0f,
         edgeDirY: Float = 0f
     ): MagnetSnapResult {
-        if (normX < 0.01f || normX > 0.99f || normY < 0.01f || normY > 0.99f) {
+        if (bitmap.isRecycled || normX < 0.01f || normX > 0.99f || normY < 0.01f || normY > 0.99f) {
             return MagnetSnapResult(normX, normY, 0f, 0f)
         }
         //eng Use pure-Kotlin gradient peak snapping when the native .so library is not loaded.
@@ -880,6 +884,7 @@ object NativeScannerEngine {
         manualSkewDeg: Float,
         maxOutputDim: Int
     ): Bitmap {
+        if (source.isRecycled) return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         val safeMesh = if (mesh.corners.size == 4) mesh else EdgeMesh.default8Point()
         val rgba = ensureArgb8888(source)
         return try {
@@ -961,6 +966,7 @@ object NativeScannerEngine {
 
     // Splits a two-page book spread along the longer axis into two sequential pages
     fun splitBookSpreadBitmap(bitmap: Bitmap): List<Bitmap> {
+        if (bitmap.isRecycled || bitmap.width < 2 || bitmap.height < 2) return emptyList()
         return if (bitmap.width >= bitmap.height) {
             val mid = bitmap.width / 2
             val left = Bitmap.createBitmap(bitmap, 0, 0, mid, bitmap.height)
@@ -976,7 +982,7 @@ object NativeScannerEngine {
 
     // Rotates bitmap clockwise by multiples of 90 degrees
     fun rotateBitmap(bitmap: Bitmap, degrees: Int): Bitmap {
-        if (degrees % 360 == 0) return bitmap
+        if (bitmap.isRecycled || degrees % 360 == 0) return bitmap
         val matrix = Matrix().apply { postRotate(degrees.toFloat()) }
         return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     }

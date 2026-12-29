@@ -12,6 +12,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.max
@@ -106,19 +107,21 @@ object OcrHelper {
     //eng Executes one ML Kit OCR pass using the shared recognizer and converts blocks into structured layout output.
     private suspend fun runLayoutPass(ocrBmp: Bitmap): OcrLayoutResult {
         val image = InputImage.fromBitmap(ocrBmp, 0)
-        return suspendCancellableCoroutine { cont ->
-            sharedRecognizer.process(image)
-                .addOnSuccessListener { result ->
-                    val structured = buildLayoutResult(result)
-                    if (cont.isActive) cont.resume(structured)
-                }
-                .addOnFailureListener {
-                    if (cont.isActive) cont.resume(emptyResult())
-                }
-                .addOnCanceledListener {
-                    if (cont.isActive) cont.cancel()
-                }
-        }
+        return withTimeoutOrNull(18_000L) {
+            suspendCancellableCoroutine { cont ->
+                sharedRecognizer.process(image)
+                    .addOnSuccessListener { result ->
+                        val structured = buildLayoutResult(result)
+                        if (cont.isActive) cont.resume(structured)
+                    }
+                    .addOnFailureListener {
+                        if (cont.isActive) cont.resume(emptyResult())
+                    }
+                    .addOnCanceledListener {
+                        if (cont.isActive) cont.cancel()
+                    }
+            }
+        } ?: emptyResult()
     }
 
     // Copies text to the Android system clipboard using a dynamic app label.

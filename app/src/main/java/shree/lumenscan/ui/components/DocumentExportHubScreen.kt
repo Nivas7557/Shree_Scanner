@@ -1375,6 +1375,13 @@ fun DocumentExportHubScreen(
                                         )
                                     }
                                 }
+                                if (pdfPassword.isNotBlank() && !shree.lumenscan.utils.PdfEncryptor.isValidPassword(pdfPassword)) {
+                                    Text(
+                                        text = "Use English letters, numbers, or symbols only for PDF passwords.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
                             }
 
                             // Compact Privacy Watermark Field + Presets

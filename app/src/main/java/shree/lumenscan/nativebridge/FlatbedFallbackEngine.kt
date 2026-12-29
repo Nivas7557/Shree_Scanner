@@ -429,6 +429,7 @@ internal object FlatbedFallbackEngine {
         ocrSkewHintDeg: Float = 0f,
         manualSkewDeg: Float = 0f
     ): Bitmap {
+        if (source.isRecycled) return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         val sw = source.width
         val sh = source.height
         if (sw < 16 || sh < 16) {
@@ -1314,6 +1315,7 @@ internal object FlatbedFallbackEngine {
 
     //eng Pure-Kotlin 4-corner perspective paper detector with optional neural mask fusion.
     fun detectEdges(bitmap: Bitmap, neuralMask: NeuralMaskResult? = null): EdgeMesh {
+        if (bitmap.isRecycled) return EdgeMesh.default8Point()
         val sw = bitmap.width
         val sh = bitmap.height
         if (sw < 40 || sh < 40) return EdgeMesh.default8Point()

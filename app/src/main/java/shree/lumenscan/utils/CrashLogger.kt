@@ -358,7 +358,7 @@ object CrashLogger {
             appendLine("Version:   ${diag.versionDisplay}")
             appendLine("Device:    ${diag.deviceModel}")
             appendLine("Android:   ${diag.androidVersion} · ABI: ${diag.cpuAbi}")
-            appendLine("Heap RAM:  ${PdfUtils.formatBytes(diag.ramUsedBytes)} / ${PdfUtils.formatBytes(diag.ramMaxBytes)}")
+            appendLine("Device RAM: ${PdfUtils.formatBytes(diag.ramUsedBytes)} / ${PdfUtils.formatBytes(diag.ramMaxBytes)}")
             appendLine("Storage:   ${PdfUtils.formatBytes(diag.freeStorageBytes)} free of ${PdfUtils.formatBytes(diag.totalStorageBytes)}")
             appendLine("Log Count: ${logs.size}")
             appendLine()

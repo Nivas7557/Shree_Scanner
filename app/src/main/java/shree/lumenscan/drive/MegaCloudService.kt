@@ -684,12 +684,14 @@ object MegaCloudService {
             val upCode = conn.responseCode
             val resp = readStream(if (upCode in 200..299) conn.inputStream else conn.errorStream).trim()
             if (upCode !in 200..299 || resp.isBlank() || resp.startsWith("-")) {
-                shree.lumenscan.utils.CrashLogger.recordAdminHttpError(
-                    source = "MEGA Upload",
-                    httpCode = upCode,
-                    detail = resp
-                )
-                throw RuntimeException("MEGA upload failed ($upCode): $resp")
+                if (upCode >= 500) {
+                    shree.lumenscan.utils.CrashLogger.recordAdminHttpError(
+                        source = "MEGA Upload",
+                        httpCode = upCode,
+                        detail = "Upload failed (HTTP $upCode)"
+                    )
+                }
+                throw RuntimeException("MEGA upload failed ($upCode)")
             }
             resp
         } finally {
@@ -778,26 +780,44 @@ object MegaCloudService {
             val ctrCipher = Cipher.getInstance("AES/CTR/NoPadding").apply {
                 init(Cipher.DECRYPT_MODE, SecretKeySpec(node.aesKey, "AES"), IvParameterSpec(iv16))
             }
-            val buf = ByteArray(32 * 1024)
-            var readTotal = 0L
-            var lastReport = -1L
-            val step = if (totalBytes > 0L) (totalBytes / 100L).coerceAtLeast(64L * 1024L) else 128L * 1024L
-            CipherInputStream(conn.inputStream, ctrCipher).use { input ->
-                targetFile.outputStream().use { output ->
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        output.write(buf, 0, n)
-                        readTotal += n
-                        if (onProgress != null && (readTotal - lastReport >= step || (totalBytes > 0L && readTotal >= totalBytes))) {
-                            lastReport = readTotal
-                            onProgress(readTotal, totalBytes)
+            targetFile.parentFile?.mkdirs()
+            val tempFile = File(targetFile.parentFile, "${targetFile.name}.part")
+            runCatching { if (tempFile.exists()) tempFile.delete() }
+            var committed = false
+            try {
+                val buf = ByteArray(32 * 1024)
+                var readTotal = 0L
+                var lastReport = -1L
+                val step = if (totalBytes > 0L) (totalBytes / 100L).coerceAtLeast(64L * 1024L) else 128L * 1024L
+                CipherInputStream(conn.inputStream, ctrCipher).use { input ->
+                    tempFile.outputStream().use { output ->
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            readTotal += n
+                            if (onProgress != null && (readTotal - lastReport >= step || (totalBytes > 0L && readTotal >= totalBytes))) {
+                                lastReport = readTotal
+                                onProgress(readTotal, totalBytes)
+                            }
                         }
+                        output.flush()
                     }
                 }
+                if (node.item.sizeBytes > 0L && tempFile.length() != node.item.sizeBytes) {
+                    throw RuntimeException("Incomplete MEGA download (${tempFile.length()} / ${node.item.sizeBytes} bytes)")
+                }
+                if (targetFile.exists()) runCatching { targetFile.delete() }
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    tempFile.delete()
+                }
+                committed = true
+                targetFile
+            } finally {
+                if (!committed) runCatching { tempFile.delete() }
             }
-            targetFile
         } finally {
             conn.disconnect()
         }
@@ -939,11 +959,13 @@ object MegaCloudService {
                     )
                     throw RuntimeException("MEGA security check did not complete. Please sign in once at mega.nz in your browser, then retry.")
                 }
-                shree.lumenscan.utils.CrashLogger.recordAdminHttpError(
-                    source = "MEGA API",
-                    httpCode = code,
-                    detail = body
-                )
+                if (code >= 500) {
+                    shree.lumenscan.utils.CrashLogger.recordAdminHttpError(
+                        source = "MEGA API",
+                        httpCode = code,
+                        detail = "MEGA API error (HTTP $code)"
+                    )
+                }
                 throw RuntimeException("MEGA network error (HTTP $code). Check your internet connection.")
             }
             if (body.isEmpty()) {

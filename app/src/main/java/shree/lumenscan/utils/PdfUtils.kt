@@ -505,9 +505,17 @@ object PdfUtils {
             )
         }
 
-        //eng Apply optional Standard PDF 1.4 password encryption after size optimization.
+        //eng Apply optional Standard PDF 1.4 password encryption after size optimization; never return an unencrypted PDF silently.
         if (options.pdfPassword.isNotBlank()) {
-            PdfEncryptor.encryptPdfFile(file, options.pdfPassword)
+            if (!PdfEncryptor.isValidPassword(options.pdfPassword)) {
+                runCatching { file.delete() }
+                throw IllegalArgumentException("PDF password must use English letters, numbers, or standard symbols only.")
+            }
+            val encryptedOk = PdfEncryptor.encryptPdfFile(file, options.pdfPassword)
+            if (!encryptedOk) {
+                runCatching { file.delete() }
+                throw IllegalStateException("Could not encrypt PDF with password. Try a smaller file or shorter password.")
+            }
         }
         return file
     }
@@ -1066,6 +1074,7 @@ object PdfUtils {
                     ).apply { mkdirs() }
                     val file = File(dir, displayName)
                     FileOutputStream(file).use { out -> out.write(optimized.bytes) }
+                    ScanStorage.notifyMediaScanner(context, listOf(file.absolutePath), forcePublicScan = true)
                     true
                 }
             }.getOrDefault(false)
@@ -1141,6 +1150,7 @@ object PdfUtils {
                 ).apply { mkdirs() }
                 val dest = File(dir, fileName)
                 sourceZip.copyTo(dest, overwrite = true)
+                ScanStorage.notifyMediaScanner(context, listOf(dest.absolutePath), forcePublicScan = true)
                 true
             }
         }.getOrDefault(false)
@@ -1183,6 +1193,7 @@ object PdfUtils {
                 ).apply { mkdirs() }
                 val dest = File(dir, fileName)
                 sourcePdf.copyTo(dest, overwrite = true)
+                ScanStorage.notifyMediaScanner(context, listOf(dest.absolutePath), forcePublicScan = true)
                 true
             }
         }.getOrDefault(false)
@@ -1216,9 +1227,23 @@ object PdfUtils {
                 callback: WriteResultCallback
             ) {
                 try {
+                    if (!pdfFile.exists() || pdfFile.length() <= 0L) {
+                        callback.onWriteFailed("PDF file is missing or empty.")
+                        return
+                    }
+                    val buf = ByteArray(16 * 1024)
                     FileInputStream(pdfFile).use { input ->
                         FileOutputStream(destination.fileDescriptor).use { output ->
-                            input.copyTo(output)
+                            while (true) {
+                                if (cancellationSignal?.isCanceled == true) {
+                                    callback.onWriteCancelled()
+                                    return
+                                }
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                output.write(buf, 0, read)
+                            }
+                            output.flush()
                         }
                     }
                     callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
@@ -1294,6 +1319,7 @@ object PdfUtils {
         scalePercent: Int = 100,
         showCutGuides: Boolean = true
     ): Bitmap {
+        require(!front.isRecycled && !back.isRecycled) { "ID card bitmap is no longer available." }
         val pageW = 2067 // 210 mm @ 250 DPI
         val pageH = 2923 // 297 mm @ 250 DPI
         val scale = (scalePercent.coerceIn(65, 135)) / 100f

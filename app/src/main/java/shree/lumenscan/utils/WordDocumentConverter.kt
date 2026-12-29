@@ -16,6 +16,7 @@ import shree.lumenscan.nativebridge.NormBox
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -202,6 +203,11 @@ object WordDocumentConverter {
                 allBlocks.add(WordBlock.PageBreak(id = "pb_$pageIdx", pageNumber = pageIdx + 1))
             }
 
+            if (pageInput.ocrBitmap.isRecycled || pageInput.visualBitmap.isRecycled ||
+                pageInput.ocrBitmap.width <= 0 || pageInput.ocrBitmap.height <= 0
+            ) {
+                continue
+            }
             // 1. Run fast C++ Native Visual Analyzer (ruled grid tables, official seals/stamps, doc class)
             val visuals = NativeScannerEngine.analyzeDocumentVisuals(pageInput.visualBitmap)
             if (pageIdx == 0) {
@@ -280,6 +286,7 @@ object WordDocumentConverter {
         box: NormBox,
         id: String
     ): WordBlock.VisualGraphic? {
+        if (visualBitmap.isRecycled) return null
         val bw = visualBitmap.width
         val bh = visualBitmap.height
         if (bw < 64 || bh < 64) return null
@@ -342,20 +349,22 @@ object WordDocumentConverter {
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         val image = InputImage.fromBitmap(bitmap, 0)
         return try {
-            suspendCancellableCoroutine { cont ->
-                recognizer.process(image)
-                    .addOnSuccessListener { res ->
-                        if (cont.isActive) cont.resume(res)
-                    }
-                    .addOnFailureListener {
-                        if (cont.isActive) cont.resume(null)
-                    }
-                    .addOnCanceledListener {
-                        if (cont.isActive) cont.cancel()
-                    }
-                    .addOnCompleteListener {
-                        runCatching { recognizer.close() }
-                    }
+            withTimeoutOrNull(18_000L) {
+                suspendCancellableCoroutine { cont ->
+                    recognizer.process(image)
+                        .addOnSuccessListener { res ->
+                            if (cont.isActive) cont.resume(res)
+                        }
+                        .addOnFailureListener {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                        .addOnCanceledListener {
+                            if (cont.isActive) cont.cancel()
+                        }
+                        .addOnCompleteListener {
+                            runCatching { recognizer.close() }
+                        }
+                }
             }
         } catch (t: Throwable) {
             runCatching { recognizer.close() }
@@ -1164,19 +1173,31 @@ $extraImgRelsXml
   </w:body>
 </w:document>"""
 
-        ZipOutputStream(BufferedOutputStream(FileOutputStream(outFile))).use { zip ->
-            writeZipEntry(zip, "[Content_Types].xml", contentTypesXml)
-            writeZipEntry(zip, "_rels/.rels", rootRelsXml)
-            writeZipEntry(zip, "word/_rels/document.xml.rels", wordRelsXml)
-            writeZipEntry(zip, "word/styles.xml", stylesXml)
-            writeZipEntry(zip, "word/document.xml", documentXml)
-            for ((mediaFile, bytes) in embeddedImages) {
-                zip.putNextEntry(ZipEntry("word/media/$mediaFile"))
-                zip.write(bytes)
-                zip.closeEntry()
+        val tmpFile = File(exportDir, "$cleanName.docx.tmp")
+        var committed = false
+        try {
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpFile))).use { zip ->
+                writeZipEntry(zip, "[Content_Types].xml", contentTypesXml)
+                writeZipEntry(zip, "_rels/.rels", rootRelsXml)
+                writeZipEntry(zip, "word/_rels/document.xml.rels", wordRelsXml)
+                writeZipEntry(zip, "word/styles.xml", stylesXml)
+                writeZipEntry(zip, "word/document.xml", documentXml)
+                for ((mediaFile, bytes) in embeddedImages) {
+                    zip.putNextEntry(ZipEntry("word/media/$mediaFile"))
+                    zip.write(bytes)
+                    zip.closeEntry()
+                }
             }
+            if (outFile.exists()) runCatching { outFile.delete() }
+            if (!tmpFile.renameTo(outFile)) {
+                tmpFile.copyTo(outFile, overwrite = true)
+                tmpFile.delete()
+            }
+            committed = true
+            return outFile
+        } finally {
+            if (!committed) runCatching { tmpFile.delete() }
         }
-        return outFile
     }
 
     // Saves a generated .docx Word file directly into Downloads/LumenScan via MediaStore
@@ -1194,13 +1215,20 @@ $extraImgRelsXml
                 }
                 val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: return@runCatching false
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    FileInputStream(sourceDocx).use { input -> input.copyTo(out) }
+                try {
+                    val outStream = context.contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("Cannot open downloads output stream")
+                    outStream.use { out ->
+                        FileInputStream(sourceDocx).use { input -> input.copyTo(out) }
+                    }
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    context.contentResolver.update(uri, values, null, null)
+                    true
+                } catch (e: Throwable) {
+                    runCatching { context.contentResolver.delete(uri, null, null) }
+                    throw e
                 }
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                context.contentResolver.update(uri, values, null, null)
-                true
             } else {
                 @Suppress("DEPRECATION")
                 val dir = File(
@@ -1209,6 +1237,7 @@ $extraImgRelsXml
                 ).apply { mkdirs() }
                 val dest = File(dir, fileName)
                 sourceDocx.copyTo(dest, overwrite = true)
+                ScanStorage.notifyMediaScanner(context, listOf(dest.absolutePath), forcePublicScan = true)
                 true
             }
         }.getOrDefault(false)

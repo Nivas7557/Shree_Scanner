@@ -33,12 +33,21 @@ object PdfEncryptor {
     )
 
     /**
+     * Returns true when every character in the password fits cleanly in ISO-8859-1 (PDF 1.4 Standard Security Handler).
+     * Prevents non-ASCII characters (e.g., Telugu, Hindi, emojis) from silently collapsing to '?'.
+     */
+    fun isValidPassword(password: String): Boolean {
+        val cleanPwd = password.trim()
+        return cleanPwd.isNotEmpty() && cleanPwd.all { it.code in 0x20..0xFF }
+    }
+
+    /**
      * Encrypts an existing standard PDF 1.4 file in place with the supplied password.
      * Returns true if encryption succeeded cleanly.
      */
     fun encryptPdfFile(pdfFile: File, password: String): Boolean {
         val cleanPwd = password.trim()
-        if (cleanPwd.isEmpty() || !pdfFile.exists() || !pdfFile.isFile) return false
+        if (!isValidPassword(cleanPwd) || !pdfFile.exists() || !pdfFile.isFile) return false
         val raw = try {
             if (pdfFile.length() > 96L * 1024L * 1024L) return false
             pdfFile.readBytes()
@@ -259,6 +268,7 @@ object PdfEncryptor {
     }
 
     private fun padPassword(pwd: String): ByteArray {
+        require(pwd.all { it.code in 0x00..0xFF }) { "PDF password contains unsupported non-Latin-1 characters." }
         val bytes = pwd.toByteArray(Charsets.ISO_8859_1)
         val out = ByteArray(32)
         val len = minOf(bytes.size, 32)
@@ -347,7 +357,7 @@ object PdfEncryptor {
                 val dictStr = String(raw, bodyStart, nextStreamIdx - bodyStart, Charsets.ISO_8859_1)
                 val streamDataStart = skipStreamHeaderEol(raw, nextStreamIdx + 6)
                 val declaredLen = resolveStreamLength(dictStr, intLookup)
-                val endStreamIdx = if (declaredLen != null && streamDataStart + declaredLen < raw.size) {
+                val endStreamIdx = if (declaredLen != null && declaredLen >= 0 && declaredLen <= xrefPos - streamDataStart) {
                     findBytes(raw, "endstream".toByteArray(Charsets.ISO_8859_1), streamDataStart + declaredLen, xrefPos)
                 } else {
                     findBytes(raw, "endstream".toByteArray(Charsets.ISO_8859_1), streamDataStart, xrefPos)

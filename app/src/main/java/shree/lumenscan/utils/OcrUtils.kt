@@ -8,6 +8,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.max
@@ -66,19 +67,21 @@ object OcrUtils {
     //eng Executes a single ML Kit Latin text-recognition pass and returns reading-order formatted text.
     private suspend fun runMlKitTextPass(bitmap: Bitmap): String {
         val image = InputImage.fromBitmap(bitmap, 0)
-        return suspendCancellableCoroutine { cont ->
-            sharedRecognizer.process(image)
-                .addOnSuccessListener { result ->
-                    val formatted = formatReadingOrder(result)
-                    if (cont.isActive) cont.resume(formatted)
-                }
-                .addOnFailureListener {
-                    if (cont.isActive) cont.resume("")
-                }
-                .addOnCanceledListener {
-                    if (cont.isActive) cont.cancel()
-                }
-        }
+        return withTimeoutOrNull(18_000L) {
+            suspendCancellableCoroutine { cont ->
+                sharedRecognizer.process(image)
+                    .addOnSuccessListener { result ->
+                        val formatted = formatReadingOrder(result)
+                        if (cont.isActive) cont.resume(formatted)
+                    }
+                    .addOnFailureListener {
+                        if (cont.isActive) cont.resume("")
+                    }
+                    .addOnCanceledListener {
+                        if (cont.isActive) cont.cancel()
+                    }
+            }
+        }.orEmpty()
     }
 
     // Creates a 1:1 high-contrast monochrome copy to improve OCR recognition on faint or shadowed ink.
@@ -181,6 +184,7 @@ object OcrUtils {
 
     suspend fun extractWordBoxes(bitmap: Bitmap): List<OcrWordBox> = withContext(Dispatchers.Default) {
         runCatching {
+            if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return@runCatching emptyList()
             val firstWords = runMlKitWordBoxPass(bitmap)
             if (firstWords.size >= 4) return@runCatching firstWords
 
@@ -200,66 +204,71 @@ object OcrUtils {
         val srcW = bitmap.width
         val srcH = bitmap.height
         val image = InputImage.fromBitmap(bitmap, 0)
-        return suspendCancellableCoroutine { cont ->
-            sharedRecognizer.process(image)
-                .addOnSuccessListener { result ->
-                    val out = mutableListOf<OcrWordBox>()
-                    for (block in result.textBlocks) {
-                        for (line in block.lines) {
-                            for (el in line.elements) {
-                                val box = el.boundingBox ?: continue
-                                val word = el.text.trim()
-                                if (word.isNotEmpty()) {
-                                    out.add(OcrWordBox(word, box.left, box.top, box.right, box.bottom, srcW, srcH))
-                                }
-                            }
-                        }
-                    }
-                    if (cont.isActive) cont.resume(out)
-                }
-                .addOnFailureListener {
-                    if (cont.isActive) cont.resume(emptyList())
-                }
-                .addOnCanceledListener {
-                    if (cont.isActive) cont.cancel()
-                }
-        }
-    }
-
-    //eng Estimates the median horizontal clockwise skew angle (in degrees) of printed text lines using the shared recognizer.
-    suspend fun estimateSkewAngleDegrees(bitmap: Bitmap): Float = withContext(Dispatchers.Default) {
-        runCatching {
-            val image = InputImage.fromBitmap(bitmap, 0)
-            suspendCancellableCoroutine<Float> { cont ->
+        return withTimeoutOrNull(18_000L) {
+            suspendCancellableCoroutine { cont ->
                 sharedRecognizer.process(image)
                     .addOnSuccessListener { result ->
-                        val angles = mutableListOf<Float>()
+                        val out = mutableListOf<OcrWordBox>()
                         for (block in result.textBlocks) {
                             for (line in block.lines) {
-                                // Filter out short fragments; keep confident multi-character printed lines
-                                if (line.text.length >= 8) {
-                                    val a = line.angle
-                                    if (abs(a) <= 6.5f) {
-                                        angles.add(a)
+                                for (el in line.elements) {
+                                    val box = el.boundingBox ?: continue
+                                    val word = el.text.trim()
+                                    if (word.isNotEmpty()) {
+                                        out.add(OcrWordBox(word, box.left, box.top, box.right, box.bottom, srcW, srcH))
                                     }
                                 }
                             }
                         }
-                        val median = if (angles.size >= 3) {
-                            angles.sort()
-                            angles[angles.size / 2]
-                        } else {
-                            0f
-                        }
-                        if (cont.isActive) cont.resume(median)
+                        if (cont.isActive) cont.resume(out)
                     }
                     .addOnFailureListener {
-                        if (cont.isActive) cont.resume(0f)
+                        if (cont.isActive) cont.resume(emptyList())
                     }
                     .addOnCanceledListener {
                         if (cont.isActive) cont.cancel()
                     }
             }
+        } ?: emptyList()
+    }
+
+    //eng Estimates the median horizontal clockwise skew angle (in degrees) of printed text lines using the shared recognizer.
+    suspend fun estimateSkewAngleDegrees(bitmap: Bitmap): Float = withContext(Dispatchers.Default) {
+        runCatching {
+            if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return@runCatching 0f
+            val image = InputImage.fromBitmap(bitmap, 0)
+            withTimeoutOrNull(12_000L) {
+                suspendCancellableCoroutine<Float> { cont ->
+                    sharedRecognizer.process(image)
+                        .addOnSuccessListener { result ->
+                            val angles = mutableListOf<Float>()
+                            for (block in result.textBlocks) {
+                                for (line in block.lines) {
+                                    // Filter out short fragments; keep confident multi-character printed lines
+                                    if (line.text.length >= 8) {
+                                        val a = line.angle
+                                        if (abs(a) <= 6.5f) {
+                                            angles.add(a)
+                                        }
+                                    }
+                                }
+                            }
+                            val median = if (angles.size >= 3) {
+                                angles.sort()
+                                angles[angles.size / 2]
+                            } else {
+                                0f
+                            }
+                            if (cont.isActive) cont.resume(median)
+                        }
+                        .addOnFailureListener {
+                            if (cont.isActive) cont.resume(0f)
+                        }
+                        .addOnCanceledListener {
+                            if (cont.isActive) cont.cancel()
+                        }
+                }
+            } ?: 0f
         }.getOrDefault(0f)
     }
 

@@ -73,6 +73,14 @@ object BiometricVault {
                 }
             )
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            @Suppress("DEPRECATION")
+            val fm = context.getSystemService(Context.FINGERPRINT_SERVICE) as? android.hardware.fingerprint.FingerprintManager
+            @Suppress("DEPRECATION")
+            val hasBiometrics = fm?.isHardwareDetected == true && fm.hasEnrolledFingerprints()
+            if (!hasBiometrics) {
+                onFailure("Android 9 vault requires an enrolled fingerprint. Enroll one in Android Settings or update to Android 10+.")
+                return
+            }
             val executor = ContextCompat.getMainExecutor(context)
             val cancelSignal = CancellationSignal()
             val prompt = BiometricPrompt.Builder(context)

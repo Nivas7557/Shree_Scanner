@@ -190,8 +190,8 @@ object ScanStorage {
     private fun signatureFile(context: Context): File =
         File(indexRoot(context), "saved_signature.png")
 
-    private fun notifyMediaScanner(context: Context, paths: List<String>) {
-        if (paths.isEmpty() || !isUsingPublicStorage(context)) return
+    internal fun notifyMediaScanner(context: Context, paths: List<String>, forcePublicScan: Boolean = false) {
+        if (paths.isEmpty() || (!forcePublicScan && !isUsingPublicStorage(context))) return
         runCatching {
             MediaScannerConnection.scanFile(
                 context.applicationContext,
@@ -337,13 +337,24 @@ object ScanStorage {
         val usePng = quality >= 100
         val ext = if (usePng) "png" else "jpg"
         val dir = if (isRaw) rawImagesDir(context) else processedImagesDir(context)
+        dir.mkdirs()
         val file = File(dir, "${prefix}_${System.currentTimeMillis()}_${(1000..9999).random()}.$ext")
-        FileOutputStream(file).use { fos ->
-            if (usePng) {
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
-            } else {
-                bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(70, 99), fos)
+        val ok = try {
+            FileOutputStream(file).use { fos ->
+                val compressed = if (usePng) {
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                } else {
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(70, 99), fos)
+                }
+                fos.flush()
+                compressed
             }
+        } catch (_: Throwable) {
+            false
+        }
+        if (!ok || !file.exists() || file.length() <= 0L) {
+            runCatching { file.delete() }
+            return ""
         }
         if (isUsingPublicStorage(context)) {
             notifyMediaScanner(context, listOf(file.absolutePath))
@@ -854,9 +865,20 @@ object ScanStorage {
         // Guard against writing from an already recycled bitmap
         if (bitmap.isRecycled) return
         val dest = signatureFile(context)
+        dest.parentFile?.mkdirs()
         val tmp = File(dest.parentFile, "${dest.name}.tmp")
-        FileOutputStream(tmp).use { fos ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+        val ok = try {
+            FileOutputStream(tmp).use { fos ->
+                val compressed = bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                fos.flush()
+                compressed
+            }
+        } catch (_: Throwable) {
+            false
+        }
+        if (!ok || !tmp.exists() || tmp.length() <= 0L) {
+            runCatching { tmp.delete() }
+            return
         }
         if (!tmp.renameTo(dest)) {
             runCatching { tmp.copyTo(dest, overwrite = true) }
