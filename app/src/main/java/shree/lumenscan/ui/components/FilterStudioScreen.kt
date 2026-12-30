@@ -27,6 +27,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -79,6 +80,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewColumn
+import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -102,6 +104,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -136,6 +139,7 @@ import shree.lumenscan.model.DewarpMode
 import shree.lumenscan.model.FilterMode
 import shree.lumenscan.model.ScanPage
 import shree.lumenscan.nativebridge.NativeScannerEngine
+import shree.lumenscan.nativebridge.OnnxAiBrainEngine
 import shree.lumenscan.ui.theme.GlossyStagePill
 import shree.lumenscan.ui.theme.GlossyThumbBackButton
 import shree.lumenscan.ui.theme.LocalGlossPalette
@@ -234,6 +238,21 @@ fun FilterStudioScreen(
     var confirmDeletePageIndex by remember { mutableStateOf<Int?>(null) }
     var shreddingPage by remember { mutableStateOf<Pair<Int, Bitmap>?>(null) }
     val scope = rememberCoroutineScope()
+    val currentZoomScale by rememberUpdatedState(zoomScale)
+    val currentPanOffset by rememberUpdatedState(panOffset)
+    val currentStageSize by rememberUpdatedState(stageSize)
+    val currentSplitCompareMode by rememberUpdatedState(splitCompareMode)
+    val currentSplitRatio by rememberUpdatedState(splitRatio)
+
+    fun clampStudioPan(offset: Offset, scale: Float, size: IntSize): Offset {
+        if (scale <= 1.01f || size.width <= 0 || size.height <= 0) return Offset.Zero
+        val maxX = size.width * (scale - 1f) * 0.55f + size.width * 0.08f
+        val maxY = size.height * (scale - 1f) * 0.55f + size.height * 0.08f
+        return Offset(offset.x.coerceIn(-maxX, maxX), offset.y.coerceIn(-maxY, maxY))
+    }
+    val isZoomedOutOfDefault = zoomScale > 1.02f ||
+        kotlin.math.abs(panOffset.x) > 4f ||
+        kotlin.math.abs(panOffset.y) > 4f
 
     //eng Initialize synchronously from BitmapPreviewCache so Frame 1 of Filter Studio never flashes empty.
     var previewBitmap by remember(activePage.processedPath) {
@@ -400,8 +419,8 @@ fun FilterStudioScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .background(if (darkTheme) glossPalette.bgBase else glossPalette.bgMid1)
-                .pointerInput(Unit) {
-                    // 2-finger pinch zoom & zoomed pan (1-finger horizontal swipe handled natively by HorizontalPager!)
+                .pointerInput(activePage.id) {
+                    // 2-finger pinch zoom around centroid & clamped zoomed pan (works in both normal preview & Split Compare!)
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         var wasMultiTouch = false
@@ -412,21 +431,31 @@ fun FilterStudioScreen(
                                 wasMultiTouch = true
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
-                                if (zoomChange != 1f || panChange != Offset.Zero) {
-                                    val nextZoom = (zoomScale * zoomChange).coerceIn(1f, 4f)
+                                val centroid = event.calculateCentroid(useCurrent = true)
+                                val sSize = currentStageSize
+                                if ((zoomChange != 1f || panChange != Offset.Zero) && sSize.width > 0 && sSize.height > 0) {
+                                    val prevZoom = currentZoomScale
+                                    val nextZoom = (prevZoom * zoomChange).coerceIn(1f, 5f)
+                                    val ratio = if (prevZoom > 0.001f) nextZoom / prevZoom else 1f
+                                    val center = Offset(sSize.width * 0.5f, sSize.height * 0.5f)
+                                    val nextPan = (currentPanOffset + center - centroid) * ratio + centroid - center + panChange
                                     zoomScale = nextZoom
-                                    panOffset = if (nextZoom <= 1.02f) Offset.Zero else panOffset + panChange
+                                    panOffset = if (nextZoom <= 1.01f) Offset.Zero else clampStudioPan(nextPan, nextZoom, sSize)
                                     event.changes.forEach { it.consume() }
                                 }
-                            } else if (activePointers == 1 && !wasMultiTouch && zoomScale > 1.03f) {
+                            } else if (activePointers == 1 && !wasMultiTouch && currentZoomScale > 1.02f && !currentSplitCompareMode) {
                                 val panChange = event.calculatePan()
-                                panOffset += panChange
+                                panOffset = clampStudioPan(currentPanOffset + panChange, currentZoomScale, currentStageSize)
                                 event.changes.forEach { it.consume() }
                             }
                         } while (event.changes.any { it.pressed })
+                        if (wasMultiTouch && currentZoomScale < 1.03f) {
+                            zoomScale = 1f
+                            panOffset = Offset.Zero
+                        }
                     }
                 }
-                .pointerInput(Unit) {
+                .pointerInput(activePage.id) {
                     detectTapGestures(
                         onTap = {
                             // Tapping preview collapses any open overlay for unobstructed viewing
@@ -434,13 +463,19 @@ fun FilterStudioScreen(
                                 activeOverlay = StudioOverlayPanel.NONE
                             }
                         },
-                        onDoubleTap = {
-                            if (zoomScale > 1.1f) {
+                        onDoubleTap = { tapOffset ->
+                            val sSize = currentStageSize
+                            if (currentZoomScale > 1.08f) {
                                 zoomScale = 1f
                                 panOffset = Offset.Zero
-                            } else {
-                                zoomScale = 2.2f
+                            } else if (sSize.width > 0 && sSize.height > 0) {
+                                val targetZoom = 2.4f
+                                val center = Offset(sSize.width * 0.5f, sSize.height * 0.5f)
+                                val nextPan = (center - tapOffset) * (targetZoom - 1f)
+                                zoomScale = targetZoom
+                                panOffset = clampStudioPan(nextPan, targetZoom, sSize)
                             }
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
                     )
                 },
@@ -479,47 +514,88 @@ fun FilterStudioScreen(
                         }
                     )
                 } else if (splitCompareMode && afterBmp != null && beforeBmp != null) {
-                    // Pixel-aligned Before / After Split-Curtain Compare with draggable vertical slider
+                    // Pixel-aligned Before / After Split-Curtain Compare with zoom/pan + draggable vertical slider
+                    val dividerHitHalfPx = with(density) { 42.dp.toPx() }
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(stageSize) {
-                                detectHorizontalDragGestures { change, _ ->
-                                    change.consume()
-                                    val w = stageSize.width.coerceAtLeast(1).toFloat()
-                                    splitRatio = (change.position.x / w).coerceIn(0.06f, 0.94f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .pointerInput(activePage.id, dividerHitHalfPx) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val w = currentStageSize.width.coerceAtLeast(1).toFloat()
+                                    val dividerX = w * currentSplitRatio
+                                    val draggingDivider = currentZoomScale <= 1.03f ||
+                                        kotlin.math.abs(down.position.x - dividerX) <= dividerHitHalfPx
+                                    var prevPos = down.position
+                                    var movedMulti = false
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        val pressed = event.changes.filter { it.pressed }
+                                        if (pressed.size >= 2) {
+                                            movedMulti = true
+                                        } else if (pressed.size == 1 && !movedMulti) {
+                                            val ch = pressed.first()
+                                            val delta = ch.position - prevPos
+                                            prevPos = ch.position
+                                            if (draggingDivider) {
+                                                if (kotlin.math.abs(delta.x) > 0.5f) {
+                                                    ch.consume()
+                                                    val curW = currentStageSize.width.coerceAtLeast(1).toFloat()
+                                                    splitRatio = (ch.position.x / curW).coerceIn(0.06f, 0.94f)
+                                                }
+                                            } else if (currentZoomScale > 1.02f && delta != Offset.Zero) {
+                                                ch.consume()
+                                                panOffset = clampStudioPan(
+                                                    currentPanOffset + delta,
+                                                    currentZoomScale,
+                                                    currentStageSize
+                                                )
+                                            }
+                                        }
+                                    } while (event.changes.any { it.pressed })
                                 }
                             },
                         contentAlignment = Alignment.Center
                     ) {
                         // Right side: Enhanced (applies live GPU intensity filter during slider drags)
-                        val afterImg = remember(afterBmp) {
-                            if (!afterBmp.isRecycled) afterBmp.asImageBitmap() else null
-                        }
-                        if (afterImg != null) {
-                            Image(
-                                bitmap = afterImg,
-                                contentDescription = "Enhanced",
-                                contentScale = ContentScale.Fit,
-                                colorFilter = liveIntensityColorFilter,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                        // Left side: Pixel-aligned Original clipped to splitRatio
-                        val beforeImg = remember(beforeBmp) {
-                            if (!beforeBmp.isRecycled) beforeBmp.asImageBitmap() else null
-                        }
-                        if (beforeImg != null) {
+                        val afterImg = remember(afterBmp) { afterBmp.asImageBitmap() }
+                        Image(
+                            bitmap = afterImg,
+                            contentDescription = "Enhanced",
+                            contentScale = ContentScale.Fit,
+                            colorFilter = liveIntensityColorFilter,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = zoomScale
+                                    scaleY = zoomScale
+                                    translationX = panOffset.x
+                                    translationY = panOffset.y
+                                }
+                        )
+                        // Left side: Pixel-aligned Original clipped in screen space at splitRatio
+                        val beforeImg = remember(beforeBmp) { beforeBmp.asImageBitmap() }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .drawWithContent {
+                                    clipRect(right = size.width * splitRatio) {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                }
+                        ) {
                             Image(
                                 bitmap = beforeImg,
                                 contentDescription = "Original",
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .drawWithContent {
-                                        clipRect(right = size.width * splitRatio) {
-                                            this@drawWithContent.drawContent()
-                                        }
+                                    .graphicsLayer {
+                                        scaleX = zoomScale
+                                        scaleY = zoomScale
+                                        translationX = panOffset.x
+                                        translationY = panOffset.y
                                     }
                             )
                         }
@@ -645,19 +721,15 @@ fun FilterStudioScreen(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            if (bmpToDraw != null && !bmpToDraw.isRecycled) {
-                                val pageImg = remember(bmpToDraw) {
-                                    if (!bmpToDraw.isRecycled) bmpToDraw.asImageBitmap() else null
-                                }
-                                if (pageImg != null) {
-                                    Image(
-                                        bitmap = pageImg,
-                                        contentDescription = documentTitle,
-                                        contentScale = ContentScale.Fit,
-                                        colorFilter = if (pageIdx == activeIndex) liveIntensityColorFilter else null,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
+                            if (bmpToDraw != null) {
+                                val pageImg = remember(bmpToDraw) { bmpToDraw.asImageBitmap() }
+                                Image(
+                                    bitmap = pageImg,
+                                    contentDescription = documentTitle,
+                                    contentScale = ContentScale.Fit,
+                                    colorFilter = if (pageIdx == activeIndex) liveIntensityColorFilter else null,
+                                    modifier = Modifier.fillMaxSize()
+                                )
                             }
                         }
                     }
@@ -735,6 +807,103 @@ fun FilterStudioScreen(
                 targetValue = if (isBatchMinimized) 64.dp else 10.dp,
                 label = "studioTopRightOffset"
             )
+
+            // Floating Auto-Reset 100% Zoom Pill (visible in both Preview and Split Compare whenever zoomed or panned)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isZoomedOutOfDefault && !processingFilter && shreddingPage == null,
+                enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.88f),
+                exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.88f),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 12.dp, bottom = 14.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = overlayBg,
+                    border = BorderStroke(1.dp, glossPalette.accent.copy(alpha = 0.72f)),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("studio_zoom_reset_button")
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            zoomScale = 1f
+                            panOffset = Offset.Zero
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ZoomOut,
+                            contentDescription = "Reset zoom to 100%",
+                            tint = glossPalette.accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "${(zoomScale * 100f).roundToInt()}% · 100%",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            // Live ONNX AI Brain status pill (hidden when running the untouched inbuilt engine)
+            val onnxStatus by OnnxAiBrainEngine.lastRunStatus.collectAsState()
+            androidx.compose.animation.AnimatedVisibility(
+                visible = onnxStatus.phase != OnnxAiBrainEngine.RunPhase.IDLE_BUILTIN &&
+                    suggestedProfile == null && !processingFilter && !splitCompareMode && shreddingPage == null,
+                enter = fadeIn(tween(160)),
+                exit = fadeOut(tween(120)),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 12.dp, top = topRightOffset)
+            ) {
+                val badgeColor = when (onnxStatus.phase) {
+                    OnnxAiBrainEngine.RunPhase.WARMING_UP, OnnxAiBrainEngine.RunPhase.STANDBY -> LumenAmber
+                    OnnxAiBrainEngine.RunPhase.PROCESSING -> glossPalette.accent
+                    OnnxAiBrainEngine.RunPhase.READY, OnnxAiBrainEngine.RunPhase.COMPLETED -> LumenEmerald
+                    OnnxAiBrainEngine.RunPhase.ERROR -> LumenRose
+                    OnnxAiBrainEngine.RunPhase.IDLE_BUILTIN -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = overlayBg,
+                    border = BorderStroke(0.85.dp, badgeColor.copy(alpha = 0.58f)),
+                    modifier = Modifier.testTag("studio_onnx_status_badge")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (onnxStatus.isBusy) {
+                            CircularProgressIndicator(
+                                color = badgeColor,
+                                strokeWidth = 1.6.dp,
+                                modifier = Modifier.size(10.dp)
+                            )
+                        }
+                        Text(
+                            text = onnxStatus.badgeText,
+                            color = badgeColor,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
 
             // 1-tap Smart Auto-Profile suggestion chip (never silently overwrites user preferences).
             val activeSuggestion = suggestedProfile
@@ -1269,7 +1438,7 @@ fun FilterStudioScreen(
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Text(
-                                                    text = mode.shortLabel,
+                                                    text = if (mode == DewarpMode.AI_BRAIN) "AI" else mode.shortLabel,
                                                     style = MaterialTheme.typography.labelSmall.copy(
                                                         fontWeight = if (isModeActive) FontWeight.Bold else FontWeight.Medium,
                                                         fontSize = 10.sp
@@ -1544,8 +1713,6 @@ fun FilterStudioScreen(
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     splitCompareMode = !splitCompareMode
                     if (splitCompareMode) {
-                        zoomScale = 1f
-                        panOffset = Offset.Zero
                         activeOverlay = StudioOverlayPanel.NONE
                     }
                 }

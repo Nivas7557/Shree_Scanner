@@ -56,9 +56,6 @@ object OcrUtils {
             } finally {
                 if (ocrBmp !== bitmap && !ocrBmp.isRecycled) ocrBmp.recycle()
             }
-        }.onFailure { err ->
-            if (err is kotlinx.coroutines.CancellationException) throw err
-            CrashLogger.recordNonFatal("OcrUtils.extractText", err)
         }
     }
 
@@ -69,29 +66,22 @@ object OcrUtils {
 
     //eng Executes a single ML Kit Latin text-recognition pass and returns reading-order formatted text.
     private suspend fun runMlKitTextPass(bitmap: Bitmap): String {
-        val safeBmp = if (bitmap.config == Bitmap.Config.HARDWARE) {
-            bitmap.copy(Bitmap.Config.ARGB_8888, false)
-        } else bitmap
-        return try {
-            val image = InputImage.fromBitmap(safeBmp, 0)
-            withTimeoutOrNull(18_000L) {
-                suspendCancellableCoroutine { cont ->
-                    sharedRecognizer.process(image)
-                        .addOnSuccessListener { result ->
-                            val formatted = formatReadingOrder(result)
-                            if (cont.isActive) cont.resume(formatted)
-                        }
-                        .addOnFailureListener {
-                            if (cont.isActive) cont.resume("")
-                        }
-                        .addOnCanceledListener {
-                            if (cont.isActive) cont.resume("")
-                        }
-                }
-            }.orEmpty()
-        } finally {
-            if (safeBmp !== bitmap && !safeBmp.isRecycled) safeBmp.recycle()
-        }
+        val image = InputImage.fromBitmap(bitmap, 0)
+        return withTimeoutOrNull(18_000L) {
+            suspendCancellableCoroutine { cont ->
+                sharedRecognizer.process(image)
+                    .addOnSuccessListener { result ->
+                        val formatted = formatReadingOrder(result)
+                        if (cont.isActive) cont.resume(formatted)
+                    }
+                    .addOnFailureListener {
+                        if (cont.isActive) cont.resume("")
+                    }
+                    .addOnCanceledListener {
+                        if (cont.isActive) cont.cancel()
+                    }
+            }
+        }.orEmpty()
     }
 
     // Creates a 1:1 high-contrast monochrome copy to improve OCR recognition on faint or shadowed ink.
@@ -206,9 +196,6 @@ object OcrUtils {
                 if (enhanced !== bitmap && !enhanced.isRecycled) enhanced.recycle()
             }
             if (secondWords.size > firstWords.size) secondWords else firstWords
-        }.onFailure { err ->
-            if (err is kotlinx.coroutines.CancellationException) throw err
-            CrashLogger.recordNonFatal("OcrUtils.extractWordBoxes", err)
         }.getOrDefault(emptyList())
     }
 
@@ -216,91 +203,81 @@ object OcrUtils {
     private suspend fun runMlKitWordBoxPass(bitmap: Bitmap): List<OcrWordBox> {
         val srcW = bitmap.width
         val srcH = bitmap.height
-        val safeBmp = if (bitmap.config == Bitmap.Config.HARDWARE) {
-            bitmap.copy(Bitmap.Config.ARGB_8888, false)
-        } else bitmap
-        return try {
-            val image = InputImage.fromBitmap(safeBmp, 0)
-            withTimeoutOrNull(18_000L) {
-                suspendCancellableCoroutine { cont ->
-                    sharedRecognizer.process(image)
-                        .addOnSuccessListener { result ->
-                            val out = mutableListOf<OcrWordBox>()
-                            for (block in result.textBlocks) {
-                                for (line in block.lines) {
-                                    for (el in line.elements) {
-                                        val box = el.boundingBox ?: continue
-                                        val word = el.text.trim()
-                                        if (word.isNotEmpty()) {
-                                            out.add(OcrWordBox(word, box.left, box.top, box.right, box.bottom, srcW, srcH))
-                                        }
+        val image = InputImage.fromBitmap(bitmap, 0)
+        return withTimeoutOrNull(18_000L) {
+            suspendCancellableCoroutine { cont ->
+                sharedRecognizer.process(image)
+                    .addOnSuccessListener { result ->
+                        val out = mutableListOf<OcrWordBox>()
+                        for (block in result.textBlocks) {
+                            for (line in block.lines) {
+                                for (el in line.elements) {
+                                    val box = el.boundingBox ?: continue
+                                    val word = el.text.trim()
+                                    if (word.isNotEmpty()) {
+                                        out.add(OcrWordBox(word, box.left, box.top, box.right, box.bottom, srcW, srcH))
                                     }
                                 }
                             }
-                            if (cont.isActive) cont.resume(out)
                         }
-                        .addOnFailureListener {
-                            if (cont.isActive) cont.resume(emptyList())
-                        }
-                        .addOnCanceledListener {
-                            if (cont.isActive) cont.resume(emptyList())
-                        }
-                }
-            } ?: emptyList()
-        } finally {
-            if (safeBmp !== bitmap && !safeBmp.isRecycled) safeBmp.recycle()
-        }
+                        if (cont.isActive) cont.resume(out)
+                    }
+                    .addOnFailureListener {
+                        if (cont.isActive) cont.resume(emptyList())
+                    }
+                    .addOnCanceledListener {
+                        if (cont.isActive) cont.cancel()
+                    }
+            }
+        } ?: emptyList()
     }
 
     //eng Estimates the median horizontal clockwise skew angle (in degrees) of printed text lines using the shared recognizer.
     suspend fun estimateSkewAngleDegrees(bitmap: Bitmap): Float = withContext(Dispatchers.Default) {
         runCatching {
             if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return@runCatching 0f
-            val safeBmp = if (bitmap.config == Bitmap.Config.HARDWARE) {
-                bitmap.copy(Bitmap.Config.ARGB_8888, false)
-            } else bitmap
-            try {
-                val image = InputImage.fromBitmap(safeBmp, 0)
-                withTimeoutOrNull(12_000L) {
-                    suspendCancellableCoroutine<Float> { cont ->
-                        sharedRecognizer.process(image)
-                            .addOnSuccessListener { result ->
-                                val angles = mutableListOf<Float>()
-                                for (block in result.textBlocks) {
-                                    for (line in block.lines) {
-                                        // Filter out tiny fragments while keeping short table rows and headers
-                                        if (line.text.length >= 6) {
-                                            val a = line.angle
-                                            if (abs(a) <= 8.0f) {
-                                                angles.add(a)
-                                            }
+            val image = InputImage.fromBitmap(bitmap, 0)
+            withTimeoutOrNull(12_000L) {
+                suspendCancellableCoroutine<Float> { cont ->
+                    sharedRecognizer.process(image)
+                        .addOnSuccessListener { result ->
+                            val angles = mutableListOf<Float>()
+                            for (block in result.textBlocks) {
+                                for (line in block.lines) {
+                                    // Filter out tiny fragments while keeping short table rows and headers
+                                    if (line.text.length >= 6) {
+                                        val a = line.angle
+                                        if (abs(a) <= 8.0f) {
+                                            angles.add(a)
                                         }
                                     }
                                 }
-                                val robustAngle = if (angles.size >= 3) {
-                                    angles.sort()
+                            }
+                            val robustAngle = if (angles.size >= 4) {
+                                angles.sort()
+                                val q1 = angles[angles.size / 4]
+                                val q3 = angles[(angles.size * 3) / 4]
+                                if (q3 - q1 > 1.8f) {
+                                    0f
+                                } else {
                                     val trim = if (angles.size >= 6) angles.size / 5 else 0
                                     val core = angles.subList(trim, angles.size - trim)
-                                    if (core.isNotEmpty()) core.average().toFloat() else angles[angles.size / 2]
-                                } else {
-                                    0f
+                                    val avg = if (core.isNotEmpty()) core.average().toFloat() else angles[angles.size / 2]
+                                    if (abs(avg) >= 0.9f) avg else 0f
                                 }
-                                if (cont.isActive) cont.resume(robustAngle)
+                            } else {
+                                0f
                             }
-                            .addOnFailureListener {
-                                if (cont.isActive) cont.resume(0f)
-                            }
-                            .addOnCanceledListener {
-                                if (cont.isActive) cont.resume(0f)
-                            }
-                    }
-                } ?: 0f
-            } finally {
-                if (safeBmp !== bitmap && !safeBmp.isRecycled) safeBmp.recycle()
-            }
-        }.onFailure { err ->
-            if (err is kotlinx.coroutines.CancellationException) throw err
-            CrashLogger.recordNonFatal("OcrUtils.estimateSkewAngleDegrees", err)
+                            if (cont.isActive) cont.resume(robustAngle)
+                        }
+                        .addOnFailureListener {
+                            if (cont.isActive) cont.resume(0f)
+                        }
+                        .addOnCanceledListener {
+                            if (cont.isActive) cont.cancel()
+                        }
+                }
+            } ?: 0f
         }.getOrDefault(0f)
     }
 

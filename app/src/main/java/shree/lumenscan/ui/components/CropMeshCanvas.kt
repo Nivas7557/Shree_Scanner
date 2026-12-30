@@ -20,6 +20,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -60,6 +65,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -183,6 +189,8 @@ fun CropMeshCanvas(
     var lastLockedMagnetPos by remember { mutableStateOf<Offset?>(null) }
     var lastSnapTickTime by remember { mutableLongStateOf(0L) }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    var zoomScale by remember(pageIndex, sourceBitmap) { mutableFloatStateOf(1f) }
+    var panOffset by remember(pageIndex, sourceBitmap) { mutableStateOf(Offset.Zero) }
     var justCompletedAiScan by remember { mutableStateOf(false) }
     var wasScanning by remember { mutableStateOf(false) }
     var steppingPoint by remember { mutableStateOf(false) }
@@ -204,6 +212,9 @@ fun CropMeshCanvas(
     val currentTotalPages by rememberUpdatedState(totalPages)
     val currentOnSelectPage by rememberUpdatedState(onSelectPage)
     val currentIsBusy by rememberUpdatedState(scanningEdges || applying)
+    val currentZoomScale by rememberUpdatedState(zoomScale)
+    val currentPanOffset by rememberUpdatedState(panOffset)
+    val currentCanvasSize by rememberUpdatedState(canvasSize)
 
     val imageBitmap = remember(sourceBitmap) {
         if (!sourceBitmap.isRecycled) sourceBitmap.asImageBitmap() else null
@@ -257,7 +268,7 @@ fun CropMeshCanvas(
     }
 
     // Inset photo preview with a ~6.5% dark outer workspace margin so torn/cut corners can be dragged outside [0..1]
-    val imageRect = remember(canvasSize, sourceBitmap.width, sourceBitmap.height) {
+    val baseImageRect = remember(canvasSize, sourceBitmap.width, sourceBitmap.height) {
         if (canvasSize.width == 0 || canvasSize.height == 0) {
             Rect.Zero
         } else {
@@ -277,18 +288,44 @@ fun CropMeshCanvas(
         }
     }
 
+    fun clampCropPan(offset: Offset, scale: Float, size: IntSize): Offset {
+        if (scale <= 1.01f || size.width <= 0 || size.height <= 0) return Offset.Zero
+        val maxX = size.width * (scale - 1f) * 0.55f + size.width * 0.12f
+        val maxY = size.height * (scale - 1f) * 0.55f + size.height * 0.12f
+        return Offset(offset.x.coerceIn(-maxX, maxX), offset.y.coerceIn(-maxY, maxY))
+    }
+
+    val imageRect = remember(baseImageRect, zoomScale, panOffset, canvasSize) {
+        if (baseImageRect == Rect.Zero) {
+            Rect.Zero
+        } else {
+            val cx = canvasSize.width * 0.5f
+            val cy = canvasSize.height * 0.5f
+            val left = (baseImageRect.left - cx) * zoomScale + cx + panOffset.x
+            val top = (baseImageRect.top - cy) * zoomScale + cy + panOffset.y
+            val drawW = baseImageRect.width * zoomScale
+            val drawH = baseImageRect.height * zoomScale
+            Rect(left, top, left + drawW, top + drawH)
+        }
+    }
+    val currentImageRect by rememberUpdatedState(imageRect)
+    val isCropZoomedOutOfDefault = zoomScale > 1.02f ||
+        kotlin.math.abs(panOffset.x) > 4f ||
+        kotlin.math.abs(panOffset.y) > 4f
+
     // Allow extending corners/points slightly outside the photo frame (-0.12..1.12) to reconstruct torn or cut corners
     fun toNorm(pos: Offset): Offset {
-        if (imageRect.width <= 1f || imageRect.height <= 1f) return Offset(0.5f, 0.5f)
-        val nx = ((pos.x - imageRect.left) / imageRect.width).coerceIn(-0.12f, 1.12f)
-        val ny = ((pos.y - imageRect.top) / imageRect.height).coerceIn(-0.12f, 1.12f)
+        val r = currentImageRect
+        if (r.width <= 1f || r.height <= 1f) return Offset(0.5f, 0.5f)
+        val nx = ((pos.x - r.left) / r.width).coerceIn(-0.12f, 1.12f)
+        val ny = ((pos.y - r.top) / r.height).coerceIn(-0.12f, 1.12f)
         return Offset(nx, ny)
     }
 
-    fun toScreen(pt: NormPoint): Offset = Offset(
-        imageRect.left + pt.x * imageRect.width,
-        imageRect.top + pt.y * imageRect.height
-    )
+    fun toScreen(pt: NormPoint): Offset {
+        val r = currentImageRect
+        return Offset(r.left + pt.x * r.width, r.top + pt.y * r.height)
+    }
 
     fun handleTypeFor(handle: ActiveHandle): Int = when (handle) {
         is ActiveHandle.Corner -> handle.index
@@ -439,67 +476,119 @@ fun CropMeshCanvas(
                         alpha = if (shreddingActive) 0f else (1f - frac * 2.6f).coerceIn(0.82f, 1f)
                     }
                     .onSizeChanged { canvasSize = it }
-                    .pointerInput(imageRect) {
-                        detectTapGestures { tapOffset ->
-                            val norm = toNorm(tapOffset)
-                            if (currentAddMode) {
-                                selectedSegment = null
-                                insertPointOnNearestEdge(norm)
-                                return@detectTapGestures
-                            }
-                            val m = currentMesh
-                            // 1. Check tap on an interior edge point handle
-                            var foundNode: Pair<EdgeSide, String>? = null
-                            for (side in EdgeSide.entries) {
-                                for (pt in m.pointsForSide(side)) {
-                                    val sp = toScreen(pt)
-                                    if (hypot(sp.x - tapOffset.x, sp.y - tapOffset.y) < 44f) {
-                                        foundNode = side to pt.id
-                                        break
+                    .pointerInput(sourceBitmap) {
+                        // Two-finger pinch-to-zoom around centroid for pinpoint corner/edge placement
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var wasPinching = false
+                            do {
+                                val event = awaitPointerEvent()
+                                val activeCount = event.changes.count { it.pressed }
+                                if (activeCount >= 2) {
+                                    wasPinching = true
+                                    activeHandle = null
+                                    loupeNorm = null
+                                    pointerScreenPos = null
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+                                    val cSize = currentCanvasSize
+                                    if ((zoomChange != 1f || panChange != Offset.Zero) && cSize.width > 0 && cSize.height > 0) {
+                                        val prevZoom = currentZoomScale
+                                        val nextZoom = (prevZoom * zoomChange).coerceIn(1f, 5f)
+                                        val ratio = if (prevZoom > 0.001f) nextZoom / prevZoom else 1f
+                                        val center = Offset(cSize.width * 0.5f, cSize.height * 0.5f)
+                                        val nextPan = (currentPanOffset + center - centroid) * ratio + centroid - center + panChange
+                                        zoomScale = nextZoom
+                                        panOffset = if (nextZoom <= 1.01f) Offset.Zero else clampCropPan(nextPan, nextZoom, cSize)
+                                        event.changes.forEach { it.consume() }
                                     }
                                 }
-                                if (foundNode != null) break
-                            }
-                            if (foundNode != null) {
-                                selectedNode = foundNode
-                                selectedSegment = null
-                                return@detectTapGestures
-                            }
-                            // Ignore taps directly on primary corners so corner drags feel clean
-                            val hitCorner = m.corners.any { c ->
-                                val sp = toScreen(c)
-                                hypot(sp.x - tapOffset.x, sp.y - tapOffset.y) < 44f
-                            }
-                            if (hitCorner) {
-                                selectedNode = null
-                                selectedSegment = null
-                                return@detectTapGestures
-                            }
-                            // 2. Check tap on any edge segment line -> open contextual Straight / Curve / Split / Snap bar!
-                            var bestSeg: Pair<EdgeSide, Int>? = null
-                            var bestSegDist = 40f
-                            for (side in EdgeSide.entries) {
-                                val segCount = m.segmentCountForSide(side)
-                                for (segIdx in 0 until segCount) {
-                                    val segPts = sampleSingleSegmentCurve(m, side, segIdx, 14)
-                                    for (spNorm in segPts) {
-                                        val sp = toScreen(NormPoint(x = spNorm.x, y = spNorm.y))
-                                        val d = hypot(sp.x - tapOffset.x, sp.y - tapOffset.y)
-                                        if (d < bestSegDist) {
-                                            bestSegDist = d
-                                            bestSeg = side to segIdx
-                                        }
-                                    }
-                                }
-                            }
-                            selectedNode = null
-                            selectedSegment = bestSeg
-                            if (bestSeg != null) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            } while (event.changes.any { it.pressed })
+                            if (wasPinching && currentZoomScale < 1.03f) {
+                                zoomScale = 1f
+                                panOffset = Offset.Zero
                             }
                         }
                     }
-                    .pointerInput(imageRect, sourceBitmap) {
+                    .pointerInput(sourceBitmap) {
+                        detectTapGestures(
+                            onDoubleTap = { tapOffset ->
+                                val cSize = currentCanvasSize
+                                if (cSize.width <= 0 || cSize.height <= 0) return@detectTapGestures
+                                if (currentZoomScale > 1.08f) {
+                                    zoomScale = 1f
+                                    panOffset = Offset.Zero
+                                } else {
+                                    val targetZoom = 2.6f
+                                    val center = Offset(cSize.width * 0.5f, cSize.height * 0.5f)
+                                    val nextPan = (center - tapOffset) * (targetZoom - 1f)
+                                    zoomScale = targetZoom
+                                    panOffset = clampCropPan(nextPan, targetZoom, cSize)
+                                }
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            },
+                            onTap = { tapOffset ->
+                                val norm = toNorm(tapOffset)
+                                if (currentAddMode) {
+                                    selectedSegment = null
+                                    insertPointOnNearestEdge(norm)
+                                    return@detectTapGestures
+                                }
+                                val m = currentMesh
+                                // 1. Check tap on an interior edge point handle
+                                var foundNode: Pair<EdgeSide, String>? = null
+                                for (side in EdgeSide.entries) {
+                                    for (pt in m.pointsForSide(side)) {
+                                        val sp = toScreen(pt)
+                                        if (hypot(sp.x - tapOffset.x, sp.y - tapOffset.y) < 44f) {
+                                            foundNode = side to pt.id
+                                            break
+                                        }
+                                    }
+                                    if (foundNode != null) break
+                                }
+                                if (foundNode != null) {
+                                    selectedNode = foundNode
+                                    selectedSegment = null
+                                    return@detectTapGestures
+                                }
+                                // Ignore taps directly on primary corners so corner drags feel clean
+                                val hitCorner = m.corners.any { c ->
+                                    val sp = toScreen(c)
+                                    hypot(sp.x - tapOffset.x, sp.y - tapOffset.y) < 44f
+                                }
+                                if (hitCorner) {
+                                    selectedNode = null
+                                    selectedSegment = null
+                                    return@detectTapGestures
+                                }
+                                // 2. Check tap on any edge segment line -> open contextual Straight / Curve / Split / Snap bar!
+                                var bestSeg: Pair<EdgeSide, Int>? = null
+                                var bestSegDist = 40f
+                                for (side in EdgeSide.entries) {
+                                    val segCount = m.segmentCountForSide(side)
+                                    for (segIdx in 0 until segCount) {
+                                        val segPts = sampleSingleSegmentCurve(m, side, segIdx, 14)
+                                        for (spNorm in segPts) {
+                                            val sp = toScreen(NormPoint(x = spNorm.x, y = spNorm.y))
+                                            val d = hypot(sp.x - tapOffset.x, sp.y - tapOffset.y)
+                                            if (d < bestSegDist) {
+                                                bestSegDist = d
+                                                bestSeg = side to segIdx
+                                            }
+                                        }
+                                    }
+                                }
+                                selectedNode = null
+                                selectedSegment = bestSeg
+                                if (bestSeg != null) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            }
+                        )
+                    }
+                    .pointerInput(sourceBitmap) {
                         var swipeAccumX = 0f
                         var swipeAccumY = 0f
                         detectDragGestures(
@@ -549,7 +638,7 @@ fun CropMeshCanvas(
                             },
                             onDragEnd = {
                                 var flipped = false
-                                if (activeHandle == null && !currentIsBusy && currentTotalPages > 1) {
+                                if (activeHandle == null && !currentIsBusy && currentTotalPages > 1 && currentZoomScale <= 1.02f) {
                                     if (kotlin.math.abs(swipeAccumX) > 90f &&
                                         kotlin.math.abs(swipeAccumX) > kotlin.math.abs(swipeAccumY) * 1.3f
                                     ) {
@@ -606,6 +695,11 @@ fun CropMeshCanvas(
                             onDrag = { change, dragAmount ->
                                 val handle = activeHandle
                                 if (handle == null) {
+                                    if (currentZoomScale > 1.02f) {
+                                        change.consume()
+                                        panOffset = clampCropPan(currentPanOffset + dragAmount, currentZoomScale, currentCanvasSize)
+                                        return@detectDragGestures
+                                    }
                                     // Non-handle drag in multi-page batch crop -> live finger-following Card Slide!
                                     if (currentTotalPages > 1 && !currentIsBusy) {
                                         swipeAccumX += dragAmount.x
@@ -1006,6 +1100,54 @@ fun CropMeshCanvas(
                         onDeleteCurrentPage()
                     }
                 )
+            }
+
+            // Top-Left Auto-Reset 100% Zoom Pill (appears automatically when zoomed in or panned off-center)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isCropZoomedOutOfDefault && !isBusyScanning && !shreddingActive,
+                enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.88f),
+                exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.88f),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 6.dp, top = 6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("crop_zoom_reset_button")
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            zoomScale = 1f
+                            panOffset = Offset.Zero
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xDC08101C))
+                            .border(1.dp, glossPalette.accent.copy(alpha = 0.78f), RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ZoomOut,
+                            contentDescription = "Reset zoom to 100%",
+                            tint = glossPalette.accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "${(zoomScale * 100f).roundToInt()}% · 100%",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            ),
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
 
             // Top-Right Bigger Glossy Red Delete Page Button (consistent with Filter Studio — always asks confirmation & shreds!)
