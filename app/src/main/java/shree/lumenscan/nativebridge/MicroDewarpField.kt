@@ -338,14 +338,21 @@ class MicroDewarpField private constructor(
         ): MicroDewarpField {
             if (width < 80 || height < 80 || pixels.size < width * height) return INACTIVE
 
-            // Step 1: Extract luminance & estimate true image noise sigma (zero hardcoded thresholds)
+            // Step 1: Extract luminance & chroma-enhanced RGB edge maps (zero hardcoded thresholds)
             val total = width * height
             val lum = FloatArray(total)
+            val rCh = FloatArray(total)
+            val gCh = FloatArray(total)
+            val bCh = FloatArray(total)
             for (i in 0 until total) {
                 val c = pixels[i]
-                lum[i] = 0.299f * ((c shr 16) and 0xFF) +
-                    0.587f * ((c shr 8) and 0xFF) +
-                    0.114f * (c and 0xFF)
+                val r = ((c shr 16) and 0xFF).toFloat()
+                val g = ((c shr 8) and 0xFF).toFloat()
+                val b = (c and 0xFF).toFloat()
+                rCh[i] = r
+                gCh[i] = g
+                bCh[i] = b
+                lum[i] = 0.299f * r + 0.587f * g + 0.114f * b
             }
             val noiseSigma = estimateNoiseSigma(lum, width, height)
 
@@ -621,8 +628,8 @@ class MicroDewarpField private constructor(
                 if (relief >= 0.008f) {
                     hasIsometric = true
                     archDepthCoeff = relief.coerceIn(0f, 0.14f)
-                    // Scale physical Z slope gently so arc-length unrolling stays natural & avoids over-stretch
-                    val gain = (2.6f * (relief / max(0.015f, relief))).coerceIn(1.2f, 3.8f)
+                    // Scale physical Z slope proportionally so gentle ripples unroll gently and stronger curls unroll deeper
+                    val gain = (2.6f * (relief / 0.025f)).coerceIn(1.2f, 3.8f)
                     unrollULut = buildIsometricArcLengthLut(smoothZ, samples = 65, depthGain = gain)
                     depthScaleVLut = buildDepthScaleVLut(smoothZ, samples = 65, perspectiveStrength = 1.6f)
                 }
@@ -718,16 +725,76 @@ class MicroDewarpField private constructor(
                 }
             }
 
+            // Step 6: Direct Continuous Horizontal/Vertical Ruling & Border Curve Tracer (CamScanner-style wave flattening!)
+            // Traces actual printed borders, colored headers (via RGB chroma gradient), table dividers, and textline ridges
+            // across the full width/height so S-waves, dips, and bows straighten end-to-end — even on ruled forms!
+            val rulingGridW = 19
+            val rulingGridH = 15
+            val rulingResult = traceRulingCurveSurface(
+                lum = lum,
+                rCh = rCh,
+                gCh = gCh,
+                bCh = bCh,
+                width = width,
+                height = height,
+                noiseSigma = noiseSigma,
+                maxShiftFrac = maxShiftFrac.coerceAtLeast(0.062f),
+                enableHorizontal = enableHorizontal,
+                enableVertical = enableVertical,
+                outGridW = rulingGridW,
+                outGridH = rulingGridH
+            )
+
             val totalConfident = confidentDyCount + confidentDxCount
             val hasElastic = totalConfident >= 6
             val dyGrid = if (hasElastic) solveElasticLattice(obsDy, confDy, gridW, gridH, maxShiftFrac) else FloatArray(gridW * gridH)
             val dxGrid = if (hasElastic) solveElasticLattice(obsDx, confDx, gridW, gridH, maxShiftFrac * 0.85f) else FloatArray(gridW * gridH)
 
-            var maxDisp = 0f
+            var maxElasticDisp = 0f
             for (i in dyGrid.indices) {
-                maxDisp = max(maxDisp, max(abs(dyGrid[i]), abs(dxGrid[i])))
+                maxElasticDisp = max(maxElasticDisp, max(abs(dyGrid[i]), abs(dxGrid[i])))
             }
-            val elasticActive = hasElastic && maxDisp >= 0.0045f
+            val elasticActive = hasElastic && maxElasticDisp >= 0.0045f
+
+            if (rulingResult.active) {
+                // Fuse ruling surface (primary, crisp borders & textlines) with gentle elastic fallback in unobserved spans
+                val fusedDx = rulingResult.dx.copyOf()
+                val fusedDy = rulingResult.dy.copyOf()
+                var maxRulingDisp = 0f
+                for (gy in 0 until rulingGridH) {
+                    val v = gy.toFloat() / (rulingGridH - 1)
+                    for (gx in 0 until rulingGridW) {
+                        val u = gx.toFloat() / (rulingGridW - 1)
+                        val idx = gy * rulingGridW + gx
+                        if (elasticActive && !rulingResult.hasVerticalCurves && enableHorizontal) {
+                            fusedDx[idx] = sampleGrid(dxGrid, gridW, gridH, u, v).coerceIn(-maxShiftFrac, maxShiftFrac)
+                        }
+                        if (elasticActive && !rulingResult.hasHorizontalCurves && enableVertical) {
+                            fusedDy[idx] = sampleGrid(dyGrid, gridW, gridH, u, v).coerceIn(-maxShiftFrac, maxShiftFrac)
+                        }
+                        maxRulingDisp = max(maxRulingDisp, max(abs(fusedDx[idx]), abs(fusedDy[idx])))
+                    }
+                }
+                enforceMonotonicField(fusedDx, fusedDy, rulingGridW, rulingGridH)
+                return MicroDewarpField(
+                    active = true,
+                    gridW = rulingGridW,
+                    gridH = rulingGridH,
+                    dx = fusedDx,
+                    dy = fusedDy,
+                    maxDisplacementPct = maxRulingDisp * 100f,
+                    confidentCells = totalConfident + rulingResult.curveCount * 4,
+                    noiseSigma = noiseSigma,
+                    bandSkewDeg = smoothBandDeg,
+                    bandSkewTanLut = bandSkewTanLut,
+                    unrollULut = unrollULut,
+                    depthScaleVLut = depthScaleVLut,
+                    // Ruling surface already straightens every horizontal band non-linearly — avoid double-tilting!
+                    hasDifferentialSkew = hasDiffSkew && !rulingResult.hasHorizontalCurves,
+                    hasIsometricUnroll = hasIsometric,
+                    archDepthCoeff = archDepthCoeff
+                )
+            }
 
             if (!elasticActive && !hasDiffSkew && !hasIsometric) {
                 return INACTIVE
@@ -739,7 +806,7 @@ class MicroDewarpField private constructor(
                 gridH = gridH,
                 dx = if (elasticActive) dxGrid else FloatArray(gridW * gridH),
                 dy = if (elasticActive) dyGrid else FloatArray(gridW * gridH),
-                maxDisplacementPct = maxDisp * 100f,
+                maxDisplacementPct = maxElasticDisp * 100f,
                 confidentCells = totalConfident,
                 noiseSigma = noiseSigma,
                 bandSkewDeg = smoothBandDeg,
@@ -750,6 +817,648 @@ class MicroDewarpField private constructor(
                 hasIsometricUnroll = hasIsometric,
                 archDepthCoeff = archDepthCoeff
             )
+        }
+
+        private data class RulingSurfaceResult(
+            val active: Boolean,
+            val dx: FloatArray,
+            val dy: FloatArray,
+            val hasHorizontalCurves: Boolean,
+            val hasVerticalCurves: Boolean,
+            val curveCount: Int
+        )
+
+        private data class TracedCurve(
+            val meanCoord: Float,      // normalized [0..1] mean y (for horizontal) or mean x (for vertical)
+            val offsets: FloatArray,   // normalized (actual - meanCoord) per strip sample
+            val valid: BooleanArray,   // whether strip sample locked onto real border/line peak
+            val strength: Float
+        )
+
+        private fun sampleGrid(arr: FloatArray, w: Int, h: Int, u: Float, v: Float): Float {
+            val gx = u.coerceIn(0f, 1f) * (w - 1)
+            val gy = v.coerceIn(0f, 1f) * (h - 1)
+            val x0 = gx.toInt().coerceIn(0, w - 2)
+            val y0 = gy.toInt().coerceIn(0, h - 2)
+            val fx = gx - x0
+            val fy = gy - y0
+            val r0 = y0 * w
+            val r1 = (y0 + 1) * w
+            val t = arr[r0 + x0] + (arr[r0 + x0 + 1] - arr[r0 + x0]) * fx
+            val b = arr[r1 + x0] + (arr[r1 + x0 + 1] - arr[r1 + x0]) * fx
+            return t + (b - t) * fy
+        }
+
+        // Prevent text fold-over or tearing by guaranteeing coordinate map u + dx and v + dy stay strictly increasing
+        private fun enforceMonotonicField(dx: FloatArray, dy: FloatArray, w: Int, h: Int) {
+            if (h >= 2) {
+                val maxDv = (0.45f / (h - 1)).coerceAtLeast(0.008f)
+                for (x in 0 until w) {
+                    for (y in 1 until h) {
+                        val prev = dy[(y - 1) * w + x]
+                        val cur = dy[y * w + x]
+                        val diff = cur - prev
+                        if (abs(diff) > maxDv) {
+                            dy[y * w + x] = prev + diff.coerceIn(-maxDv, maxDv)
+                        }
+                    }
+                }
+            }
+            if (w >= 2) {
+                val maxDu = (0.45f / (w - 1)).coerceAtLeast(0.008f)
+                for (y in 0 until h) {
+                    val row = y * w
+                    for (x in 1 until w) {
+                        val prev = dx[row + x - 1]
+                        val cur = dx[row + x]
+                        val diff = cur - prev
+                        if (abs(diff) > maxDu) {
+                            dx[row + x] = prev + diff.coerceIn(-maxDu, maxDu)
+                        }
+                    }
+                }
+            }
+        }
+
+        /**
+         * Traces continuous horizontal & vertical printed borders / table rulings / textline ridges
+         * using combined luminance + RGB chroma gradients so colored borders (green/red/orange receipts)
+         * and wavy edges lock accurately across the entire page and flatten end-to-end.
+         */
+        private fun traceRulingCurveSurface(
+            lum: FloatArray,
+            rCh: FloatArray,
+            gCh: FloatArray,
+            bCh: FloatArray,
+            width: Int,
+            height: Int,
+            noiseSigma: Float,
+            maxShiftFrac: Float,
+            enableHorizontal: Boolean,
+            enableVertical: Boolean,
+            outGridW: Int,
+            outGridH: Int
+        ): RulingSurfaceResult {
+            val emptyDx = FloatArray(outGridW * outGridH)
+            val emptyDy = FloatArray(outGridW * outGridH)
+            if (width < 80 || height < 80) {
+                return RulingSurfaceResult(false, emptyDx, emptyDy, false, false, 0)
+            }
+
+            // Build combined luminance + chroma gradient maps (captures faint colored borders cleanly!)
+            val hResp = FloatArray(width * height)
+            val vResp = FloatArray(width * height)
+            val gradFloor = max(7.0f, noiseSigma * 2.4f)
+            for (y in 1 until height - 1) {
+                val rUp = (y - 1) * width
+                val rCur = y * width
+                val rDn = (y + 1) * width
+                for (x in 1 until width - 1) {
+                    val dyL = abs(lum[rDn + x] - lum[rUp + x])
+                    val dyC = (abs(rCh[rDn + x] - rCh[rUp + x]) +
+                        abs(gCh[rDn + x] - gCh[rUp + x]) +
+                        abs(bCh[rDn + x] - bCh[rUp + x])) * 0.35f
+                    val dxL = abs(lum[rCur + x + 1] - lum[rCur + x - 1])
+                    val dxC = (abs(rCh[rCur + x + 1] - rCh[rCur + x - 1]) +
+                        abs(gCh[rCur + x + 1] - gCh[rCur + x - 1]) +
+                        abs(bCh[rCur + x + 1] - bCh[rCur + x - 1])) * 0.35f
+
+                    val gv = max(dyL, dyC)
+                    val gh = max(dxL, dxC)
+                    // Favor predominantly horizontal edges for hResp and vertical edges for vResp
+                    if (gv > gradFloor && gv >= gh * 0.65f) {
+                        hResp[rCur + x] = (gv - gradFloor).coerceAtMost(140f)
+                    }
+                    if (gh > gradFloor && gh >= gv * 0.65f) {
+                        vResp[rCur + x] = (gh - gradFloor).coerceAtMost(140f)
+                    }
+                }
+            }
+
+            val hCurves = if (enableVertical) {
+                traceHorizontalCurves(hResp, width, height, outGridW, maxShiftFrac)
+            } else emptyList()
+            val vCurves = if (enableHorizontal) {
+                traceVerticalCurves(vResp, width, height, outGridH, maxShiftFrac * 0.85f)
+            } else emptyList()
+
+            // Determine whether curves exhibit real coherent wave beyond flat-page threshold (0.40%)
+            val hMaxWave = hCurves.maxOfOrNull { curveMaxAbs(it) } ?: 0f
+            val vMaxWave = vCurves.maxOfOrNull { curveMaxAbs(it) } ?: 0f
+            val hActive = hCurves.isNotEmpty() && hMaxWave >= 0.0040f
+            val vActive = vCurves.isNotEmpty() && vMaxWave >= 0.0045f
+
+            if (!hActive && !vActive) {
+                return RulingSurfaceResult(false, emptyDx, emptyDy, false, false, 0)
+            }
+
+            val outDy = if (hActive) {
+                interpolateHorizontalCurveField(hCurves, outGridW, outGridH, maxShiftFrac)
+            } else emptyDy
+
+            val outDx = if (vActive) {
+                interpolateVerticalCurveField(vCurves, outGridW, outGridH, maxShiftFrac * 0.85f)
+            } else emptyDx
+
+            return RulingSurfaceResult(
+                active = true,
+                dx = outDx,
+                dy = outDy,
+                hasHorizontalCurves = hActive,
+                hasVerticalCurves = vActive,
+                curveCount = (if (hActive) hCurves.size else 0) + (if (vActive) vCurves.size else 0)
+            )
+        }
+
+        private fun curveMaxAbs(c: TracedCurve): Float {
+            var m = 0f
+            for (i in c.offsets.indices) {
+                if (c.valid[i]) {
+                    val a = abs(c.offsets[i])
+                    if (a > m) m = a
+                }
+            }
+            return m
+        }
+
+        private fun traceHorizontalCurves(
+            hResp: FloatArray,
+            width: Int,
+            height: Int,
+            nCols: Int,
+            maxShiftFrac: Float
+        ): List<TracedCurve> {
+            val marginX = max(3, (width * 0.04f).roundToInt())
+            val availW = max(16, width - marginX * 2)
+            val colW = availW.toFloat() / nCols
+            // Build smoothed column-averaged vertical edge profile: strip[c][y]
+            val strips = Array(nCols) { FloatArray(height) }
+            for (c in 0 until nCols) {
+                val x0 = (marginX + c * colW).toInt().coerceIn(1, width - 2)
+                val x1 = (marginX + (c + 1) * colW).toInt().coerceIn(x0 + 1, width - 1)
+                val invW = 1f / max(1, x1 - x0)
+                for (y in 2 until height - 2) {
+                    var sum = 0f
+                    val rOff = y * width
+                    for (x in x0 until x1) sum += hResp[rOff + x]
+                    strips[c][y] = sum * invW
+                }
+                // 3-pass 3-tap smoothing merges double-edges of 2–5px printed borders into one crisp centered ridge
+                val sm = FloatArray(height)
+                repeat(3) {
+                    System.arraycopy(strips[c], 0, sm, 0, height)
+                    for (y in 2 until height - 2) {
+                        strips[c][y] = sm[y - 1] * 0.25f + sm[y] * 0.5f + sm[y + 1] * 0.25f
+                    }
+                }
+            }
+
+            // Pick strong distinct ridge seeds across the center 3 columns spanning top..bottom
+            val midC = nCols / 2
+            val seedProfile = FloatArray(height)
+            for (y in 2 until height - 2) {
+                seedProfile[y] = (strips[max(0, midC - 1)][y] + strips[midC][y] + strips[min(nCols - 1, midC + 1)][y]) / 3f
+            }
+            var maxSeed = 0f
+            for (y in 2 until height - 2) if (seedProfile[y] > maxSeed) maxSeed = seedProfile[y]
+            if (maxSeed < 12f) return emptyList()
+
+            val minGap = max(6, (height * 0.045f).roundToInt())
+            val peakFloor = max(10f, maxSeed * 0.20f)
+            val candidateYs = mutableListOf<Pair<Int, Float>>()
+            for (y in 3 until height - 3) {
+                val v = seedProfile[y]
+                if (v >= peakFloor && v >= seedProfile[y - 1] && v >= seedProfile[y + 1]) {
+                    candidateYs.add(y to v)
+                }
+            }
+            candidateYs.sortByDescending { it.second }
+            val chosenSeeds = mutableListOf<Int>()
+            for ((sy, _) in candidateYs) {
+                if (chosenSeeds.size >= 14) break
+                if (chosenSeeds.none { abs(it - sy) < minGap }) {
+                    chosenSeeds.add(sy)
+                }
+            }
+            if (chosenSeeds.isEmpty()) return emptyList()
+
+            val maxStep = max(3, min(10, (height * 0.028f).roundToInt()))
+            val rawCurves = mutableListOf<TracedCurve>()
+            for (seedY in chosenSeeds) {
+                val ys = FloatArray(nCols)
+                val valid = BooleanArray(nCols)
+                val strengths = FloatArray(nCols)
+                ys[midC] = seedY.toFloat()
+                valid[midC] = true
+                strengths[midC] = seedProfile[seedY]
+                val trackFloor = max(6f, seedProfile[seedY] * 0.26f)
+
+                fun followDir(dir: Int) {
+                    var curY = seedY.toFloat()
+                    var missed = 0
+                    var c = midC + dir
+                    while (c in 0 until nCols) {
+                        val yc = curY.roundToInt().coerceIn(2, height - 3)
+                        val yLo = max(2, yc - maxStep)
+                        val yHi = min(height - 3, yc + maxStep)
+                        var bestY = yc
+                        var bestV = -1f
+                        for (yy in yLo..yHi) {
+                            val d = abs(yy - curY)
+                            // Gentle preference for smooth continuation prevents jumping onto neighboring line
+                            val sc = strips[c][yy] * (1f - 0.03f * d)
+                            if (sc > bestV) {
+                                bestV = sc
+                                bestY = yy
+                            }
+                        }
+                        val rawBest = strips[c][bestY]
+                        if (rawBest >= trackFloor) {
+                            // Weighted centroid refinement (±2px) locks onto exact line centerline even for thick borders
+                            var wSum = 0f
+                            var wySum = 0f
+                            val cyLo = max(1, bestY - 2)
+                            val cyHi = min(height - 2, bestY + 2)
+                            for (yy in cyLo..cyHi) {
+                                val w = strips[c][yy]
+                                wSum += w
+                                wySum += w * yy
+                            }
+                            val refined = if (wSum > 1e-4f) (wySum / wSum).coerceIn(1f, (height - 2).toFloat()) else bestY.toFloat()
+                            ys[c] = refined
+                            valid[c] = true
+                            strengths[c] = rawBest
+                            curY = refined
+                            missed = 0
+                        } else {
+                            ys[c] = curY
+                            missed++
+                            if (missed > 2) break
+                        }
+                        c += dir
+                    }
+                }
+
+                followDir(1)
+                followDir(-1)
+
+                val validCnt = valid.count { it }
+                if (validCnt < (nCols * 0.62f).roundToInt()) continue
+
+                // Compute mean horizontal target baseline (straight horizontal line at median height)
+                val vals = ArrayList<Float>(validCnt)
+                for (c in 0 until nCols) if (valid[c]) vals.add(ys[c])
+                vals.sort()
+                val targetY = vals[vals.size / 2]
+
+                val offsets = FloatArray(nCols)
+                var maxDevPx = 0f
+                var avgStr = 0f
+                var validUsed = 0
+                var exceededLimit = false
+                for (c in 0 until nCols) {
+                    if (valid[c]) {
+                        val devPx = abs(ys[c] - targetY)
+                        if (devPx > maxDevPx) maxDevPx = devPx
+                        val dy = (ys[c] - targetY) / height
+                        if (abs(dy) > maxShiftFrac) {
+                            valid[c] = false
+                            exceededLimit = true
+                            continue
+                        }
+                        offsets[c] = dy
+                        avgStr += strengths[c]
+                        validUsed++
+                    }
+                }
+                val maxDevFrac = maxDevPx / height
+                // Reject crazy jumps (> maxShiftFrac) or curves that lost too many valid samples
+                if (exceededLimit || maxDevFrac > maxShiftFrac || validUsed < (nCols * 0.62f).roundToInt()) continue
+                avgStr /= max(1, validUsed)
+
+                // Fill small gaps linearly between valid samples and apply gentle 3-tap horizontal smoothing
+                fillAndSmoothCurve(offsets, valid)
+                rawCurves.add(
+                    TracedCurve(
+                        meanCoord = (targetY / height).coerceIn(0.01f, 0.99f),
+                        offsets = offsets,
+                        valid = valid,
+                        strength = avgStr
+                    )
+                )
+            }
+
+            if (rawCurves.isEmpty()) return emptyList()
+            // Sort top-to-bottom and reject isolated outlier curves whose shape contradicts neighbors
+            rawCurves.sortBy { it.meanCoord }
+            return filterCoherentCurves(rawCurves)
+        }
+
+        private fun traceVerticalCurves(
+            vResp: FloatArray,
+            width: Int,
+            height: Int,
+            nRows: Int,
+            maxShiftFrac: Float
+        ): List<TracedCurve> {
+            val marginY = max(3, (height * 0.04f).roundToInt())
+            val availH = max(16, height - marginY * 2)
+            val rowH = availH.toFloat() / nRows
+            val strips = Array(nRows) { FloatArray(width) }
+            for (r in 0 until nRows) {
+                val y0 = (marginY + r * rowH).toInt().coerceIn(1, height - 2)
+                val y1 = (marginY + (r + 1) * rowH).toInt().coerceIn(y0 + 1, height - 1)
+                val invH = 1f / max(1, y1 - y0)
+                for (x in 2 until width - 2) {
+                    var sum = 0f
+                    for (y in y0 until y1) sum += vResp[y * width + x]
+                    strips[r][x] = sum * invH
+                }
+                // 3-pass 3-tap smoothing merges double-edges of 2–5px vertical borders into one centered ridge
+                val sm = FloatArray(width)
+                repeat(3) {
+                    System.arraycopy(strips[r], 0, sm, 0, width)
+                    for (x in 2 until width - 2) {
+                        strips[r][x] = sm[x - 1] * 0.25f + sm[x] * 0.5f + sm[x + 1] * 0.25f
+                    }
+                }
+            }
+
+            val midR = nRows / 2
+            val seedProfile = FloatArray(width)
+            for (x in 2 until width - 2) {
+                seedProfile[x] = (strips[max(0, midR - 1)][x] + strips[midR][x] + strips[min(nRows - 1, midR + 1)][x]) / 3f
+            }
+            var maxSeed = 0f
+            for (x in 2 until width - 2) if (seedProfile[x] > maxSeed) maxSeed = seedProfile[x]
+            if (maxSeed < 14f) return emptyList()
+
+            val minGap = max(6, (width * 0.05f).roundToInt())
+            val peakFloor = max(12f, maxSeed * 0.24f)
+            val candidateXs = mutableListOf<Pair<Int, Float>>()
+            for (x in 3 until width - 3) {
+                val v = seedProfile[x]
+                if (v >= peakFloor && v >= seedProfile[x - 1] && v >= seedProfile[x + 1]) {
+                    candidateXs.add(x to v)
+                }
+            }
+            candidateXs.sortByDescending { it.second }
+            val chosenSeeds = mutableListOf<Int>()
+            for ((sx, _) in candidateXs) {
+                if (chosenSeeds.size >= 10) break
+                if (chosenSeeds.none { abs(it - sx) < minGap }) {
+                    chosenSeeds.add(sx)
+                }
+            }
+            if (chosenSeeds.isEmpty()) return emptyList()
+
+            val maxStep = max(3, min(9, (width * 0.025f).roundToInt()))
+            val rawCurves = mutableListOf<TracedCurve>()
+            for (seedX in chosenSeeds) {
+                val xs = FloatArray(nRows)
+                val valid = BooleanArray(nRows)
+                val strengths = FloatArray(nRows)
+                xs[midR] = seedX.toFloat()
+                valid[midR] = true
+                strengths[midR] = seedProfile[seedX]
+                val trackFloor = max(7f, seedProfile[seedX] * 0.28f)
+
+                fun followDir(dir: Int) {
+                    var curX = seedX.toFloat()
+                    var missed = 0
+                    var r = midR + dir
+                    while (r in 0 until nRows) {
+                        val xc = curX.roundToInt().coerceIn(2, width - 3)
+                        val xLo = max(2, xc - maxStep)
+                        val xHi = min(width - 3, xc + maxStep)
+                        var bestX = xc
+                        var bestV = -1f
+                        for (xx in xLo..xHi) {
+                            val d = abs(xx - curX)
+                            val sc = strips[r][xx] * (1f - 0.03f * d)
+                            if (sc > bestV) {
+                                bestV = sc
+                                bestX = xx
+                            }
+                        }
+                        val rawBest = strips[r][bestX]
+                        if (rawBest >= trackFloor) {
+                            // Weighted centroid refinement (±2px) locks onto exact line centerline even for thick borders
+                            var wSum = 0f
+                            var wxSum = 0f
+                            val cxLo = max(1, bestX - 2)
+                            val cxHi = min(width - 2, bestX + 2)
+                            for (xx in cxLo..cxHi) {
+                                val w = strips[r][xx]
+                                wSum += w
+                                wxSum += w * xx
+                            }
+                            val refined = if (wSum > 1e-4f) (wxSum / wSum).coerceIn(1f, (width - 2).toFloat()) else bestX.toFloat()
+                            xs[r] = refined
+                            valid[r] = true
+                            strengths[r] = rawBest
+                            curX = refined
+                            missed = 0
+                        } else {
+                            xs[r] = curX
+                            missed++
+                            if (missed > 2) break
+                        }
+                        r += dir
+                    }
+                }
+
+                followDir(1)
+                followDir(-1)
+
+                val validCnt = valid.count { it }
+                if (validCnt < (nRows * 0.60f).roundToInt()) continue
+
+                val vals = ArrayList<Float>(validCnt)
+                for (r in 0 until nRows) if (valid[r]) vals.add(xs[r])
+                vals.sort()
+                val targetX = vals[vals.size / 2]
+
+                val offsets = FloatArray(nRows)
+                var maxDevPx = 0f
+                var avgStr = 0f
+                var validUsed = 0
+                var exceededLimit = false
+                for (r in 0 until nRows) {
+                    if (valid[r]) {
+                        val devPx = abs(xs[r] - targetX)
+                        if (devPx > maxDevPx) maxDevPx = devPx
+                        val dx = (xs[r] - targetX) / width
+                        if (abs(dx) > maxShiftFrac) {
+                            valid[r] = false
+                            exceededLimit = true
+                            continue
+                        }
+                        offsets[r] = dx
+                        avgStr += strengths[r]
+                        validUsed++
+                    }
+                }
+                if (exceededLimit || maxDevPx / width > maxShiftFrac || validUsed < (nRows * 0.60f).roundToInt()) continue
+                avgStr /= max(1, validUsed)
+
+                fillAndSmoothCurve(offsets, valid)
+                rawCurves.add(
+                    TracedCurve(
+                        meanCoord = (targetX / width).coerceIn(0.01f, 0.99f),
+                        offsets = offsets,
+                        valid = valid,
+                        strength = avgStr
+                    )
+                )
+            }
+
+            if (rawCurves.isEmpty()) return emptyList()
+            rawCurves.sortBy { it.meanCoord }
+            return filterCoherentCurves(rawCurves)
+        }
+
+        private fun fillAndSmoothCurve(offsets: FloatArray, valid: BooleanArray) {
+            val n = offsets.size
+            // Linearly bridge any interior missing sample; hold nearest valid sample at ends
+            var firstValid = -1
+            var lastValid = -1
+            for (i in 0 until n) {
+                if (valid[i]) {
+                    if (firstValid == -1) firstValid = i
+                    lastValid = i
+                }
+            }
+            if (firstValid == -1) return
+            for (i in 0 until firstValid) {
+                offsets[i] = offsets[firstValid]
+                valid[i] = true
+            }
+            for (i in lastValid + 1 until n) {
+                offsets[i] = offsets[lastValid]
+                valid[i] = true
+            }
+            var prev = firstValid
+            for (i in firstValid + 1..lastValid) {
+                if (valid[i]) {
+                    if (i - prev > 1) {
+                        val a = offsets[prev]
+                        val b = offsets[i]
+                        val span = (i - prev).toFloat()
+                        for (k in prev + 1 until i) {
+                            offsets[k] = a + (b - a) * ((k - prev) / span)
+                            valid[k] = true
+                        }
+                    }
+                    prev = i
+                }
+            }
+            // Gentle 2-pass smoothing removes tiny sub-pixel stair-steps while preserving real waves
+            repeat(2) {
+                val copy = offsets.copyOf()
+                for (i in 1 until n - 1) {
+                    offsets[i] = copy[i - 1] * 0.22f + copy[i] * 0.56f + copy[i + 1] * 0.22f
+                }
+            }
+        }
+
+        private fun filterCoherentCurves(curves: List<TracedCurve>): List<TracedCurve> {
+            if (curves.size < 3) return curves
+            val n = curves[0].offsets.size
+            // Compute element-wise median wave profile to drop stray curves jumping onto diagonal handwriting/logos
+            val median = FloatArray(n)
+            val buf = FloatArray(curves.size)
+            for (i in 0 until n) {
+                for (k in curves.indices) buf[k] = curves[k].offsets[i]
+                buf.sort()
+                median[i] = buf[curves.size / 2]
+            }
+            return curves.filter { c ->
+                var sumDiff = 0f
+                for (i in 0 until n) sumDiff += abs(c.offsets[i] - median[i])
+                val avgDiff = sumDiff / n
+                // Allow real gradual variation from top->bottom of page (e.g. top waves more than bottom)
+                avgDiff <= 0.024f
+            }
+        }
+
+        private fun interpolateHorizontalCurveField(
+            curves: List<TracedCurve>,
+            gridW: Int,
+            gridH: Int,
+            clampMax: Float
+        ): FloatArray {
+            val out = FloatArray(gridW * gridH)
+            for (gy in 0 until gridH) {
+                val v = gy.toFloat() / max(1, gridH - 1)
+                val row = gy * gridW
+                when {
+                    v <= curves.first().meanCoord -> {
+                        val c0 = curves.first()
+                        for (gx in 0 until gridW) out[row + gx] = c0.offsets[gx].coerceIn(-clampMax, clampMax)
+                    }
+                    v >= curves.last().meanCoord -> {
+                        val cLast = curves.last()
+                        for (gx in 0 until gridW) out[row + gx] = cLast.offsets[gx].coerceIn(-clampMax, clampMax)
+                    }
+                    else -> {
+                        var lo = 0
+                        for (k in 0 until curves.lastIndex) {
+                            if (v >= curves[k].meanCoord && v <= curves[k + 1].meanCoord) {
+                                lo = k
+                                break
+                            }
+                        }
+                        val a = curves[lo]
+                        val b = curves[lo + 1]
+                        val t = ((v - a.meanCoord) / max(1e-4f, b.meanCoord - a.meanCoord)).coerceIn(0f, 1f)
+                        val s = t * t * (3f - 2f * t)
+                        for (gx in 0 until gridW) {
+                            out[row + gx] = (a.offsets[gx] + (b.offsets[gx] - a.offsets[gx]) * s).coerceIn(-clampMax, clampMax)
+                        }
+                    }
+                }
+            }
+            return out
+        }
+
+        private fun interpolateVerticalCurveField(
+            curves: List<TracedCurve>,
+            gridW: Int,
+            gridH: Int,
+            clampMax: Float
+        ): FloatArray {
+            val out = FloatArray(gridW * gridH)
+            for (gx in 0 until gridW) {
+                val u = gx.toFloat() / max(1, gridW - 1)
+                when {
+                    u <= curves.first().meanCoord -> {
+                        val c0 = curves.first()
+                        for (gy in 0 until gridH) out[gy * gridW + gx] = c0.offsets[gy].coerceIn(-clampMax, clampMax)
+                    }
+                    u >= curves.last().meanCoord -> {
+                        val cLast = curves.last()
+                        for (gy in 0 until gridH) out[gy * gridW + gx] = cLast.offsets[gy].coerceIn(-clampMax, clampMax)
+                    }
+                    else -> {
+                        var lo = 0
+                        for (k in 0 until curves.lastIndex) {
+                            if (u >= curves[k].meanCoord && u <= curves[k + 1].meanCoord) {
+                                lo = k
+                                break
+                            }
+                        }
+                        val a = curves[lo]
+                        val b = curves[lo + 1]
+                        val t = ((u - a.meanCoord) / max(1e-4f, b.meanCoord - a.meanCoord)).coerceIn(0f, 1f)
+                        val s = t * t * (3f - 2f * t)
+                        for (gy in 0 until gridH) {
+                            out[gy * gridW + gx] = (a.offsets[gy] + (b.offsets[gy] - a.offsets[gy]) * s).coerceIn(-clampMax, clampMax)
+                        }
+                    }
+                }
+            }
+            return out
         }
 
         private data class ShiftMatch(val shiftPx: Float, val weight: Float, val confident: Boolean)

@@ -815,8 +815,17 @@ internal object FlatbedFallbackEngine {
                         }
 
                         if (hasMicro) {
-                            uF += microField.sampleDx(rawU, rawV)
-                            vF += microField.sampleDy(rawU, rawV)
+                            val baseU = uF
+                            val baseV = vF
+                            // 1. Arc-length isometric 3D horizontal unroll
+                            uF = microField.sampleUnrolledU(baseU)
+                            // 2. Vertical perspective depth foreshortening compensation
+                            vF = 0.5f + (baseV - 0.5f) * microField.sampleDepthScaleV(baseU)
+                            // 3. Smooth C1 differential skew across bands (auto-disabled when ruling surface is active)
+                            vF += microField.sampleBandSkewTan(baseV) * (baseU - 0.5f)
+                            // 4. Direct 2D ruling-curve & elastic wave surface correction
+                            uF += microField.sampleDx(baseU, baseV)
+                            vF += microField.sampleDy(baseU, baseV)
                             if (uF < -0.02f || uF > 1.02f || vF < -0.02f || vF > 1.02f) {
                                 dstPixels[rowOffset + x] = Color.WHITE
                                 continue

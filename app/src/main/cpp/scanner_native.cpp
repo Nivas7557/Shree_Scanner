@@ -820,7 +820,662 @@ struct DewarpGrid {
     std::vector<float> archV;       // size dw: parabolic vertical gutter arch sag correction
     std::vector<float> uRel;        // size dw: relative horizontal coordinate (u - 0.5)
     std::vector<float> tanBandDegY; // size dh: smooth vertical spline of horizontal baseline tilt
+    // Continuous 2D RGB+luma ruling & border curve dewarp field (CamScanner-grade S-wave & bow flattening)
+    bool hasRulingField = false;
+    int fieldW = 0;
+    int fieldH = 0;
+    std::vector<float> fieldDx;     // size fieldW * fieldH
+    std::vector<float> fieldDy;     // size fieldW * fieldH
 };
+
+struct TracedRulingCurve {
+    float meanCoord = 0.0f;
+    std::vector<float> offsets;
+    std::vector<uint8_t> valid;
+    float strength = 0.0f;
+};
+
+inline float sampleRulingField(const std::vector<float>& arr, int w, int h, float u, float v) {
+    if (w < 2 || h < 2 || static_cast<int>(arr.size()) < w * h) return 0.0f;
+    float gx = clampf(u, 0.0f, 1.0f) * static_cast<float>(w - 1);
+    float gy = clampf(v, 0.0f, 1.0f) * static_cast<float>(h - 1);
+    int x0 = std::max(0, std::min(w - 2, static_cast<int>(gx)));
+    int y0 = std::max(0, std::min(h - 2, static_cast<int>(gy)));
+    float fx = gx - static_cast<float>(x0);
+    float fy = gy - static_cast<float>(y0);
+    int r0 = y0 * w;
+    int r1 = (y0 + 1) * w;
+    float t = arr[r0 + x0] + (arr[r0 + x0 + 1] - arr[r0 + x0]) * fx;
+    float b = arr[r1 + x0] + (arr[r1 + x0 + 1] - arr[r1 + x0]) * fx;
+    return t + (b - t) * fy;
+}
+
+float estimatePreviewNoiseSigmaCpp(const std::vector<float>& luma, int width, int height) {
+    if (width < 20 || height < 20 || static_cast<int>(luma.size()) < width * height) return 2.0f;
+    int stepY = std::max(2, height / 64);
+    int stepX = std::max(2, width / 64);
+    float minL = 255.0f, maxL = 0.0f;
+    for (int sy = 2; sy < height - 2; sy += stepY * 2) {
+        int rOff = sy * width;
+        for (int sx = 2; sx < width - 2; sx += stepX * 2) {
+            float v = luma[rOff + sx];
+            if (v < minL) minL = v;
+            if (v > maxL) maxL = v;
+        }
+    }
+    float rawSpan = maxL - minL;
+    float span = std::max(12.0f, rawSpan);
+    float inkFloor = (rawSpan < 16.0f) ? (minL - 1.0f) : (minL + span * 0.25f);
+    float flatGradCap = std::max(8.0f, span * 0.14f);
+
+    std::vector<float> residuals;
+    residuals.reserve(((height / stepY) + 1) * ((width / stepX) + 1));
+    for (int y = 2; y < height - 2; y += stepY) {
+        int rPrev = (y - 1) * width;
+        int rCur = y * width;
+        int rNext = (y + 1) * width;
+        for (int x = 2; x < width - 2; x += stepX) {
+            float c = luma[rCur + x];
+            if (c >= inkFloor) {
+                float gx = std::fabs(luma[rCur + x + 1] - luma[rCur + x - 1]);
+                float gy = std::fabs(luma[rNext + x] - luma[rPrev + x]);
+                if (gx <= flatGradCap && gy <= flatGradCap) {
+                    float lap = std::fabs(
+                        4.0f * c -
+                        2.0f * (luma[rPrev + x] + luma[rNext + x] + luma[rCur + x - 1] + luma[rCur + x + 1]) +
+                        (luma[rPrev + x - 1] + luma[rPrev + x + 1] + luma[rNext + x - 1] + luma[rNext + x + 1])
+                    ) / 6.0f;
+                    residuals.push_back(lap);
+                }
+            }
+        }
+    }
+    if (residuals.size() < 16) return 2.0f;
+    size_t mid = residuals.size() / 2;
+    std::nth_element(residuals.begin(), residuals.begin() + mid, residuals.end());
+    return clampf(residuals[mid] * 1.65f, 0.8f, 18.0f);
+}
+
+void fillAndSmoothRulingCurve(std::vector<float>& offsets, std::vector<uint8_t>& valid) {
+    int n = static_cast<int>(offsets.size());
+    int firstValid = -1, lastValid = -1;
+    for (int i = 0; i < n; ++i) {
+        if (valid[i]) {
+            if (firstValid == -1) firstValid = i;
+            lastValid = i;
+        }
+    }
+    if (firstValid == -1) return;
+    for (int i = 0; i < firstValid; ++i) {
+        offsets[i] = offsets[firstValid];
+        valid[i] = 1;
+    }
+    for (int i = lastValid + 1; i < n; ++i) {
+        offsets[i] = offsets[lastValid];
+        valid[i] = 1;
+    }
+    int prev = firstValid;
+    for (int i = firstValid + 1; i <= lastValid; ++i) {
+        if (valid[i]) {
+            if (i - prev > 1) {
+                float a = offsets[prev];
+                float b = offsets[i];
+                float span = static_cast<float>(i - prev);
+                for (int k = prev + 1; k < i; ++k) {
+                    offsets[k] = a + (b - a) * (static_cast<float>(k - prev) / span);
+                    valid[k] = 1;
+                }
+            }
+            prev = i;
+        }
+    }
+    std::vector<float> tmp(n);
+    for (int pass = 0; pass < 2; ++pass) {
+        tmp = offsets;
+        for (int i = 1; i < n - 1; ++i) {
+            offsets[i] = tmp[i - 1] * 0.22f + tmp[i] * 0.56f + tmp[i + 1] * 0.22f;
+        }
+    }
+}
+
+std::vector<TracedRulingCurve> filterCoherentRulingCurves(std::vector<TracedRulingCurve> curves) {
+    if (curves.size() < 3) return curves;
+    int n = static_cast<int>(curves[0].offsets.size());
+    std::vector<float> median(n, 0.0f);
+    std::vector<float> buf(curves.size(), 0.0f);
+    size_t mid = curves.size() / 2;
+    for (int i = 0; i < n; ++i) {
+        for (size_t k = 0; k < curves.size(); ++k) buf[k] = curves[k].offsets[i];
+        std::nth_element(buf.begin(), buf.begin() + mid, buf.end());
+        median[i] = buf[mid];
+    }
+    std::vector<TracedRulingCurve> out;
+    out.reserve(curves.size());
+    for (auto& c : curves) {
+        float sumDiff = 0.0f;
+        for (int i = 0; i < n; ++i) sumDiff += std::fabs(c.offsets[i] - median[i]);
+        if (sumDiff / std::max(1, n) <= 0.024f) {
+            out.push_back(std::move(c));
+        }
+    }
+    return out;
+}
+
+float rulingCurveMaxAbs(const TracedRulingCurve& c) {
+    float m = 0.0f;
+    for (size_t i = 0; i < c.offsets.size(); ++i) {
+        if (c.valid[i]) {
+            float a = std::fabs(c.offsets[i]);
+            if (a > m) m = a;
+        }
+    }
+    return m;
+}
+
+std::vector<TracedRulingCurve> traceHorizontalRulingCurvesCpp(
+    const std::vector<float>& hResp,
+    int width,
+    int height,
+    int nCols,
+    float maxShiftFrac
+) {
+    int marginX = std::max(3, static_cast<int>(width * 0.04f + 0.5f));
+    int availW = std::max(16, width - marginX * 2);
+    float colW = static_cast<float>(availW) / nCols;
+
+    std::vector<std::vector<float>> strips(nCols, std::vector<float>(height, 0.0f));
+    std::vector<float> sm(height, 0.0f);
+    for (int c = 0; c < nCols; ++c) {
+        int x0 = std::max(1, std::min(width - 2, static_cast<int>(marginX + c * colW)));
+        int x1 = std::max(x0 + 1, std::min(width - 1, static_cast<int>(marginX + (c + 1) * colW)));
+        float invW = 1.0f / std::max(1, x1 - x0);
+        for (int y = 2; y < height - 2; ++y) {
+            float sum = 0.0f;
+            int rOff = y * width;
+            for (int x = x0; x < x1; ++x) sum += hResp[rOff + x];
+            strips[c][y] = sum * invW;
+        }
+        for (int pass = 0; pass < 3; ++pass) {
+            sm = strips[c];
+            for (int y = 2; y < height - 2; ++y) {
+                strips[c][y] = sm[y - 1] * 0.25f + sm[y] * 0.5f + sm[y + 1] * 0.25f;
+            }
+        }
+    }
+
+    int midC = nCols / 2;
+    std::vector<float> seedProfile(height, 0.0f);
+    float maxSeed = 0.0f;
+    for (int y = 2; y < height - 2; ++y) {
+        float v = (strips[std::max(0, midC - 1)][y] + strips[midC][y] + strips[std::min(nCols - 1, midC + 1)][y]) / 3.0f;
+        seedProfile[y] = v;
+        if (v > maxSeed) maxSeed = v;
+    }
+    if (maxSeed < 12.0f) return {};
+
+    int minGap = std::max(6, static_cast<int>(height * 0.045f + 0.5f));
+    float peakFloor = std::max(10.0f, maxSeed * 0.20f);
+    std::vector<std::pair<int, float>> candYs;
+    for (int y = 3; y < height - 3; ++y) {
+        float v = seedProfile[y];
+        if (v >= peakFloor && v >= seedProfile[y - 1] && v >= seedProfile[y + 1]) {
+            candYs.push_back({y, v});
+        }
+    }
+    std::sort(candYs.begin(), candYs.end(), [](const std::pair<int, float>& a, const std::pair<int, float>& b) {
+        return a.second > b.second;
+    });
+
+    std::vector<int> chosenSeeds;
+    for (const auto& p : candYs) {
+        if (chosenSeeds.size() >= 14) break;
+        bool tooClose = false;
+        for (int s : chosenSeeds) {
+            int diff = s - p.first;
+            if (diff < 0) diff = -diff;
+            if (diff < minGap) { tooClose = true; break; }
+        }
+        if (!tooClose) chosenSeeds.push_back(p.first);
+    }
+    if (chosenSeeds.empty()) return {};
+
+    int maxStep = std::max(3, std::min(10, static_cast<int>(height * 0.028f + 0.5f)));
+    int minReqValid = static_cast<int>(nCols * 0.62f + 0.5f);
+    std::vector<TracedRulingCurve> rawCurves;
+
+    for (int seedY : chosenSeeds) {
+        std::vector<float> ys(nCols, 0.0f);
+        std::vector<uint8_t> valid(nCols, 0);
+        std::vector<float> strengths(nCols, 0.0f);
+        ys[midC] = static_cast<float>(seedY);
+        valid[midC] = 1;
+        strengths[midC] = seedProfile[seedY];
+        float trackFloor = std::max(6.0f, seedProfile[seedY] * 0.26f);
+
+        auto followDir = [&](int dir) {
+            float curY = static_cast<float>(seedY);
+            int missed = 0;
+            for (int c = midC + dir; c >= 0 && c < nCols; c += dir) {
+                int yc = std::max(2, std::min(height - 3, static_cast<int>(curY + 0.5f)));
+                int yLo = std::max(2, yc - maxStep);
+                int yHi = std::min(height - 3, yc + maxStep);
+                int bestY = yc;
+                float bestV = -1.0f;
+                for (int yy = yLo; yy <= yHi; ++yy) {
+                    float d = std::fabs(static_cast<float>(yy) - curY);
+                    float sc = strips[c][yy] * (1.0f - 0.03f * d);
+                    if (sc > bestV) {
+                        bestV = sc;
+                        bestY = yy;
+                    }
+                }
+                float rawBest = strips[c][bestY];
+                if (rawBest >= trackFloor) {
+                    float wSum = 0.0f;
+                    float wySum = 0.0f;
+                    int cyLo = std::max(1, bestY - 2);
+                    int cyHi = std::min(height - 2, bestY + 2);
+                    for (int yy = cyLo; yy <= cyHi; ++yy) {
+                        float w = strips[c][yy];
+                        wSum += w;
+                        wySum += w * static_cast<float>(yy);
+                    }
+                    float refined = (wSum > 1e-4f)
+                        ? clampf(wySum / wSum, 1.0f, static_cast<float>(height - 2))
+                        : static_cast<float>(bestY);
+                    ys[c] = refined;
+                    valid[c] = 1;
+                    strengths[c] = rawBest;
+                    curY = refined;
+                    missed = 0;
+                } else {
+                    ys[c] = curY;
+                    missed++;
+                    if (missed > 2) break;
+                }
+            }
+        };
+
+        followDir(1);
+        followDir(-1);
+
+        std::vector<float> vals;
+        vals.reserve(nCols);
+        for (int c = 0; c < nCols; ++c) if (valid[c]) vals.push_back(ys[c]);
+        if (static_cast<int>(vals.size()) < minReqValid) continue;
+
+        size_t medIdx = vals.size() / 2;
+        std::nth_element(vals.begin(), vals.begin() + medIdx, vals.end());
+        float targetY = vals[medIdx];
+
+        std::vector<float> offsets(nCols, 0.0f);
+        float maxDevPx = 0.0f;
+        float avgStr = 0.0f;
+        int validUsed = 0;
+        bool exceededLimit = false;
+        for (int c = 0; c < nCols; ++c) {
+            if (valid[c]) {
+                float devPx = std::fabs(ys[c] - targetY);
+                if (devPx > maxDevPx) maxDevPx = devPx;
+                float dy = (ys[c] - targetY) / static_cast<float>(height);
+                if (std::fabs(dy) > maxShiftFrac) {
+                    valid[c] = 0;
+                    exceededLimit = true;
+                    continue;
+                }
+                offsets[c] = dy;
+                avgStr += strengths[c];
+                validUsed++;
+            }
+        }
+        if (exceededLimit || (maxDevPx / static_cast<float>(height)) > maxShiftFrac || validUsed < minReqValid) continue;
+        avgStr /= std::max(1, validUsed);
+
+        fillAndSmoothRulingCurve(offsets, valid);
+        rawCurves.push_back({
+            clampf(targetY / static_cast<float>(height), 0.01f, 0.99f),
+            std::move(offsets),
+            std::move(valid),
+            avgStr
+        });
+    }
+
+    if (rawCurves.empty()) return {};
+    std::sort(rawCurves.begin(), rawCurves.end(), [](const TracedRulingCurve& a, const TracedRulingCurve& b) {
+        return a.meanCoord < b.meanCoord;
+    });
+    return filterCoherentRulingCurves(std::move(rawCurves));
+}
+
+std::vector<TracedRulingCurve> traceVerticalRulingCurvesCpp(
+    const std::vector<float>& vResp,
+    int width,
+    int height,
+    int nRows,
+    float maxShiftFrac
+) {
+    int marginY = std::max(3, static_cast<int>(height * 0.04f + 0.5f));
+    int availH = std::max(16, height - marginY * 2);
+    float rowH = static_cast<float>(availH) / nRows;
+
+    std::vector<std::vector<float>> strips(nRows, std::vector<float>(width, 0.0f));
+    std::vector<float> sm(width, 0.0f);
+    for (int r = 0; r < nRows; ++r) {
+        int y0 = std::max(1, std::min(height - 2, static_cast<int>(marginY + r * rowH)));
+        int y1 = std::max(y0 + 1, std::min(height - 1, static_cast<int>(marginY + (r + 1) * rowH)));
+        float invH = 1.0f / std::max(1, y1 - y0);
+        for (int x = 2; x < width - 2; ++x) {
+            float sum = 0.0f;
+            for (int y = y0; y < y1; ++y) sum += vResp[y * width + x];
+            strips[r][x] = sum * invH;
+        }
+        for (int pass = 0; pass < 3; ++pass) {
+            sm = strips[r];
+            for (int x = 2; x < width - 2; ++x) {
+                strips[r][x] = sm[x - 1] * 0.25f + sm[x] * 0.5f + sm[x + 1] * 0.25f;
+            }
+        }
+    }
+
+    int midR = nRows / 2;
+    std::vector<float> seedProfile(width, 0.0f);
+    float maxSeed = 0.0f;
+    for (int x = 2; x < width - 2; ++x) {
+        float v = (strips[std::max(0, midR - 1)][x] + strips[midR][x] + strips[std::min(nRows - 1, midR + 1)][x]) / 3.0f;
+        seedProfile[x] = v;
+        if (v > maxSeed) maxSeed = v;
+    }
+    if (maxSeed < 14.0f) return {};
+
+    int minGap = std::max(6, static_cast<int>(width * 0.05f + 0.5f));
+    float peakFloor = std::max(12.0f, maxSeed * 0.24f);
+    std::vector<std::pair<int, float>> candXs;
+    for (int x = 3; x < width - 3; ++x) {
+        float v = seedProfile[x];
+        if (v >= peakFloor && v >= seedProfile[x - 1] && v >= seedProfile[x + 1]) {
+            candXs.push_back({x, v});
+        }
+    }
+    std::sort(candXs.begin(), candXs.end(), [](const std::pair<int, float>& a, const std::pair<int, float>& b) {
+        return a.second > b.second;
+    });
+
+    std::vector<int> chosenSeeds;
+    for (const auto& p : candXs) {
+        if (chosenSeeds.size() >= 10) break;
+        bool tooClose = false;
+        for (int s : chosenSeeds) {
+            int diff = s - p.first;
+            if (diff < 0) diff = -diff;
+            if (diff < minGap) { tooClose = true; break; }
+        }
+        if (!tooClose) chosenSeeds.push_back(p.first);
+    }
+    if (chosenSeeds.empty()) return {};
+
+    int maxStep = std::max(3, std::min(9, static_cast<int>(width * 0.025f + 0.5f)));
+    int minReqValid = static_cast<int>(nRows * 0.60f + 0.5f);
+    std::vector<TracedRulingCurve> rawCurves;
+
+    for (int seedX : chosenSeeds) {
+        std::vector<float> xs(nRows, 0.0f);
+        std::vector<uint8_t> valid(nRows, 0);
+        std::vector<float> strengths(nRows, 0.0f);
+        xs[midR] = static_cast<float>(seedX);
+        valid[midR] = 1;
+        strengths[midR] = seedProfile[seedX];
+        float trackFloor = std::max(7.0f, seedProfile[seedX] * 0.28f);
+
+        auto followDir = [&](int dir) {
+            float curX = static_cast<float>(seedX);
+            int missed = 0;
+            for (int r = midR + dir; r >= 0 && r < nRows; r += dir) {
+                int xc = std::max(2, std::min(width - 3, static_cast<int>(curX + 0.5f)));
+                int xLo = std::max(2, xc - maxStep);
+                int xHi = std::min(width - 3, xc + maxStep);
+                int bestX = xc;
+                float bestV = -1.0f;
+                for (int xx = xLo; xx <= xHi; ++xx) {
+                    float d = std::fabs(static_cast<float>(xx) - curX);
+                    float sc = strips[r][xx] * (1.0f - 0.03f * d);
+                    if (sc > bestV) {
+                        bestV = sc;
+                        bestX = xx;
+                    }
+                }
+                float rawBest = strips[r][bestX];
+                if (rawBest >= trackFloor) {
+                    float wSum = 0.0f;
+                    float wxSum = 0.0f;
+                    int cxLo = std::max(1, bestX - 2);
+                    int cxHi = std::min(width - 2, bestX + 2);
+                    for (int xx = cxLo; xx <= cxHi; ++xx) {
+                        float w = strips[r][xx];
+                        wSum += w;
+                        wxSum += w * static_cast<float>(xx);
+                    }
+                    float refined = (wSum > 1e-4f)
+                        ? clampf(wxSum / wSum, 1.0f, static_cast<float>(width - 2))
+                        : static_cast<float>(bestX);
+                    xs[r] = refined;
+                    valid[r] = 1;
+                    strengths[r] = rawBest;
+                    curX = refined;
+                    missed = 0;
+                } else {
+                    xs[r] = curX;
+                    missed++;
+                    if (missed > 2) break;
+                }
+            }
+        };
+
+        followDir(1);
+        followDir(-1);
+
+        std::vector<float> vals;
+        vals.reserve(nRows);
+        for (int r = 0; r < nRows; ++r) if (valid[r]) vals.push_back(xs[r]);
+        if (static_cast<int>(vals.size()) < minReqValid) continue;
+
+        size_t medIdx = vals.size() / 2;
+        std::nth_element(vals.begin(), vals.begin() + medIdx, vals.end());
+        float targetX = vals[medIdx];
+
+        std::vector<float> offsets(nRows, 0.0f);
+        float maxDevPx = 0.0f;
+        float avgStr = 0.0f;
+        int validUsed = 0;
+        bool exceededLimit = false;
+        for (int r = 0; r < nRows; ++r) {
+            if (valid[r]) {
+                float devPx = std::fabs(xs[r] - targetX);
+                if (devPx > maxDevPx) maxDevPx = devPx;
+                float dx = (xs[r] - targetX) / static_cast<float>(width);
+                if (std::fabs(dx) > maxShiftFrac) {
+                    valid[r] = 0;
+                    exceededLimit = true;
+                    continue;
+                }
+                offsets[r] = dx;
+                avgStr += strengths[r];
+                validUsed++;
+            }
+        }
+        if (exceededLimit || (maxDevPx / static_cast<float>(width)) > maxShiftFrac || validUsed < minReqValid) continue;
+        avgStr /= std::max(1, validUsed);
+
+        fillAndSmoothRulingCurve(offsets, valid);
+        rawCurves.push_back({
+            clampf(targetX / static_cast<float>(width), 0.01f, 0.99f),
+            std::move(offsets),
+            std::move(valid),
+            avgStr
+        });
+    }
+
+    if (rawCurves.empty()) return {};
+    std::sort(rawCurves.begin(), rawCurves.end(), [](const TracedRulingCurve& a, const TracedRulingCurve& b) {
+        return a.meanCoord < b.meanCoord;
+    });
+    return filterCoherentRulingCurves(std::move(rawCurves));
+}
+
+void enforceMonotonicRulingFieldCpp(std::vector<float>& dx, std::vector<float>& dy, int w, int h) {
+    if (h >= 2) {
+        float maxDv = std::max(0.008f, 0.45f / static_cast<float>(h - 1));
+        for (int x = 0; x < w; ++x) {
+            for (int y = 1; y < h; ++y) {
+                float prev = dy[(y - 1) * w + x];
+                float cur = dy[y * w + x];
+                float diff = cur - prev;
+                if (std::fabs(diff) > maxDv) {
+                    dy[y * w + x] = prev + clampf(diff, -maxDv, maxDv);
+                }
+            }
+        }
+    }
+    if (w >= 2) {
+        float maxDu = std::max(0.008f, 0.45f / static_cast<float>(w - 1));
+        for (int y = 0; y < h; ++y) {
+            int row = y * w;
+            for (int x = 1; x < w; ++x) {
+                float prev = dx[row + x - 1];
+                float cur = dx[row + x];
+                float diff = cur - prev;
+                if (std::fabs(diff) > maxDu) {
+                    dx[row + x] = prev + clampf(diff, -maxDu, maxDu);
+                }
+            }
+        }
+    }
+}
+
+bool buildRulingSurfaceCpp(
+    const std::vector<float>& lum,
+    const std::vector<float>& rCh,
+    const std::vector<float>& gCh,
+    const std::vector<float>& bCh,
+    int width,
+    int height,
+    float maxShiftFrac,
+    bool enableH,
+    bool enableV,
+    int outW,
+    int outH,
+    std::vector<float>& outDx,
+    std::vector<float>& outDy,
+    bool& hasHCurves,
+    bool& hasVCurves
+) {
+    outDx.assign(outW * outH, 0.0f);
+    outDy.assign(outW * outH, 0.0f);
+    hasHCurves = false;
+    hasVCurves = false;
+    if (width < 80 || height < 80) return false;
+
+    float noiseSigma = estimatePreviewNoiseSigmaCpp(lum, width, height);
+    float gradFloor = std::max(7.0f, noiseSigma * 2.4f);
+
+    std::vector<float> hResp(width * height, 0.0f);
+    std::vector<float> vResp(width * height, 0.0f);
+    for (int y = 1; y < height - 1; ++y) {
+        int rUp = (y - 1) * width;
+        int rCur = y * width;
+        int rDn = (y + 1) * width;
+        for (int x = 1; x < width - 1; ++x) {
+            float dyL = std::fabs(lum[rDn + x] - lum[rUp + x]);
+            float dyC = (std::fabs(rCh[rDn + x] - rCh[rUp + x]) +
+                         std::fabs(gCh[rDn + x] - gCh[rUp + x]) +
+                         std::fabs(bCh[rDn + x] - bCh[rUp + x])) * 0.35f;
+            float dxL = std::fabs(lum[rCur + x + 1] - lum[rCur + x - 1]);
+            float dxC = (std::fabs(rCh[rCur + x + 1] - rCh[rCur + x - 1]) +
+                         std::fabs(gCh[rCur + x + 1] - gCh[rCur + x - 1]) +
+                         std::fabs(bCh[rCur + x + 1] - bCh[rCur + x - 1])) * 0.35f;
+            float gv = std::max(dyL, dyC);
+            float gh = std::max(dxL, dxC);
+            if (gv > gradFloor && gv >= gh * 0.65f) {
+                hResp[rCur + x] = std::min(140.0f, gv - gradFloor);
+            }
+            if (gh > gradFloor && gh >= gv * 0.65f) {
+                vResp[rCur + x] = std::min(140.0f, gh - gradFloor);
+            }
+        }
+    }
+
+    std::vector<TracedRulingCurve> hCurves = enableH
+        ? traceHorizontalRulingCurvesCpp(hResp, width, height, outW, maxShiftFrac)
+        : std::vector<TracedRulingCurve>{};
+    std::vector<TracedRulingCurve> vCurves = enableV
+        ? traceVerticalRulingCurvesCpp(vResp, width, height, outH, maxShiftFrac * 0.85f)
+        : std::vector<TracedRulingCurve>{};
+
+    float hMaxWave = 0.0f;
+    for (const auto& c : hCurves) hMaxWave = std::max(hMaxWave, rulingCurveMaxAbs(c));
+    float vMaxWave = 0.0f;
+    for (const auto& c : vCurves) vMaxWave = std::max(vMaxWave, rulingCurveMaxAbs(c));
+
+    hasHCurves = !hCurves.empty() && hMaxWave >= 0.0040f;
+    hasVCurves = !vCurves.empty() && vMaxWave >= 0.0045f;
+    if (!hasHCurves && !hasVCurves) return false;
+
+    if (hasHCurves) {
+        for (int gy = 0; gy < outH; ++gy) {
+            float v = static_cast<float>(gy) / std::max(1, outH - 1);
+            int row = gy * outW;
+            if (v <= hCurves.front().meanCoord) {
+                for (int gx = 0; gx < outW; ++gx) outDy[row + gx] = clampf(hCurves.front().offsets[gx], -maxShiftFrac, maxShiftFrac);
+            } else if (v >= hCurves.back().meanCoord) {
+                for (int gx = 0; gx < outW; ++gx) outDy[row + gx] = clampf(hCurves.back().offsets[gx], -maxShiftFrac, maxShiftFrac);
+            } else {
+                size_t lo = 0;
+                for (size_t k = 0; k + 1 < hCurves.size(); ++k) {
+                    if (v >= hCurves[k].meanCoord && v <= hCurves[k + 1].meanCoord) {
+                        lo = k;
+                        break;
+                    }
+                }
+                const auto& a = hCurves[lo];
+                const auto& b = hCurves[lo + 1];
+                float t = clampf((v - a.meanCoord) / std::max(1e-4f, b.meanCoord - a.meanCoord), 0.0f, 1.0f);
+                float s = t * t * (3.0f - 2.0f * t);
+                for (int gx = 0; gx < outW; ++gx) {
+                    outDy[row + gx] = clampf(a.offsets[gx] + (b.offsets[gx] - a.offsets[gx]) * s, -maxShiftFrac, maxShiftFrac);
+                }
+            }
+        }
+    }
+
+    if (hasVCurves) {
+        float maxDx = maxShiftFrac * 0.85f;
+        for (int gx = 0; gx < outW; ++gx) {
+            float u = static_cast<float>(gx) / std::max(1, outW - 1);
+            if (u <= vCurves.front().meanCoord) {
+                for (int gy = 0; gy < outH; ++gy) outDx[gy * outW + gx] = clampf(vCurves.front().offsets[gy], -maxDx, maxDx);
+            } else if (u >= vCurves.back().meanCoord) {
+                for (int gy = 0; gy < outH; ++gy) outDx[gy * outW + gx] = clampf(vCurves.back().offsets[gy], -maxDx, maxDx);
+            } else {
+                size_t lo = 0;
+                for (size_t k = 0; k + 1 < vCurves.size(); ++k) {
+                    if (u >= vCurves[k].meanCoord && u <= vCurves[k + 1].meanCoord) {
+                        lo = k;
+                        break;
+                    }
+                }
+                const auto& a = vCurves[lo];
+                const auto& b = vCurves[lo + 1];
+                float t = clampf((u - a.meanCoord) / std::max(1e-4f, b.meanCoord - a.meanCoord), 0.0f, 1.0f);
+                float s = t * t * (3.0f - 2.0f * t);
+                for (int gy = 0; gy < outH; ++gy) {
+                    outDx[gy * outW + gx] = clampf(a.offsets[gy] + (b.offsets[gy] - a.offsets[gy]) * s, -maxDx, maxDx);
+                }
+            }
+        }
+    }
+
+    enforceMonotonicRulingFieldCpp(outDx, outDy, outW, outH);
+    return true;
+}
 
 DewarpGrid estimateFlatbedDeskewAndDewarp(
     const uint8_t* srcBytes,
@@ -868,6 +1523,9 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
     const bool anyCurveActive = topN.active || botN.active || leftN.active || rightN.active;
 
     std::vector<float> subGray(pw * ph, 255.0f);
+    std::vector<float> subR(pw * ph, 255.0f);
+    std::vector<float> subG(pw * ph, 255.0f);
+    std::vector<float> subB(pw * ph, 255.0f);
     for (int y = 0; y < ph; ++y) {
         float v = static_cast<float>(y) / std::max(1, ph - 1);
         float syV = v * v * (3.0f - 2.0f * v);
@@ -899,12 +1557,19 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
             }
             if (mapped.x < 0.005f || mapped.x > 0.995f || mapped.y < 0.005f || mapped.y > 0.995f) {
                 subGray[y * pw + x] = 255.0f;
+                subR[y * pw + x] = 255.0f;
+                subG[y * pw + x] = 255.0f;
+                subB[y * pw + x] = 255.0f;
                 continue;
             }
             int sx = std::max(0, std::min(sw - 1, static_cast<int>(mapped.x * (sw - 1) + 0.5f)));
             int sy = std::max(0, std::min(sh - 1, static_cast<int>(mapped.y * (sh - 1) + 0.5f)));
             const uint8_t* p = srcBytes + sy * stride + sx * 4;
-            subGray[y * pw + x] = 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2];
+            int pIdx = y * pw + x;
+            subR[pIdx] = p[0];
+            subG[pIdx] = p[1];
+            subB[pIdx] = p[2];
+            subGray[pIdx] = 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2];
         }
     }
 
@@ -1224,7 +1889,38 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
         if (std::fabs(archC2) < 0.006f) archC2 = 0.012f;
     }
 
-    bool shouldActivateDewarp = (std::fabs(rollAmp) >= 0.004f) ||
+    // Step 8.5: Continuous RGB+luma border/ruling curve surface (works EVEN on ruled receipts with vertical borders!)
+    const int rulingOutW = 19;
+    const int rulingOutH = 15;
+    float rulingMaxShift = (dewarpMode == 1) ? 0.072f : ((dewarpMode == 2) ? 0.065f : 0.062f);
+    bool rulingEnableH = true;
+    bool rulingEnableV = (dewarpMode != 2);
+    std::vector<float> rulingDx, rulingDy;
+    bool hasRulingH = false, hasRulingV = false;
+    bool hasRulingField = buildRulingSurfaceCpp(
+        subGray, subR, subG, subB, pw, ph,
+        rulingMaxShift, rulingEnableH, rulingEnableV,
+        rulingOutW, rulingOutH,
+        rulingDx, rulingDy, hasRulingH, hasRulingV
+    );
+
+    // Avoid double-tilting or double-arching when continuous ruling surface already levels borders non-linearly
+    if (hasRulingField && hasRulingH) {
+        bandDeg[0] = 0.0f;
+        bandDeg[1] = 0.0f;
+        bandDeg[2] = 0.0f;
+        anyBandTilted = false;
+        archC2 = 0.0f;
+        if (!clearPhysicalCurl && dewarpMode != 1) {
+            rollAmp = 0.0f;
+        }
+    }
+    if (hasRulingField && hasRulingV && !clearPhysicalCurl && dewarpMode != 1) {
+        rollAmp = 0.0f;
+    }
+
+    bool shouldActivateDewarp = hasRulingField ||
+                                (std::fabs(rollAmp) >= 0.004f) ||
                                 (std::fabs(archC2) >= 0.004f) ||
                                 anyBandTilted ||
                                 (dewarpMode == 1) ||
@@ -1238,6 +1934,13 @@ DewarpGrid estimateFlatbedDeskewAndDewarp(
     grid.active = true;
     grid.rollAmp = rollAmp;
     grid.archC2 = archC2;
+    if (hasRulingField) {
+        grid.hasRulingField = true;
+        grid.fieldW = rulingOutW;
+        grid.fieldH = rulingOutH;
+        grid.fieldDx = std::move(rulingDx);
+        grid.fieldDy = std::move(rulingDy);
+    }
 
     // Step 9: Precompute 1D vector LUTs for single-pass Stage 1 bicubic warp
     grid.deltaU.resize(dw);
@@ -2860,8 +3563,20 @@ Java_shree_lumenscan_nativebridge_NativeScannerEngine_nativeWarpAndFilter(
                 float uDewarp = ux;
                 float vDewarp = vy;
                 if (dewarpGrid.active) {
-                    uDewarp = clampf(ux + dewarpGrid.deltaU[x], 0.0f, 1.0f);
-                    vDewarp = clampf(vy + tanBandY * dewarpGrid.uRel[x] + dewarpGrid.archV[x], 0.0f, 1.0f);
+                    if (dewarpGrid.hasRulingField) {
+                        float rDx = sampleRulingField(dewarpGrid.fieldDx, dewarpGrid.fieldW, dewarpGrid.fieldH, ux, vy);
+                        float rDy = sampleRulingField(dewarpGrid.fieldDy, dewarpGrid.fieldW, dewarpGrid.fieldH, ux, vy);
+                        uDewarp = ux + dewarpGrid.deltaU[x] + rDx;
+                        vDewarp = vy + tanBandY * dewarpGrid.uRel[x] + dewarpGrid.archV[x] + rDy;
+                        if (uDewarp < 0.0f || uDewarp > 1.0f || vDewarp < 0.0f || vDewarp > 1.0f) {
+                            outOfFrameMask[idx] = 1;
+                            localOut = true;
+                            continue;
+                        }
+                    } else {
+                        uDewarp = clampf(ux + dewarpGrid.deltaU[x], 0.0f, 1.0f);
+                        vDewarp = clampf(vy + tanBandY * dewarpGrid.uRel[x] + dewarpGrid.archV[x], 0.0f, 1.0f);
+                    }
                 }
 
                 Pt mapped;
