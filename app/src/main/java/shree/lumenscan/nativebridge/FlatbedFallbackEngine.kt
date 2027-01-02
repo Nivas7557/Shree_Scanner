@@ -535,17 +535,15 @@ internal object FlatbedFallbackEngine {
         val br = corners[2]
         val bl = corners[3]
 
-        val topW = hypot((tr.x - tl.x) * sw, (tr.y - tl.y) * sh)
-        val botW = hypot((br.x - bl.x) * sw, (br.y - bl.y) * sh)
-        val leftH = hypot((bl.x - tl.x) * sw, (bl.y - tl.y) * sh)
-        val rightH = hypot((br.x - tr.x) * sw, (br.y - tr.y) * sh)
-
-        var outW = max(320, ((topW + botW) * 0.5f).roundToInt())
-        var outH = max(320, ((leftH + rightH) * 0.5f).roundToInt())
-        val safeMaxDim = maxOutputDim.coerceIn(160, 2600)
-        val scale = min(1f, safeMaxDim.toFloat() / max(outW, outH))
-        outW = max(160, (outW * scale).roundToInt())
-        outH = max(160, (outH * scale).roundToInt())
+        val (outW, outH) = MicroDewarpField.estimateMetricOutputSize(
+            tlX = tl.x, tlY = tl.y,
+            trX = tr.x, trY = tr.y,
+            brX = br.x, brY = br.y,
+            blX = bl.x, blY = bl.y,
+            srcWidth = sw.toFloat(),
+            srcHeight = sh.toFloat(),
+            maxOutputDim = maxOutputDim.coerceIn(160, 2600)
+        )
 
         val dstPixels = warpRegionToPixels(
             source = source,
@@ -823,10 +821,10 @@ internal object FlatbedFallbackEngine {
                             vF = 0.5f + (baseV - 0.5f) * microField.sampleDepthScaleV(baseU)
                             // 3. Smooth C1 differential skew across bands (auto-disabled when ruling surface is active)
                             vF += microField.sampleBandSkewTan(baseV) * (baseU - 0.5f)
-                            // 4. Direct 2D ruling-curve & elastic wave surface correction
+                            // 4. Direct 2D ARAP mesh & elastic wave surface correction
                             uF += microField.sampleDx(baseU, baseV)
                             vF += microField.sampleDy(baseU, baseV)
-                            if (uF < -0.02f || uF > 1.02f || vF < -0.02f || vF > 1.02f) {
+                            if (uF < 0f || uF > 1f || vF < 0f || vF > 1f) {
                                 dstPixels[rowOffset + x] = Color.WHITE
                                 continue
                             }

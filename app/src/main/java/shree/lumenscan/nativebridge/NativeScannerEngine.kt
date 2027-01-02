@@ -930,16 +930,15 @@ object NativeScannerEngine {
             val br = safeMesh.corners[2]
             val bl = safeMesh.corners[3]
 
-            val topW = hypot((tr.x - tl.x) * sw, (tr.y - tl.y) * sh)
-            val botW = hypot((br.x - bl.x) * sw, (br.y - bl.y) * sh)
-            val leftH = hypot((bl.x - tl.x) * sw, (bl.y - tl.y) * sh)
-            val rightH = hypot((br.x - tr.x) * sw, (br.y - tr.y) * sh)
-
-            var outW = max(320, ((topW + botW) * 0.5f).roundToInt())
-            var outH = max(320, ((leftH + rightH) * 0.5f).roundToInt())
-            val scale = min(1.0f, safeOutDim.toFloat() / max(outW, outH))
-            outW = max(160, (outW * scale).roundToInt())
-            outH = max(160, (outH * scale).roundToInt())
+            val (outW, outH) = MicroDewarpField.estimateMetricOutputSize(
+                tlX = tl.x, tlY = tl.y,
+                trX = tr.x, trY = tr.y,
+                brX = br.x, brY = br.y,
+                blX = bl.x, blY = bl.y,
+                srcWidth = sw,
+                srcHeight = sh,
+                maxOutputDim = safeOutDim
+            )
 
             val topCtrl = packPoints(listOf(tl) + safeMesh.topPoints + listOf(tr))
             val rightCtrl = packPoints(listOf(tr) + safeMesh.rightPoints + listOf(br))

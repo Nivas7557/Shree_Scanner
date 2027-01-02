@@ -102,6 +102,124 @@ class MicroDewarpField private constructor(
         )
 
         /**
+         * #3: 3D Vanishing-Point Metric Aspect Ratio Recovery (Zhang / Zheng 3D Planar Quad Rectification).
+         * Recovers focal length f from orthogonal edge vanishing points when genuine perspective exists,
+         * solves projective corner scale factors [n2, n3, n4], and computes the true physical width/height
+         * aspect ratio of the document sheet without squishing tilted/foreshortened captures.
+         */
+        fun estimateMetricOutputSize(
+            tlX: Float, tlY: Float,
+            trX: Float, trY: Float,
+            brX: Float, brY: Float,
+            blX: Float, blY: Float,
+            srcWidth: Float,
+            srcHeight: Float,
+            maxOutputDim: Int
+        ): Pair<Int, Int> {
+            val sw = max(16f, srcWidth)
+            val sh = max(16f, srcHeight)
+            val topW = kotlin.math.hypot((trX - tlX) * sw, (trY - tlY) * sh)
+            val botW = kotlin.math.hypot((brX - blX) * sw, (brY - blY) * sh)
+            val leftH = kotlin.math.hypot((blX - tlX) * sw, (blY - tlY) * sh)
+            val rightH = kotlin.math.hypot((brX - trX) * sw, (brY - trY) * sh)
+
+            val avgW2D = max(1f, (topW + botW) * 0.5f)
+            val avgH2D = max(1f, (leftH + rightH) * 0.5f)
+            val aspect2D = avgW2D / avgH2D
+            var targetAspect = aspect2D
+
+            // Centered pixel coordinates (principal point at image center)
+            val cx = sw * 0.5f
+            val cy = sh * 0.5f
+            val x1 = tlX * sw - cx; val y1 = tlY * sh - cy
+            val x2 = trX * sw - cx; val y2 = trY * sh - cy
+            val x3 = brX * sw - cx; val y3 = brY * sh - cy
+            val x4 = blX * sw - cx; val y4 = blY * sh - cy
+
+            // Compute 2D edge lines & vanishing points via projective cross products
+            fun cross3(ax: Double, ay: Double, az: Double, bx: Double, by: Double, bz: Double): Triple<Double, Double, Double> =
+                Triple(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx)
+
+            val lTop = cross3(x1.toDouble(), y1.toDouble(), 1.0, x2.toDouble(), y2.toDouble(), 1.0)
+            val lBot = cross3(x4.toDouble(), y4.toDouble(), 1.0, x3.toDouble(), y3.toDouble(), 1.0)
+            val lLeft = cross3(x1.toDouble(), y1.toDouble(), 1.0, x4.toDouble(), y4.toDouble(), 1.0)
+            val lRight = cross3(x2.toDouble(), y2.toDouble(), 1.0, x3.toDouble(), y3.toDouble(), 1.0)
+
+            val vpX = cross3(lTop.first, lTop.second, lTop.third, lBot.first, lBot.second, lBot.third)
+            val vpY = cross3(lLeft.first, lLeft.second, lLeft.third, lRight.first, lRight.second, lRight.third)
+
+            val maxDim = max(sw, sh).toDouble()
+            var focal = 0.88 * kotlin.math.hypot(sw.toDouble(), sh.toDouble())
+            if (abs(vpX.third) > 1e-4 && abs(vpY.third) > 1e-4) {
+                val ux = vpX.first / vpX.third
+                val vx = vpX.second / vpX.third
+                val uy = vpY.first / vpY.third
+                val vy = vpY.second / vpY.third
+                val f2 = -(ux * uy + vx * vy)
+                val fMin2 = (0.40 * maxDim) * (0.40 * maxDim)
+                val fMax2 = (4.2 * maxDim) * (4.2 * maxDim)
+                if (f2 in fMin2..fMax2) {
+                    focal = sqrt(f2)
+                }
+            }
+
+            // Solve Zhang 3D planar quad consistency: [m2 | -m3 | m4] * [n2, n3, n4]^T = m1
+            fun dot3(ax: Double, ay: Double, az: Double, bx: Double, by: Double, bz: Double): Double =
+                ax * bx + ay * by + az * bz
+
+            val m1x = x1.toDouble(); val m1y = y1.toDouble(); val m1z = focal
+            val m2x = x2.toDouble(); val m2y = y2.toDouble(); val m2z = focal
+            val m3x = -x3.toDouble(); val m3y = -y3.toDouble(); val m3z = -focal
+            val m4x = x4.toDouble(); val m4y = y4.toDouble(); val m4z = focal
+
+            val c1x2 = cross3(m3x, m3y, m3z, m4x, m4y, m4z)
+            val det = dot3(m2x, m2y, m2z, c1x2.first, c1x2.second, c1x2.third)
+            if (abs(det) > 1e-3) {
+                val n2 = dot3(m1x, m1y, m1z, c1x2.first, c1x2.second, c1x2.third) / det
+                val rhsx2 = cross3(m1x, m1y, m1z, m4x, m4y, m4z)
+                val n3 = dot3(m2x, m2y, m2z, rhsx2.first, rhsx2.second, rhsx2.third) / det
+                val c1xRhs = cross3(m3x, m3y, m3z, m1x, m1y, m1z)
+                val n4 = dot3(m2x, m2y, m2z, c1xRhs.first, c1xRhs.second, c1xRhs.third) / det
+
+                if (n2 in 0.25..4.0 && n3 in 0.25..4.0 && n4 in 0.25..4.0) {
+                    val perspStrength = max(abs(n2 - 1.0), max(abs(n3 - 1.0), abs(n4 - 1.0)))
+                    if (perspStrength >= 0.025) {
+                        val ewX = n2 * m2x - m1x
+                        val ewY = n2 * m2y - m1y
+                        val ewZ = (n2 - 1.0) * focal
+                        val ehX = n4 * m4x - m1x
+                        val ehY = n4 * m4y - m1y
+                        val ehZ = (n4 - 1.0) * focal
+
+                        val lenW = sqrt(ewX * ewX + ewY * ewY + ewZ * ewZ)
+                        val lenH = sqrt(ehX * ehX + ehY * ehY + ehZ * ehZ)
+                        if (lenW > 1.0 && lenH > 1.0) {
+                            val metricAspect = (lenW / lenH).toFloat()
+                            val ratioDelta = (metricAspect / max(1e-4f, aspect2D)).coerceIn(0.68f, 1.46f)
+                            targetAspect = (aspect2D * ratioDelta).coerceIn(0.25f, 4.0f)
+                        }
+                    }
+                }
+            }
+
+            // Preserve pixel density while adapting output aspect ratio to recovered 3D sheet metric
+            val area = avgW2D * avgH2D
+            val metricW = sqrt(area * targetAspect)
+            val metricH = sqrt(area / max(1e-4f, targetAspect))
+            val longestRaw = max(avgW2D, avgH2D)
+            val longestMetric = max(metricW, metricH)
+            val crispBoost = if (longestMetric > 1f) (longestRaw / longestMetric).coerceIn(1.0f, 1.18f) else 1.0f
+
+            var outW = max(320, (metricW * crispBoost).roundToInt())
+            var outH = max(320, (metricH * crispBoost).roundToInt())
+            val safeMaxDim = maxOutputDim.coerceIn(160, 3000)
+            val scale = min(1.0f, safeMaxDim.toFloat() / max(outW, outH))
+            outW = max(160, (outW * scale).roundToInt())
+            outH = max(160, (outH * scale).roundToInt())
+            return outW to outH
+        }
+
+        /**
          * Estimates real image noise floor σ_n using the Immerkaer 3×3 Laplacian MAD operator
          * restricted to locally flat non-edge patches (zero hardcoded ISO assumptions).
          */
@@ -725,26 +843,11 @@ class MicroDewarpField private constructor(
                 }
             }
 
-            // Step 6: Direct Continuous Horizontal/Vertical Ruling & Border Curve Tracer (CamScanner-style wave flattening!)
-            // Traces actual printed borders, colored headers (via RGB chroma gradient), table dividers, and textline ridges
-            // across the full width/height so S-waves, dips, and bows straighten end-to-end — even on ruled forms!
-            val rulingGridW = 19
-            val rulingGridH = 15
-            val rulingResult = traceRulingCurveSurface(
-                lum = lum,
-                rCh = rCh,
-                gCh = gCh,
-                bCh = bCh,
-                width = width,
-                height = height,
-                noiseSigma = noiseSigma,
-                maxShiftFrac = maxShiftFrac.coerceAtLeast(0.062f),
-                enableHorizontal = enableHorizontal,
-                enableVertical = enableVertical,
-                outGridW = rulingGridW,
-                outGridH = rulingGridH
-            )
-
+            // Step 6: Direct Continuous Horizontal/Vertical Ruling & Border Curve Tracer + 2D ARAP Mesh Optimizer
+            // Traces actual printed borders, colored headers (via RGB chroma gradient), table dividers, and textline ridges,
+            // then solves a coupled 21x25 As-Rigid-As-Possible + Line-Straightness mesh energy problem across the full page.
+            val rulingGridW = 21
+            val rulingGridH = 25
             val totalConfident = confidentDyCount + confidentDxCount
             val hasElastic = totalConfident >= 6
             val dyGrid = if (hasElastic) solveElasticLattice(obsDy, confDy, gridW, gridH, maxShiftFrac) else FloatArray(gridW * gridH)
@@ -756,32 +859,38 @@ class MicroDewarpField private constructor(
             }
             val elasticActive = hasElastic && maxElasticDisp >= 0.0045f
 
+            val rulingMaxShift = maxShiftFrac.coerceAtLeast(0.062f)
+            val rulingResult = traceRulingCurveSurface(
+                lum = lum,
+                rCh = rCh,
+                gCh = gCh,
+                bCh = bCh,
+                ink = ink,
+                width = width,
+                height = height,
+                noiseSigma = noiseSigma,
+                maxShiftFrac = rulingMaxShift,
+                enableHorizontal = enableHorizontal,
+                enableVertical = enableVertical,
+                outGridW = rulingGridW,
+                outGridH = rulingGridH,
+                elasticDx = if (elasticActive && enableHorizontal) dxGrid else null,
+                elasticDy = if (elasticActive && enableVertical) dyGrid else null,
+                elasticGridW = gridW,
+                elasticGridH = gridH
+            )
+
             if (rulingResult.active) {
-                // Fuse ruling surface (primary, crisp borders & textlines) with gentle elastic fallback in unobserved spans
-                val fusedDx = rulingResult.dx.copyOf()
-                val fusedDy = rulingResult.dy.copyOf()
                 var maxRulingDisp = 0f
-                for (gy in 0 until rulingGridH) {
-                    val v = gy.toFloat() / (rulingGridH - 1)
-                    for (gx in 0 until rulingGridW) {
-                        val u = gx.toFloat() / (rulingGridW - 1)
-                        val idx = gy * rulingGridW + gx
-                        if (elasticActive && !rulingResult.hasVerticalCurves && enableHorizontal) {
-                            fusedDx[idx] = sampleGrid(dxGrid, gridW, gridH, u, v).coerceIn(-maxShiftFrac, maxShiftFrac)
-                        }
-                        if (elasticActive && !rulingResult.hasHorizontalCurves && enableVertical) {
-                            fusedDy[idx] = sampleGrid(dyGrid, gridW, gridH, u, v).coerceIn(-maxShiftFrac, maxShiftFrac)
-                        }
-                        maxRulingDisp = max(maxRulingDisp, max(abs(fusedDx[idx]), abs(fusedDy[idx])))
-                    }
+                for (i in rulingResult.dx.indices) {
+                    maxRulingDisp = max(maxRulingDisp, max(abs(rulingResult.dx[i]), abs(rulingResult.dy[i])))
                 }
-                enforceMonotonicField(fusedDx, fusedDy, rulingGridW, rulingGridH)
                 return MicroDewarpField(
                     active = true,
                     gridW = rulingGridW,
                     gridH = rulingGridH,
-                    dx = fusedDx,
-                    dy = fusedDy,
+                    dx = rulingResult.dx,
+                    dy = rulingResult.dy,
                     maxDisplacementPct = maxRulingDisp * 100f,
                     confidentCells = totalConfident + rulingResult.curveCount * 4,
                     noiseSigma = noiseSigma,
@@ -789,7 +898,7 @@ class MicroDewarpField private constructor(
                     bandSkewTanLut = bandSkewTanLut,
                     unrollULut = unrollULut,
                     depthScaleVLut = depthScaleVLut,
-                    // Ruling surface already straightens every horizontal band non-linearly — avoid double-tilting!
+                    // Ruling + ARAP mesh already straightens every horizontal band non-linearly — avoid double-tilting!
                     hasDifferentialSkew = hasDiffSkew && !rulingResult.hasHorizontalCurves,
                     hasIsometricUnroll = hasIsometric,
                     archDepthCoeff = archDepthCoeff
@@ -831,7 +940,8 @@ class MicroDewarpField private constructor(
         private data class TracedCurve(
             val meanCoord: Float,      // normalized [0..1] mean y (for horizontal) or mean x (for vertical)
             val offsets: FloatArray,   // normalized (actual - meanCoord) per strip sample
-            val valid: BooleanArray,   // whether strip sample locked onto real border/line peak
+            val rawValid: BooleanArray,// directly observed peak confidence before gap-bridging
+            val valid: BooleanArray,   // valid after bridging/filtering
             val strength: Float
         )
 
@@ -890,6 +1000,7 @@ class MicroDewarpField private constructor(
             rCh: FloatArray,
             gCh: FloatArray,
             bCh: FloatArray,
+            ink: FloatArray,
             width: Int,
             height: Int,
             noiseSigma: Float,
@@ -897,7 +1008,11 @@ class MicroDewarpField private constructor(
             enableHorizontal: Boolean,
             enableVertical: Boolean,
             outGridW: Int,
-            outGridH: Int
+            outGridH: Int,
+            elasticDx: FloatArray? = null,
+            elasticDy: FloatArray? = null,
+            elasticGridW: Int = 0,
+            elasticGridH: Int = 0
         ): RulingSurfaceResult {
             val emptyDx = FloatArray(outGridW * outGridH)
             val emptyDy = FloatArray(outGridW * outGridH)
@@ -935,9 +1050,18 @@ class MicroDewarpField private constructor(
                 }
             }
 
-            val hCurves = if (enableVertical) {
+            val rawHCurves = if (enableVertical) {
                 traceHorizontalCurves(hResp, width, height, outGridW, maxShiftFrac)
             } else emptyList()
+            // #2: Word-Box Baseline Spline Tracing captures sparse tabular receipts & borderless paragraph lines
+            val wordCurves = if (enableVertical) {
+                traceWordBoxBaselineCurves(ink, width, height, outGridW, maxShiftFrac)
+            } else emptyList()
+            val hCurves = when {
+                rawHCurves.isEmpty() -> wordCurves
+                wordCurves.isEmpty() -> rawHCurves
+                else -> filterCoherentCurves((rawHCurves + wordCurves).sortedBy { it.meanCoord })
+            }
             val vCurves = if (enableHorizontal) {
                 traceVerticalCurves(vResp, width, height, outGridH, maxShiftFrac * 0.85f)
             } else emptyList()
@@ -952,18 +1076,24 @@ class MicroDewarpField private constructor(
                 return RulingSurfaceResult(false, emptyDx, emptyDy, false, false, 0)
             }
 
-            val outDy = if (hActive) {
-                interpolateHorizontalCurveField(hCurves, outGridW, outGridH, maxShiftFrac)
-            } else emptyDy
-
-            val outDx = if (vActive) {
-                interpolateVerticalCurveField(vCurves, outGridW, outGridH, maxShiftFrac * 0.85f)
-            } else emptyDx
+            val (solvedDx, solvedDy) = solveArapMesh2D(
+                gridW = outGridW,
+                gridH = outGridH,
+                aspect = width.toFloat() / max(1, height),
+                hCurves = if (hActive) hCurves else emptyList(),
+                vCurves = if (vActive) vCurves else emptyList(),
+                elasticDx = elasticDx,
+                elasticDy = elasticDy,
+                elasticGridW = elasticGridW,
+                elasticGridH = elasticGridH,
+                maxShiftDx = maxShiftFrac * 0.85f,
+                maxShiftDy = maxShiftFrac
+            )
 
             return RulingSurfaceResult(
                 active = true,
-                dx = outDx,
-                dy = outDy,
+                dx = solvedDx,
+                dy = solvedDy,
                 hasHorizontalCurves = hActive,
                 hasVerticalCurves = vActive,
                 curveCount = (if (hActive) hCurves.size else 0) + (if (vActive) vCurves.size else 0)
@@ -988,7 +1118,7 @@ class MicroDewarpField private constructor(
             nCols: Int,
             maxShiftFrac: Float
         ): List<TracedCurve> {
-            val marginX = max(3, (width * 0.04f).roundToInt())
+            val marginX = max(2, (width * 0.02f).roundToInt())
             val availW = max(16, width - marginX * 2)
             val colW = availW.toFloat() / nCols
             // Build smoothed column-averaged vertical edge profile: strip[c][y]
@@ -1136,12 +1266,14 @@ class MicroDewarpField private constructor(
                 if (exceededLimit || maxDevFrac > maxShiftFrac || validUsed < (nCols * 0.62f).roundToInt()) continue
                 avgStr /= max(1, validUsed)
 
+                val rawValid = valid.copyOf()
                 // Fill small gaps linearly between valid samples and apply gentle 3-tap horizontal smoothing
                 fillAndSmoothCurve(offsets, valid)
                 rawCurves.add(
                     TracedCurve(
                         meanCoord = (targetY / height).coerceIn(0.01f, 0.99f),
                         offsets = offsets,
+                        rawValid = rawValid,
                         valid = valid,
                         strength = avgStr
                     )
@@ -1161,7 +1293,7 @@ class MicroDewarpField private constructor(
             nRows: Int,
             maxShiftFrac: Float
         ): List<TracedCurve> {
-            val marginY = max(3, (height * 0.04f).roundToInt())
+            val marginY = max(2, (height * 0.02f).roundToInt())
             val availH = max(16, height - marginY * 2)
             val rowH = availH.toFloat() / nRows
             val strips = Array(nRows) { FloatArray(width) }
@@ -1302,11 +1434,13 @@ class MicroDewarpField private constructor(
                 if (exceededLimit || maxDevPx / width > maxShiftFrac || validUsed < (nRows * 0.60f).roundToInt()) continue
                 avgStr /= max(1, validUsed)
 
+                val rawValid = valid.copyOf()
                 fillAndSmoothCurve(offsets, valid)
                 rawCurves.add(
                     TracedCurve(
                         meanCoord = (targetX / width).coerceIn(0.01f, 0.99f),
                         offsets = offsets,
+                        rawValid = rawValid,
                         valid = valid,
                         strength = avgStr
                     )
@@ -1316,6 +1450,226 @@ class MicroDewarpField private constructor(
             if (rawCurves.isEmpty()) return emptyList()
             rawCurves.sortBy { it.meanCoord }
             return filterCoherentCurves(rawCurves)
+        }
+
+        private data class WordBox(
+            val cx: Float,
+            val baseY: Float,
+            val w: Int,
+            val h: Int
+        )
+
+        /**
+         * #2: Connected-Component / Word-Box Baseline Spline Tracer.
+         * Applies horizontal RLSA smearing to merge characters into word blobs, runs fast 4-connected BFS,
+         * filters out stamps/logos/borders by size, chains words into logical text lines, and samples smooth
+         * bottom-baseline curves across grid columns (works on sparse tables & borderless book paragraphs).
+         */
+        private fun traceWordBoxBaselineCurves(
+            ink: FloatArray,
+            width: Int,
+            height: Int,
+            nCols: Int,
+            maxShiftFrac: Float
+        ): List<TracedCurve> {
+            val total = width * height
+            val mask = BooleanArray(total)
+            val xLo = max(2, (width * 0.02f).roundToInt())
+            val xHi = min(width - 3, (width * 0.98f).roundToInt())
+            val yLo = max(2, (height * 0.02f).roundToInt())
+            val yHi = min(height - 3, (height * 0.98f).roundToInt())
+
+            for (y in yLo..yHi) {
+                val rOff = y * width
+                for (x in xLo..xHi) {
+                    if (ink[rOff + x] > 0.22f) mask[rOff + x] = true
+                }
+            }
+
+            // 1D horizontal RLSA smearing merges characters of the same word without merging lines vertically
+            val rlsaGap = max(3, min(7, width / 56))
+            for (y in yLo..yHi) {
+                val rOff = y * width
+                var lastOn = -999
+                for (x in xLo..xHi) {
+                    if (mask[rOff + x]) {
+                        val gap = x - lastOn
+                        if (gap in 2..(rlsaGap + 1)) {
+                            for (fillX in (lastOn + 1) until x) mask[rOff + fillX] = true
+                        }
+                        lastOn = x
+                    }
+                }
+            }
+
+            val visited = BooleanArray(total)
+            val queue = IntArray(total)
+            val maxBoxH = max(10, (height * 0.055f).roundToInt())
+            val minBoxW = max(4, (width * 0.014f).roundToInt())
+            val maxBoxW = (width * 0.44f).roundToInt()
+
+            val boxes = ArrayList<WordBox>(96)
+            for (y in yLo..yHi) {
+                val rOff = y * width
+                for (x in xLo..xHi) {
+                    val startIdx = rOff + x
+                    if (!mask[startIdx] || visited[startIdx]) continue
+                    var qHead = 0
+                    var qTail = 0
+                    queue[qTail++] = startIdx
+                    visited[startIdx] = true
+
+                    var minX = x; var maxX = x
+                    var minY = y; var maxY = y
+                    var area = 0
+                    while (qHead < qTail) {
+                        val cur = queue[qHead++]
+                        val cy = cur / width
+                        val cx = cur - cy * width
+                        area++
+                        if (cx < minX) minX = cx
+                        if (cx > maxX) maxX = cx
+                        if (cy < minY) minY = cy
+                        if (cy > maxY) maxY = cy
+
+                        if (cx > xLo && mask[cur - 1] && !visited[cur - 1]) {
+                            visited[cur - 1] = true; queue[qTail++] = cur - 1
+                        }
+                        if (cx < xHi && mask[cur + 1] && !visited[cur + 1]) {
+                            visited[cur + 1] = true; queue[qTail++] = cur + 1
+                        }
+                        if (cy > yLo && mask[cur - width] && !visited[cur - width]) {
+                            visited[cur - width] = true; queue[qTail++] = cur - width
+                        }
+                        if (cy < yHi && mask[cur + width] && !visited[cur + width]) {
+                            visited[cur + width] = true; queue[qTail++] = cur + width
+                        }
+                    }
+
+                    val bw = maxX - minX + 1
+                    val bh = maxY - minY + 1
+                    if (bw in minBoxW..maxBoxW && bh in 2..maxBoxH && bw >= (bh * 0.72f).roundToInt() && area >= 6) {
+                        boxes.add(
+                            WordBox(
+                                cx = (minX + maxX) * 0.5f,
+                                baseY = minY + bh * 0.80f,
+                                w = bw,
+                                h = bh
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (boxes.size < 4) return emptyList()
+            boxes.sortBy { it.cx }
+
+            // Compute median word height for adaptive baseline chaining tolerance
+            val heights = IntArray(boxes.size) { boxes[it].h }
+            heights.sort()
+            val medianH = heights[heights.size / 2].toFloat().coerceAtLeast(3f)
+            val dyTol = max(3.5f, medianH * 0.65f)
+            val maxGapX = width * 0.30f
+
+            val used = BooleanArray(boxes.size)
+            val marginX = max(2, (width * 0.02f).roundToInt())
+            val availW = max(16, width - marginX * 2)
+            val colW = availW.toFloat() / nCols
+            val minWordSpan = width * 0.38f
+            val minValidCols = max(4, (nCols * 0.34f).roundToInt())
+            val curves = ArrayList<TracedCurve>(12)
+
+            for (seedIdx in boxes.indices) {
+                if (used[seedIdx]) continue
+                val seed = boxes[seedIdx]
+                if (seed.cx > width * 0.62f) continue
+
+                val chain = ArrayList<WordBox>(16)
+                chain.add(seed)
+                used[seedIdx] = true
+                var curX = seed.cx
+                var curY = seed.baseY
+
+                while (true) {
+                    var bestIdx = -1
+                    var bestScore = Float.POSITIVE_INFINITY
+                    for (j in seedIdx + 1 until boxes.size) {
+                        if (used[j]) continue
+                        val cand = boxes[j]
+                        val dx = cand.cx - curX
+                        if (dx <= 2f) continue
+                        if (dx > maxGapX) break
+                        val dy = abs(cand.baseY - curY)
+                        if (dy <= dyTol && abs(cand.h - medianH) <= medianH * 0.85f) {
+                            val score = dy + dx * 0.03f
+                            if (score < bestScore) {
+                                bestScore = score
+                                bestIdx = j
+                            }
+                        }
+                    }
+                    if (bestIdx == -1) break
+                    val nextBox = boxes[bestIdx]
+                    used[bestIdx] = true
+                    chain.add(nextBox)
+                    curX = nextBox.cx
+                    curY = nextBox.baseY
+                }
+
+                if (chain.size < 4 || (chain.last().cx - chain.first().cx) < minWordSpan) continue
+
+                val sumY = FloatArray(nCols)
+                val cnt = IntArray(nCols)
+                for (wb in chain) {
+                    val col = ((wb.cx - marginX) / colW).toInt().coerceIn(0, nCols - 1)
+                    sumY[col] += wb.baseY
+                    cnt[col]++
+                }
+                val valid = BooleanArray(nCols) { c -> cnt[c] > 0 }
+                val validCols = valid.count { it }
+                if (validCols < minValidCols) continue
+
+                val ys = FloatArray(nCols)
+                val vals = ArrayList<Float>(validCols)
+                for (c in 0 until nCols) {
+                    if (valid[c]) {
+                        ys[c] = sumY[c] / cnt[c]
+                        vals.add(ys[c])
+                    }
+                }
+                vals.sort()
+                val targetY = vals[vals.size / 2]
+
+                val offsets = FloatArray(nCols)
+                var exceeded = false
+                for (c in 0 until nCols) {
+                    if (valid[c]) {
+                        val dy = (ys[c] - targetY) / height
+                        if (abs(dy) > maxShiftFrac) {
+                            exceeded = true
+                            break
+                        }
+                        offsets[c] = dy
+                    }
+                }
+                if (exceeded) continue
+
+                val rawValid = valid.copyOf()
+                fillAndSmoothCurve(offsets, valid)
+                curves.add(
+                    TracedCurve(
+                        meanCoord = (targetY / height).coerceIn(0.01f, 0.99f),
+                        offsets = offsets,
+                        rawValid = rawValid,
+                        valid = valid,
+                        strength = 26f + chain.size * 2f
+                    )
+                )
+            }
+
+            if (curves.isEmpty()) return emptyList()
+            curves.sortBy { it.meanCoord }
+            return filterCoherentCurves(curves)
         }
 
         private fun fillAndSmoothCurve(offsets: FloatArray, valid: BooleanArray) {
@@ -1382,83 +1736,386 @@ class MicroDewarpField private constructor(
             }
         }
 
-        private fun interpolateHorizontalCurveField(
-            curves: List<TracedCurve>,
+        /**
+         * Aspect-isotropic 2D ARAP (As-Rigid-As-Possible) + Line-Straightness + Elastic Mesh Energy Solver.
+         * Solves alternating Local (closed-form 2D rigid rotation R_k) and Global (weighted Gauss-Seidel) steps
+         * on a 21x25 UV lattice so wavy horizontal & bowed vertical cues flatten smoothly while preserving
+         * local character proportions and strict monotonicity across blank/text interiors.
+         */
+        private fun solveArapMesh2D(
             gridW: Int,
             gridH: Int,
-            clampMax: Float
-        ): FloatArray {
-            val out = FloatArray(gridW * gridH)
+            aspect: Float,
+            hCurves: List<TracedCurve>,
+            vCurves: List<TracedCurve>,
+            elasticDx: FloatArray?,
+            elasticDy: FloatArray?,
+            elasticGridW: Int,
+            elasticGridH: Int,
+            maxShiftDx: Float,
+            maxShiftDy: Float
+        ): Pair<FloatArray, FloatArray> {
+            val n = gridW * gridH
+            val safeAspect = aspect.coerceIn(0.35f, 3.0f)
+            val restX = FloatArray(n)
+            val restY = FloatArray(n)
             for (gy in 0 until gridH) {
                 val v = gy.toFloat() / max(1, gridH - 1)
                 val row = gy * gridW
-                when {
-                    v <= curves.first().meanCoord -> {
-                        val c0 = curves.first()
-                        for (gx in 0 until gridW) out[row + gx] = c0.offsets[gx].coerceIn(-clampMax, clampMax)
-                    }
-                    v >= curves.last().meanCoord -> {
-                        val cLast = curves.last()
-                        for (gx in 0 until gridW) out[row + gx] = cLast.offsets[gx].coerceIn(-clampMax, clampMax)
-                    }
-                    else -> {
-                        var lo = 0
-                        for (k in 0 until curves.lastIndex) {
-                            if (v >= curves[k].meanCoord && v <= curves[k + 1].meanCoord) {
-                                lo = k
-                                break
-                            }
-                        }
-                        val a = curves[lo]
-                        val b = curves[lo + 1]
-                        val t = ((v - a.meanCoord) / max(1e-4f, b.meanCoord - a.meanCoord)).coerceIn(0f, 1f)
-                        val s = t * t * (3f - 2f * t)
-                        for (gx in 0 until gridW) {
-                            out[row + gx] = (a.offsets[gx] + (b.offsets[gx] - a.offsets[gx]) * s).coerceIn(-clampMax, clampMax)
-                        }
-                    }
+                for (gx in 0 until gridW) {
+                    val u = gx.toFloat() / max(1, gridW - 1)
+                    restX[row + gx] = u * safeAspect
+                    restY[row + gx] = v
                 }
             }
-            return out
-        }
 
-        private fun interpolateVerticalCurveField(
-            curves: List<TracedCurve>,
-            gridW: Int,
-            gridH: Int,
-            clampMax: Float
-        ): FloatArray {
-            val out = FloatArray(gridW * gridH)
-            for (gx in 0 until gridW) {
-                val u = gx.toFloat() / max(1, gridW - 1)
-                when {
-                    u <= curves.first().meanCoord -> {
-                        val c0 = curves.first()
-                        for (gy in 0 until gridH) out[gy * gridW + gx] = c0.offsets[gy].coerceIn(-clampMax, clampMax)
+            val dataX = FloatArray(n)
+            val wX = FloatArray(n)
+            val dataY = FloatArray(n)
+            val wY = FloatArray(n)
+
+            // 1. Horizontal line-straightness / border flattening constraints
+            if (hCurves.isNotEmpty()) {
+                for (c in hCurves) {
+                    val gyF = c.meanCoord * (gridH - 1)
+                    val j0 = gyF.toInt().coerceIn(0, gridH - 2)
+                    val j1 = j0 + 1
+                    val ty = (gyF - j0).coerceIn(0f, 1f)
+                    val w0 = 1f - ty
+                    val w1 = ty
+                    for (gx in 0 until gridW) {
+                        val obsW = if (c.rawValid[gx]) 4.2f else 0.70f
+                        val dy = c.offsets[gx].coerceIn(-maxShiftDy, maxShiftDy)
+                        val k0 = j0 * gridW + gx
+                        val k1 = j1 * gridW + gx
+                        dataY[k0] += (obsW * w0) * (restY[k0] + dy)
+                        wY[k0] += obsW * w0
+                        dataY[k1] += (obsW * w1) * (restY[k1] + dy)
+                        wY[k1] += obsW * w1
                     }
-                    u >= curves.last().meanCoord -> {
-                        val cLast = curves.last()
-                        for (gy in 0 until gridH) out[gy * gridW + gx] = cLast.offsets[gy].coerceIn(-clampMax, clampMax)
+                }
+                // Gently carry outermost traced border curve to top (v=0) and bottom (v=1) margins
+                val first = hCurves.first()
+                val firstRow = (first.meanCoord * (gridH - 1)).toInt().coerceIn(0, gridH - 1)
+                for (gy in 0 until firstRow) {
+                    val falloff = (1f - (firstRow - gy) / max(1f, firstRow.toFloat()) * 0.25f)
+                    val row = gy * gridW
+                    for (gx in 0 until gridW) {
+                        val extW = (if (first.rawValid[gx]) 1.15f else 0.30f) * falloff
+                        val dy = first.offsets[gx].coerceIn(-maxShiftDy, maxShiftDy)
+                        dataY[row + gx] += extW * (restY[row + gx] + dy)
+                        wY[row + gx] += extW
                     }
-                    else -> {
-                        var lo = 0
-                        for (k in 0 until curves.lastIndex) {
-                            if (u >= curves[k].meanCoord && u <= curves[k + 1].meanCoord) {
-                                lo = k
-                                break
+                }
+                val last = hCurves.last()
+                val lastRow = (last.meanCoord * (gridH - 1)).roundToInt().coerceIn(0, gridH - 1)
+                for (gy in lastRow + 1 until gridH) {
+                    val falloff = (1f - (gy - lastRow) / max(1f, (gridH - 1 - lastRow).toFloat()) * 0.25f)
+                    val row = gy * gridW
+                    for (gx in 0 until gridW) {
+                        val extW = (if (last.rawValid[gx]) 1.15f else 0.30f) * falloff
+                        val dy = last.offsets[gx].coerceIn(-maxShiftDy, maxShiftDy)
+                        dataY[row + gx] += extW * (restY[row + gx] + dy)
+                        wY[row + gx] += extW
+                    }
+                }
+            } else if (elasticDy != null && elasticGridW >= 2 && elasticGridH >= 2) {
+                for (gy in 0 until gridH) {
+                    val v = gy.toFloat() / max(1, gridH - 1)
+                    val row = gy * gridW
+                    for (gx in 0 until gridW) {
+                        val u = gx.toFloat() / max(1, gridW - 1)
+                        val dy = sampleGrid(elasticDy, elasticGridW, elasticGridH, u, v).coerceIn(-maxShiftDy, maxShiftDy)
+                        val wE = 1.6f
+                        dataY[row + gx] += wE * (restY[row + gx] + dy)
+                        wY[row + gx] += wE
+                    }
+                }
+            }
+
+            // 2. Vertical border / column straightness constraints
+            if (vCurves.isNotEmpty()) {
+                for (c in vCurves) {
+                    val gxF = c.meanCoord * (gridW - 1)
+                    val i0 = gxF.toInt().coerceIn(0, gridW - 2)
+                    val i1 = i0 + 1
+                    val tx = (gxF - i0).coerceIn(0f, 1f)
+                    val w0 = 1f - tx
+                    val w1 = tx
+                    for (gy in 0 until gridH) {
+                        val obsW = if (c.rawValid[gy]) 4.2f else 0.70f
+                        val dxScaled = c.offsets[gy].coerceIn(-maxShiftDx, maxShiftDx) * safeAspect
+                        val row = gy * gridW
+                        val k0 = row + i0
+                        val k1 = row + i1
+                        dataX[k0] += (obsW * w0) * (restX[k0] + dxScaled)
+                        wX[k0] += obsW * w0
+                        dataX[k1] += (obsW * w1) * (restX[k1] + dxScaled)
+                        wX[k1] += obsW * w1
+                    }
+                }
+                val first = vCurves.first()
+                val firstCol = (first.meanCoord * (gridW - 1)).toInt().coerceIn(0, gridW - 1)
+                for (gx in 0 until firstCol) {
+                    val falloff = (1f - (firstCol - gx) / max(1f, firstCol.toFloat()) * 0.25f)
+                    for (gy in 0 until gridH) {
+                        val extW = (if (first.rawValid[gy]) 1.15f else 0.30f) * falloff
+                        val dxScaled = first.offsets[gy].coerceIn(-maxShiftDx, maxShiftDx) * safeAspect
+                        val idx = gy * gridW + gx
+                        dataX[idx] += extW * (restX[idx] + dxScaled)
+                        wX[idx] += extW
+                    }
+                }
+                val last = vCurves.last()
+                val lastCol = (last.meanCoord * (gridW - 1)).roundToInt().coerceIn(0, gridW - 1)
+                for (gx in lastCol + 1 until gridW) {
+                    val falloff = (1f - (gx - lastCol) / max(1f, (gridW - 1 - lastCol).toFloat()) * 0.25f)
+                    for (gy in 0 until gridH) {
+                        val extW = (if (last.rawValid[gy]) 1.15f else 0.30f) * falloff
+                        val dxScaled = last.offsets[gy].coerceIn(-maxShiftDx, maxShiftDx) * safeAspect
+                        val idx = gy * gridW + gx
+                        dataX[idx] += extW * (restX[idx] + dxScaled)
+                        wX[idx] += extW
+                    }
+                }
+            } else if (elasticDx != null && elasticGridW >= 2 && elasticGridH >= 2) {
+                for (gy in 0 until gridH) {
+                    val v = gy.toFloat() / max(1, gridH - 1)
+                    val row = gy * gridW
+                    for (gx in 0 until gridW) {
+                        val u = gx.toFloat() / max(1, gridW - 1)
+                        val dxScaled = sampleGrid(elasticDx, elasticGridW, elasticGridH, u, v).coerceIn(-maxShiftDx, maxShiftDx) * safeAspect
+                        val wE = 1.4f
+                        dataX[row + gx] += wE * (restX[row + gx] + dxScaled)
+                        wX[row + gx] += wE
+                    }
+                }
+            }
+
+            // Warm-start state via smooth curve interpolation so wide blank interiors start near true surface
+            val curX = FloatArray(n) { i -> restX[i] }
+            val curY = FloatArray(n) { i -> restY[i] }
+            if (hCurves.isNotEmpty()) {
+                for (gy in 0 until gridH) {
+                    val v = gy.toFloat() / max(1, gridH - 1)
+                    val row = gy * gridW
+                    when {
+                        v <= hCurves.first().meanCoord -> {
+                            val c0 = hCurves.first()
+                            for (gx in 0 until gridW) curY[row + gx] = restY[row + gx] + c0.offsets[gx].coerceIn(-maxShiftDy, maxShiftDy)
+                        }
+                        v >= hCurves.last().meanCoord -> {
+                            val cLast = hCurves.last()
+                            for (gx in 0 until gridW) curY[row + gx] = restY[row + gx] + cLast.offsets[gx].coerceIn(-maxShiftDy, maxShiftDy)
+                        }
+                        else -> {
+                            var lo = 0
+                            for (k in 0 until hCurves.lastIndex) {
+                                if (v >= hCurves[k].meanCoord && v <= hCurves[k + 1].meanCoord) {
+                                    lo = k
+                                    break
+                                }
+                            }
+                            val a = hCurves[lo]
+                            val b = hCurves[lo + 1]
+                            val t = ((v - a.meanCoord) / max(1e-4f, b.meanCoord - a.meanCoord)).coerceIn(0f, 1f)
+                            val s = t * t * (3f - 2f * t)
+                            for (gx in 0 until gridW) {
+                                val dy = (a.offsets[gx] + (b.offsets[gx] - a.offsets[gx]) * s).coerceIn(-maxShiftDy, maxShiftDy)
+                                curY[row + gx] = restY[row + gx] + dy
                             }
                         }
-                        val a = curves[lo]
-                        val b = curves[lo + 1]
-                        val t = ((u - a.meanCoord) / max(1e-4f, b.meanCoord - a.meanCoord)).coerceIn(0f, 1f)
-                        val s = t * t * (3f - 2f * t)
-                        for (gy in 0 until gridH) {
-                            out[gy * gridW + gx] = (a.offsets[gy] + (b.offsets[gy] - a.offsets[gy]) * s).coerceIn(-clampMax, clampMax)
+                    }
+                }
+            } else {
+                for (i in 0 until n) if (wY[i] > 0.05f) curY[i] = dataY[i] / wY[i]
+            }
+
+            if (vCurves.isNotEmpty()) {
+                for (gx in 0 until gridW) {
+                    val u = gx.toFloat() / max(1, gridW - 1)
+                    when {
+                        u <= vCurves.first().meanCoord -> {
+                            val c0 = vCurves.first()
+                            for (gy in 0 until gridH) {
+                                val idx = gy * gridW + gx
+                                curX[idx] = restX[idx] + c0.offsets[gy].coerceIn(-maxShiftDx, maxShiftDx) * safeAspect
+                            }
+                        }
+                        u >= vCurves.last().meanCoord -> {
+                            val cLast = vCurves.last()
+                            for (gy in 0 until gridH) {
+                                val idx = gy * gridW + gx
+                                curX[idx] = restX[idx] + cLast.offsets[gy].coerceIn(-maxShiftDx, maxShiftDx) * safeAspect
+                            }
+                        }
+                        else -> {
+                            var lo = 0
+                            for (k in 0 until vCurves.lastIndex) {
+                                if (u >= vCurves[k].meanCoord && u <= vCurves[k + 1].meanCoord) {
+                                    lo = k
+                                    break
+                                }
+                            }
+                            val a = vCurves[lo]
+                            val b = vCurves[lo + 1]
+                            val t = ((u - a.meanCoord) / max(1e-4f, b.meanCoord - a.meanCoord)).coerceIn(0f, 1f)
+                            val s = t * t * (3f - 2f * t)
+                            for (gy in 0 until gridH) {
+                                val idx = gy * gridW + gx
+                                val dx = (a.offsets[gy] + (b.offsets[gy] - a.offsets[gy]) * s).coerceIn(-maxShiftDx, maxShiftDx)
+                                curX[idx] = restX[idx] + dx * safeAspect
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (i in 0 until n) if (wX[i] > 0.05f) curX[i] = dataX[i] / wX[i]
+            }
+
+            val initX = curX.copyOf()
+            val initY = curY.copyOf()
+            val cosR = FloatArray(n) { 1f }
+            val sinR = FloatArray(n)
+
+            val du = safeAspect / max(1, gridW - 1)
+            val dv = 1f / max(1, gridH - 1)
+            val regId = 0.08f * (du * du + dv * dv)
+            val wArap = 1.45f
+            val wAnchor = 0.002f
+            val maxDxScaled = maxShiftDx * safeAspect
+
+            // 3. Alternating Local-Global 2D ARAP Solver (20 outer iterations)
+            repeat(20) {
+                // Local Step: Closed-form 2D Polar Decomposition for per-vertex rigid rotation R_k
+                for (gy in 0 until gridH) {
+                    val row = gy * gridW
+                    for (gx in 0 until gridW) {
+                        val k = row + gx
+                        var a = regId
+                        var b = 0f
+                        val xk = curX[k]
+                        val yk = curY[k]
+                        val rxk = restX[k]
+                        val ryk = restY[k]
+                        if (gx > 0) {
+                            val nb = k - 1
+                            val ex = restX[nb] - rxk; val ey = restY[nb] - ryk
+                            val dxp = curX[nb] - xk; val dyp = curY[nb] - yk
+                            a += dxp * ex + dyp * ey
+                            b += dyp * ex - dxp * ey
+                        }
+                        if (gx + 1 < gridW) {
+                            val nb = k + 1
+                            val ex = restX[nb] - rxk; val ey = restY[nb] - ryk
+                            val dxp = curX[nb] - xk; val dyp = curY[nb] - yk
+                            a += dxp * ex + dyp * ey
+                            b += dyp * ex - dxp * ey
+                        }
+                        if (gy > 0) {
+                            val nb = k - gridW
+                            val ex = restX[nb] - rxk; val ey = restY[nb] - ryk
+                            val dxp = curX[nb] - xk; val dyp = curY[nb] - yk
+                            a += dxp * ex + dyp * ey
+                            b += dyp * ex - dxp * ey
+                        }
+                        if (gy + 1 < gridH) {
+                            val nb = k + gridW
+                            val ex = restX[nb] - rxk; val ey = restY[nb] - ryk
+                            val dxp = curX[nb] - xk; val dyp = curY[nb] - yk
+                            a += dxp * ex + dyp * ey
+                            b += dyp * ex - dxp * ey
+                        }
+                        val len = sqrt(a * a + b * b)
+                        if (len > 1e-6f) {
+                            var cR = a / len
+                            var sR = b / len
+                            // Limit local rigid rotation within ±14° so noisy patches never twist
+                            if (cR < 0.970f) {
+                                sR = sR.coerceIn(-0.242f, 0.242f)
+                                cR = sqrt(max(0f, 1f - sR * sR))
+                            }
+                            cosR[k] = cR
+                            sinR[k] = sR
+                        } else {
+                            cosR[k] = 1f
+                            sinR[k] = 0f
+                        }
+                    }
+                }
+
+                // Global Step: Two Gauss-Seidel passes coupling ARAP edge targets with data & sheet-surface constraints
+                repeat(2) {
+                    for (gy in 0 until gridH) {
+                        val row = gy * gridW
+                        for (gx in 0 until gridW) {
+                            val k = row + gx
+                            val rxk = restX[k]
+                            val ryk = restY[k]
+                            val ck = cosR[k]
+                            val sk = sinR[k]
+                            val wPriorX = if (wX[k] < 0.5f) 0.35f else 0f
+                            val wPriorY = if (wY[k] < 0.5f) 0.35f else 0f
+
+                            var rhsX = dataX[k] + wPriorX * initX[k] + wAnchor * rxk
+                            var rhsY = dataY[k] + wPriorY * initY[k] + wAnchor * ryk
+                            var denX = wX[k] + wPriorX + wAnchor
+                            var denY = wY[k] + wPriorY + wAnchor
+
+                            if (gx > 0) {
+                                val nb = k - 1
+                                val mc = 0.5f * (ck + cosR[nb])
+                                val ms = 0.5f * (sk + sinR[nb])
+                                val rx = rxk - restX[nb]; val ry = ryk - restY[nb]
+                                rhsX += wArap * (curX[nb] + (mc * rx - ms * ry))
+                                rhsY += wArap * (curY[nb] + (ms * rx + mc * ry))
+                                denX += wArap; denY += wArap
+                            }
+                            if (gx + 1 < gridW) {
+                                val nb = k + 1
+                                val mc = 0.5f * (ck + cosR[nb])
+                                val ms = 0.5f * (sk + sinR[nb])
+                                val rx = rxk - restX[nb]; val ry = ryk - restY[nb]
+                                rhsX += wArap * (curX[nb] + (mc * rx - ms * ry))
+                                rhsY += wArap * (curY[nb] + (ms * rx + mc * ry))
+                                denX += wArap; denY += wArap
+                            }
+                            if (gy > 0) {
+                                val nb = k - gridW
+                                val mc = 0.5f * (ck + cosR[nb])
+                                val ms = 0.5f * (sk + sinR[nb])
+                                val rx = rxk - restX[nb]; val ry = ryk - restY[nb]
+                                rhsX += wArap * (curX[nb] + (mc * rx - ms * ry))
+                                rhsY += wArap * (curY[nb] + (ms * rx + mc * ry))
+                                denX += wArap; denY += wArap
+                            }
+                            if (gy + 1 < gridH) {
+                                val nb = k + gridW
+                                val mc = 0.5f * (ck + cosR[nb])
+                                val ms = 0.5f * (sk + sinR[nb])
+                                val rx = rxk - restX[nb]; val ry = ryk - restY[nb]
+                                rhsX += wArap * (curX[nb] + (mc * rx - ms * ry))
+                                rhsY += wArap * (curY[nb] + (ms * rx + mc * ry))
+                                denX += wArap; denY += wArap
+                            }
+
+                            val nx = (rhsX / max(1e-5f, denX)).coerceIn(rxk - maxDxScaled * 1.15f, rxk + maxDxScaled * 1.15f)
+                            val ny = (rhsY / max(1e-5f, denY)).coerceIn(ryk - maxShiftDy * 1.15f, ryk + maxShiftDy * 1.15f)
+                            curX[k] = nx
+                            curY[k] = ny
                         }
                     }
                 }
             }
-            return out
+
+            val outDx = FloatArray(n)
+            val outDy = FloatArray(n)
+            for (i in 0 until n) {
+                outDx[i] = ((curX[i] - restX[i]) / safeAspect).coerceIn(-maxShiftDx, maxShiftDx)
+                outDy[i] = (curY[i] - restY[i]).coerceIn(-maxShiftDy, maxShiftDy)
+            }
+            enforceMonotonicField(outDx, outDy, gridW, gridH)
+            return outDx to outDy
         }
 
         private data class ShiftMatch(val shiftPx: Float, val weight: Float, val confident: Boolean)
