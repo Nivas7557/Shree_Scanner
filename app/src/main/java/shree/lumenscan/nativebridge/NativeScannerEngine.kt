@@ -3,8 +3,6 @@ package shree.lumenscan.nativebridge
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Matrix
-import shree.lumenscan.engine.DocGeometry
-import shree.lumenscan.engine.DocProcessingEngine
 import shree.lumenscan.model.DewarpMode
 import shree.lumenscan.model.EdgeMesh
 import shree.lumenscan.model.EdgeSide
@@ -245,7 +243,7 @@ object NativeScannerEngine {
         val rgba = ensureArgb8888(source)
         return try {
             if (!isLoaded) {
-                return DocProcessingEngine.enhanceCapturedBitmap(rgba, sharpness)
+                return FlatbedFallbackEngine.enhanceCapturedBitmap(rgba, sharpness)
             }
             val out = Bitmap.createBitmap(rgba.width, rgba.height, Bitmap.Config.ARGB_8888)
             nativeEnhanceCapturedBitmap(rgba, sharpness, out)
@@ -894,7 +892,7 @@ object NativeScannerEngine {
             }
             if (!isLoaded) {
                 return try {
-                    DocProcessingEngine.warpAndFilter(
+                    FlatbedFallbackEngine.warpAndFilter(
                         source = rgba,
                         mesh = safeMesh,
                         filterCode = filterCode,
@@ -904,11 +902,12 @@ object NativeScannerEngine {
                         maxOutputDim = safeOutDim,
                         flatbedDewarp = flatbedDewarp,
                         dewarpMode = dewarpMode,
+                        ocrSkewHintDeg = ocrSkewHintDeg,
                         manualSkewDeg = manualSkewDeg
                     )
                 } catch (oom: OutOfMemoryError) {
                     CrashLogger.recordNonFatal("NativeScannerEngine.fallbackWarp.OOM", oom)
-                    DocProcessingEngine.warpAndFilter(
+                    FlatbedFallbackEngine.warpAndFilter(
                         source = rgba,
                         mesh = safeMesh,
                         filterCode = filterCode,
@@ -918,6 +917,7 @@ object NativeScannerEngine {
                         maxOutputDim = min(safeOutDim, 1600),
                         flatbedDewarp = false,
                         dewarpMode = DewarpMode.PLANAR,
+                        ocrSkewHintDeg = ocrSkewHintDeg,
                         manualSkewDeg = manualSkewDeg
                     )
                 }
@@ -930,11 +930,11 @@ object NativeScannerEngine {
             val br = safeMesh.corners[2]
             val bl = safeMesh.corners[3]
 
-            val (outW, outH) = DocGeometry.estimateMetricOutputSize(
-                tl = tl,
-                tr = tr,
-                br = br,
-                bl = bl,
+            val (outW, outH) = MicroDewarpField.estimateMetricOutputSize(
+                tlX = tl.x, tlY = tl.y,
+                trX = tr.x, trY = tr.y,
+                brX = br.x, brY = br.y,
+                blX = bl.x, blY = bl.y,
                 srcWidth = sw,
                 srcHeight = sh,
                 maxOutputDim = safeOutDim
