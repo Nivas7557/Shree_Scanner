@@ -953,22 +953,6 @@ class MainActivity : ComponentActivity() {
                 fineStraightenDeg: Float = 0f,
                 dewarpMode: DewarpMode = DewarpMode.AUTO
             ): Bitmap = withContext(Dispatchers.Default) {
-                var ocrSkewHint = 0f
-                //eng Skip OCR skew pre-pass when running in pure-Kotlin fallback mode (saves 1.5-2.5s per Printer Pro scan).
-                if (NativeScannerEngine.isLoaded && filter == FilterMode.PRINTER && flatbedDewarp && kotlin.math.abs(fineStraightenDeg) < 0.05f) {
-                    val probeBmp = NativeScannerEngine.renderForOcr(
-                        source = source,
-                        mesh = mesh,
-                        flatbedDewarp = false,
-                        dewarpMode = dewarpMode,
-                        maxOutputDim = 1100
-                    )
-                    ocrSkewHint = try {
-                        OcrUtils.estimateSkewAngleDegrees(probeBmp)
-                    } finally {
-                        if (!probeBmp.isRecycled) probeBmp.recycle()
-                    }
-                }
                 NativeScannerEngine.warpAndFilter(
                     source = source,
                     mesh = mesh,
@@ -979,7 +963,7 @@ class MainActivity : ComponentActivity() {
                     flatbedDewarp = flatbedDewarp,
                     dewarpMode = dewarpMode,
                     maxOutputDim = activeMaxDim,
-                    ocrSkewHintDeg = ocrSkewHint,
+                    ocrSkewHintDeg = 0f,
                     manualSkewDeg = fineStraightenDeg
                 )
             }
