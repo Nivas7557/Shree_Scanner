@@ -385,6 +385,22 @@ bool validateDocumentQuad(const Pt q[4], int w, int h) {
 
 // Legacy deskew/dewarp/filter/sharpen code removed in clean rebuild -> see doc_*.hpp
 
+// Compact edge-boundary confidence scorer used by nativeDetectEdges and nativeAnalyzeLiveYuv.
+// Fuses paper-probability step, directional gradient, luminance jump, and chroma contrast into [0, 1].
+inline float tinyNeuralEdgeScore(
+    float probStep,
+    float gradMag,
+    float lumaStep,
+    float chromaStep
+) {
+    const float pFeat = clampf(probStep * 2.6f, -1.5f, 1.8f);
+    const float gFeat = clampf(gradMag / 22.0f, 0.0f, 2.0f);
+    const float lFeat = clampf(lumaStep / 48.0f, -1.2f, 1.5f);
+    const float cFeat = clampf(chromaStep / 42.0f, 0.0f, 1.4f);
+    const float z = clampf(-1.25f + 1.85f * pFeat + 1.05f * gFeat + 0.55f * lFeat + 0.45f * cFeat, -12.0f, 12.0f);
+    return 1.0f / (1.0f + std::exp(-z));
+}
+
 std::vector<Pt> unpackPoints(JNIEnv* env, jfloatArray arr) {
     if (!arr) return {};
     jsize len = env->GetArrayLength(arr);

@@ -1,0 +1,363 @@
+﻿2027-01-02T07:52:06.8325704Z ##[group]Run gradle assembleRelease --build-cache --parallel --no-daemon --stacktrace
+2027-01-02T07:52:06.8326528Z [36;1mgradle assembleRelease --build-cache --parallel --no-daemon --stacktrace[0m
+2027-01-02T07:52:06.8364843Z shell: /usr/bin/bash -e {0}
+2027-01-02T07:52:06.8365138Z env:
+2027-01-02T07:52:06.8365465Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2027-01-02T07:52:06.8365945Z   JAVA_HOME_17_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
+2027-01-02T07:52:06.8366309Z   MAVEN_ARGS: -ntp
+2027-01-02T07:52:06.8366567Z   ANDROID_HOME: /usr/local/lib/android/sdk
+2027-01-02T07:52:06.8366873Z   ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+2027-01-02T07:52:06.8367180Z   ANDROID_NDK_VERSION: 30.0.16248370
+2027-01-02T07:52:06.8367468Z   ANDROID_CMAKE_VERSION: 4.1.2
+2027-01-02T07:52:06.8367861Z   RELEASE_KEYSTORE_PATH: /home/runner/.android/app-official-keystore/active_keystore.jks
+2027-01-02T07:52:06.8368424Z   RELEASE_KEYSTORE_PASSWORD: ***
+2027-01-02T07:52:06.8368784Z   RELEASE_KEY_ALIAS: shree_scanner_release_official_key
+2027-01-02T07:52:06.8369147Z   RELEASE_KEY_PASSWORD: ***
+2027-01-02T07:52:06.8369536Z   OFFICIAL_CERT_SHA256: 718608E10B1F6F30BFEA0A7FEEC64FF11763567B2DEADC5CE47E0A91957D52BA
+2027-01-02T07:52:06.8370041Z   KS_FILE: /home/runner/.android/app-official-keystore/active_keystore.jks
+2027-01-02T07:52:06.8370515Z   KS_PASS_FILE: /home/runner/.android/app-official-keystore/active_keystore.pass
+2027-01-02T07:52:06.8371163Z   KS_ALIAS_FILE: /home/runner/.android/app-official-keystore/active_keystore.alias
+2027-01-02T07:52:06.8371646Z   KS_SHA256_FILE: /home/runner/.android/app-official-keystore/active_keystore.sha256
+2027-01-02T07:52:06.8372060Z   ACTIVE_KS_PASS: ***
+2027-01-02T07:52:06.8372347Z   ACTIVE_KEY_ALIAS: shree_scanner_release_official_key
+2027-01-02T07:52:06.8372685Z   ACTIVE_KEY_PASS: ***
+2027-01-02T07:52:06.8372955Z   GRADLE_ACTION_ID: gradle/actions/setup-gradle
+2027-01-02T07:52:06.8373283Z   GRADLE_USER_HOME: /home/runner/.gradle
+2027-01-02T07:52:06.8373586Z   GRADLE_BUILD_ACTION_SETUP_COMPLETED: true
+2027-01-02T07:52:06.8373897Z   GRADLE_BUILD_ACTION_CACHE_RESTORED: true
+2027-01-02T07:52:06.8374313Z   DEVELOCITY_INJECTION_INIT_SCRIPT_NAME: gradle-actions.inject-develocity.init.gradle
+2027-01-02T07:52:06.8374743Z   DEVELOCITY_INJECTION_CUSTOM_VALUE: gradle-actions
+2027-01-02T07:52:06.8375066Z   GITHUB_DEPENDENCY_GRAPH_ENABLED: false
+2027-01-02T07:52:06.8375359Z   APP_VERSION_NAME: testing.100023
+2027-01-02T07:52:06.8375647Z   APP_VERSION_CODE: 100023
+2027-01-02T07:52:06.8375908Z   BUILD_ALL_ABIS: false
+2027-01-02T07:52:06.8376191Z   GITHUB_REPOSITORY: Nivas7557/Shree_Scanner
+2027-01-02T07:52:06.8376489Z   REPORT_WEBHOOK_URL: 
+2027-01-02T07:52:06.8376732Z ##[endgroup]
+2027-01-02T07:52:07.4983076Z To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.10.2/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+2027-01-02T07:52:08.4999056Z Daemon will be stopped at the end of the build 
+2027-01-02T07:52:15.6990121Z > Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+2027-01-02T07:52:15.6990801Z > Task :app:preBuild UP-TO-DATE
+2027-01-02T07:52:15.6991535Z > Task :app:preReleaseBuild UP-TO-DATE
+2027-01-02T07:52:15.8971074Z > Task :app:generateReleaseBuildConfig
+2027-01-02T07:52:16.3998651Z > Task :app:checkReleaseAarMetadata
+2027-01-02T07:52:16.3999625Z > Task :app:generateReleaseResValues FROM-CACHE
+2027-01-02T07:52:16.4982236Z > Task :app:mapReleaseSourceSetPaths
+2027-01-02T07:52:16.4983280Z > Task :app:generateReleaseResources FROM-CACHE
+2027-01-02T07:52:16.7961470Z > Task :app:mergeReleaseResources FROM-CACHE
+2027-01-02T07:52:16.7968965Z > Task :app:packageReleaseResources FROM-CACHE
+2027-01-02T07:52:16.7969867Z > Task :app:parseReleaseLocalResources FROM-CACHE
+2027-01-02T07:52:16.8964200Z > Task :app:createReleaseCompatibleScreenManifests
+2027-01-02T07:52:16.8965263Z > Task :app:extractDeepLinksRelease FROM-CACHE
+2027-01-02T07:52:17.1961365Z > Task :app:processReleaseMainManifest
+2027-01-02T07:52:17.2971744Z > Task :app:processReleaseManifest
+2027-01-02T07:52:17.2974172Z > Task :app:buildKotlinToolingMetadata
+2027-01-02T07:52:17.2975105Z > Task :app:javaPreCompileRelease FROM-CACHE
+2027-01-02T07:52:17.2975911Z > Task :app:extractProguardFiles
+2027-01-02T07:52:17.2982785Z > Task :app:processReleaseManifestForPackage
+2027-01-02T07:52:18.0961230Z > Task :app:processReleaseResources
+2027-01-02T07:52:32.7970412Z > Task :app:configureCMakeRelWithDebInfo[arm64-v8a]
+2027-01-02T07:52:38.1971854Z 
+2027-01-02T07:52:38.1992067Z > Task :app:buildCMakeRelWithDebInfo[arm64-v8a]
+2027-01-02T07:52:38.2022068Z C/C++: ninja: Entering directory `/home/runner/work/Shree_Scanner/Shree_Scanner/app/.cxx/RelWithDebInfo/2y4e4z4j/arm64-v8a'
+2027-01-02T07:52:38.2045390Z C/C++: /usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++ --target=aarch64-none-linux-android24 --sysroot=/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/sysroot -DOFFICIAL_CERT_SHA256=\"718608E10B1F6F30BFEA0A7FEEC64FF11763567B2DEADC5CE47E0A91957D52BA\" -Dlumenscan_native_EXPORTS  -g -DANDROID -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -D_FORTIFY_SOURCE=2 -Wformat -Werror=format-security  -std=c++17 -O3 -O2 -g -DNDEBUG -std=c++17 -fPIC -std=c++17 -O3 -ffast-math -funroll-loops -fvisibility=hidden -MD -MT CMakeFiles/lumenscan_native.dir/scanner_native.cpp.o -MF CMakeFiles/lumenscan_native.dir/scanner_native.cpp.o.d -o CMakeFiles/lumenscan_native.dir/scanner_native.cpp.o -c /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp
+2027-01-02T07:52:38.2076679Z C/C++: /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:934:36: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:52:38.2077931Z C/C++:   934 |                 float neuralConf = tinyNeuralEdgeScore(step, g, lumIn - lumOut, dChroma);
+2027-01-02T07:52:38.2093351Z C/C++:       |                                    ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:52:38.2095563Z C/C++: /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:960:36: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:52:38.2131717Z C/C++:   960 |                 float neuralConf = tinyNeuralEdgeScore(step, g, lumIn - lumOut, dChroma);
+2027-01-02T07:52:38.2161685Z C/C++:       |                                    ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:52:38.2164027Z C/C++: /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:1072:20: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:52:38.2165379Z C/C++:  1072 |         float nc = tinyNeuralEdgeScore(tightStep, dirGrad, lumIn - lumOut, 0.0f);
+2027-01-02T07:52:38.2166197Z C/C++:       |                    ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:52:38.2167308Z C/C++: /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:1958:24: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:52:38.2168596Z C/C++:  1958 |             float nc = tinyNeuralEdgeScore(step, g, luma[yIn * w + x] - luma[yOut * w + x], 0.0f);
+2027-01-02T07:52:38.2169467Z C/C++:       |                        ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:52:38.2170546Z C/C++: /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:1979:24: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:52:38.2172010Z C/C++:  1979 |             float nc = tinyNeuralEdgeScore(step, g, luma[y * w + xIn] - luma[y * w + xOut], 0.0f);
+2027-01-02T07:52:38.2172784Z C/C++:       |                        ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:52:38.2173452Z C/C++: 5 errors generated.
+2027-01-02T07:52:38.2967987Z 
+2027-01-02T07:52:38.2992009Z > Task :app:buildCMakeRelWithDebInfo[arm64-v8a] FAILED
+2027-01-02T07:53:02.7972154Z > Task :app:compileReleaseKotlin
+2027-01-02T07:53:33.1011610Z 
+2027-01-02T07:53:33.1012686Z gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_2-1798876330063.json
+2027-01-02T07:53:33.1041828Z FAILURE: Build failed with an exception.
+2027-01-02T07:53:33.1071591Z 
+2027-01-02T07:53:33.1086008Z * What went wrong:
+2027-01-02T07:53:33.1113801Z Execution failed for task ':app:buildCMakeRelWithDebInfo[arm64-v8a]'.
+2027-01-02T07:53:33.1114337Z 20 actionable tasks: 13 executed, 7 from cache
+2027-01-02T07:53:33.1152342Z > com.android.ide.common.process.ProcessException: ninja: Entering directory `/home/runner/work/Shree_Scanner/Shree_Scanner/app/.cxx/RelWithDebInfo/2y4e4z4j/arm64-v8a'
+2027-01-02T07:53:33.1181931Z   [1/2] Building CXX object CMakeFiles/lumenscan_native.dir/scanner_native.cpp.o
+2027-01-02T07:53:33.1189354Z   FAILED: CMakeFiles/lumenscan_native.dir/scanner_native.cpp.o 
+2027-01-02T07:53:33.1205851Z   /usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++ --target=aarch64-none-linux-android24 --sysroot=/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/sysroot -DOFFICIAL_CERT_SHA256=\"718608E10B1F6F30BFEA0A7FEEC64FF11763567B2DEADC5CE47E0A91957D52BA\" -Dlumenscan_native_EXPORTS  -g -DANDROID -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -D_FORTIFY_SOURCE=2 -Wformat -Werror=format-security  -std=c++17 -O3 -O2 -g -DNDEBUG -std=c++17 -fPIC -std=c++17 -O3 -ffast-math -funroll-loops -fvisibility=hidden -MD -MT CMakeFiles/lumenscan_native.dir/scanner_native.cpp.o -MF CMakeFiles/lumenscan_native.dir/scanner_native.cpp.o.d -o CMakeFiles/lumenscan_native.dir/scanner_native.cpp.o -c /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp
+2027-01-02T07:53:33.1212481Z   /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:934:36: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:53:33.1213359Z     934 |                 float neuralConf = tinyNeuralEdgeScore(step, g, lumIn - lumOut, dChroma);
+2027-01-02T07:53:33.1213947Z         |                                    ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:53:33.1214872Z   /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:960:36: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:53:33.1215974Z     960 |                 float neuralConf = tinyNeuralEdgeScore(step, g, lumIn - lumOut, dChroma);
+2027-01-02T07:53:33.1216613Z         |                                    ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:53:33.1217526Z   /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:1072:20: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:53:33.1218701Z    1072 |         float nc = tinyNeuralEdgeScore(tightStep, dirGrad, lumIn - lumOut, 0.0f);
+2027-01-02T07:53:33.1219339Z         |                    ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:53:33.1220223Z   /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:1958:24: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:53:33.1221501Z    1958 |             float nc = tinyNeuralEdgeScore(step, g, luma[yIn * w + x] - luma[yOut * w + x], 0.0f);
+2027-01-02T07:53:33.1222126Z         |                        ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:53:33.1222693Z   /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:1979:24: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:53:33.1223379Z    1979 |             float nc = tinyNeuralEdgeScore(step, g, luma[y * w + xIn] - luma[y * w + xOut], 0.0f);
+2027-01-02T07:53:33.1223809Z         |                        ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:53:33.1224103Z   5 errors generated.
+2027-01-02T07:53:33.1224376Z   ninja: build stopped: subcommand failed.
+2027-01-02T07:53:33.1224663Z   
+2027-01-02T07:53:33.1224917Z   C++ build system [build] failed while executing:
+2027-01-02T07:53:33.1225256Z       /usr/local/lib/android/sdk/cmake/4.1.2/bin/ninja \
+2027-01-02T07:53:33.1225930Z         -C \
+2027-01-02T07:53:33.1226469Z         /home/runner/work/Shree_Scanner/Shree_Scanner/app/.cxx/RelWithDebInfo/2y4e4z4j/arm64-v8a \
+2027-01-02T07:53:33.1226904Z         lumenscan_native
+2027-01-02T07:53:33.1227212Z     from /home/runner/work/Shree_Scanner/Shree_Scanner/app
+2027-01-02T07:53:33.1227429Z 
+2027-01-02T07:53:33.1227526Z * Try:
+2027-01-02T07:53:33.1227819Z > Run with --info or --debug option to get more log output.
+2027-01-02T07:53:33.1228153Z > Run with --scan to get full insights.
+2027-01-02T07:53:33.1228478Z > Get more help at https://help.gradle.org.
+2027-01-02T07:53:33.1228678Z 
+2027-01-02T07:53:33.1228787Z * Exception is:
+2027-01-02T07:53:33.1229256Z org.gradle.api.tasks.TaskExecutionException: Execution failed for task ':app:buildCMakeRelWithDebInfo[arm64-v8a]'.
+2027-01-02T07:53:33.1230049Z 	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.lambda$executeIfValid$1(ExecuteActionsTaskExecuter.java:130)
+2027-01-02T07:53:33.1230722Z 	at org.gradle.internal.Try$Failure.ifSuccessfulOrElse(Try.java:293)
+2027-01-02T07:53:33.1238107Z 	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.executeIfValid(ExecuteActionsTaskExecuter.java:128)
+2027-01-02T07:53:33.1239460Z 	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.execute(ExecuteActionsTaskExecuter.java:116)
+2027-01-02T07:53:33.1240772Z 	at org.gradle.api.internal.tasks.execution.FinalizePropertiesTaskExecuter.execute(FinalizePropertiesTaskExecuter.java:46)
+2027-01-02T07:53:33.1243361Z 	at org.gradle.api.internal.tasks.execution.ResolveTaskExecutionModeExecuter.execute(ResolveTaskExecutionModeExecuter.java:51)
+2027-01-02T07:53:33.1244747Z 	at org.gradle.api.internal.tasks.execution.SkipTaskWithNoActionsExecuter.execute(SkipTaskWithNoActionsExecuter.java:57)
+2027-01-02T07:53:33.1245999Z 	at org.gradle.api.internal.tasks.execution.SkipOnlyIfTaskExecuter.execute(SkipOnlyIfTaskExecuter.java:74)
+2027-01-02T07:53:33.1247207Z 	at org.gradle.api.internal.tasks.execution.CatchExceptionTaskExecuter.execute(CatchExceptionTaskExecuter.java:36)
+2027-01-02T07:53:33.1248457Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.executeTask(EventFiringTaskExecuter.java:77)
+2027-01-02T07:53:33.1249608Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.call(EventFiringTaskExecuter.java:55)
+2027-01-02T07:53:33.1250720Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.call(EventFiringTaskExecuter.java:52)
+2027-01-02T07:53:33.1252553Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:209)
+2027-01-02T07:53:33.1254044Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:204)
+2027-01-02T07:53:33.1255386Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+2027-01-02T07:53:33.1256599Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+2027-01-02T07:53:33.1257685Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:166)
+2027-01-02T07:53:33.1258401Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:59)
+2027-01-02T07:53:33.1259090Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.call(DefaultBuildOperationRunner.java:53)
+2027-01-02T07:53:33.1259765Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter.execute(EventFiringTaskExecuter.java:52)
+2027-01-02T07:53:33.1260407Z 	at org.gradle.execution.plan.LocalTaskNodeExecutor.execute(LocalTaskNodeExecutor.java:42)
+2027-01-02T07:53:33.1261858Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$InvokeNodeExecutorsAction.execute(DefaultTaskExecutionGraph.java:331)
+2027-01-02T07:53:33.1263132Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$InvokeNodeExecutorsAction.execute(DefaultTaskExecutionGraph.java:318)
+2027-01-02T07:53:33.1265165Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.lambda$execute$0(DefaultTaskExecutionGraph.java:314)
+2027-01-02T07:53:33.1266602Z 	at org.gradle.internal.operations.CurrentBuildOperationRef.with(CurrentBuildOperationRef.java:85)
+2027-01-02T07:53:33.1267574Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.execute(DefaultTaskExecutionGraph.java:314)
+2027-01-02T07:53:33.1268536Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.execute(DefaultTaskExecutionGraph.java:303)
+2027-01-02T07:53:33.1269350Z 	at org.gradle.execution.plan.DefaultPlanExecutor$ExecutorWorker.execute(DefaultPlanExecutor.java:459)
+2027-01-02T07:53:33.1270219Z 	at org.gradle.execution.plan.DefaultPlanExecutor$ExecutorWorker.run(DefaultPlanExecutor.java:376)
+2027-01-02T07:53:33.1271408Z 	at org.gradle.internal.concurrent.ExecutorPolicy$CatchAndRecordFailures.onExecute(ExecutorPolicy.java:64)
+2027-01-02T07:53:33.1272462Z 	at org.gradle.internal.concurrent.AbstractManagedExecutor$1.run(AbstractManagedExecutor.java:48)
+2027-01-02T07:53:33.1273997Z Caused by: org.gradle.internal.UncheckedException: com.android.ide.common.process.ProcessException: ninja: Entering directory `/home/runner/work/Shree_Scanner/Shree_Scanner/app/.cxx/RelWithDebInfo/2y4e4z4j/arm64-v8a'
+2027-01-02T07:53:33.1275344Z [1/2] Building CXX object CMakeFiles/lumenscan_native.dir/scanner_native.cpp.o
+2027-01-02T07:53:33.1275989Z FAILED: CMakeFiles/lumenscan_native.dir/scanner_native.cpp.o 
+2027-01-02T07:53:33.1278893Z /usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++ --target=aarch64-none-linux-android24 --sysroot=/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/sysroot -DOFFICIAL_CERT_SHA256=\"718608E10B1F6F30BFEA0A7FEEC64FF11763567B2DEADC5CE47E0A91957D52BA\" -Dlumenscan_native_EXPORTS  -g -DANDROID -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -D_FORTIFY_SOURCE=2 -Wformat -Werror=format-security  -std=c++17 -O3 -O2 -g -DNDEBUG -std=c++17 -fPIC -std=c++17 -O3 -ffast-math -funroll-loops -fvisibility=hidden -MD -MT CMakeFiles/lumenscan_native.dir/scanner_native.cpp.o -MF CMakeFiles/lumenscan_native.dir/scanner_native.cpp.o.d -o CMakeFiles/lumenscan_native.dir/scanner_native.cpp.o -c /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp
+2027-01-02T07:53:33.1282560Z /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:934:36: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:53:33.1283693Z   934 |                 float neuralConf = tinyNeuralEdgeScore(step, g, lumIn - lumOut, dChroma);
+2027-01-02T07:53:33.1284358Z       |                                    ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:53:33.1285299Z /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:960:36: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:53:33.1286419Z   960 |                 float neuralConf = tinyNeuralEdgeScore(step, g, lumIn - lumOut, dChroma);
+2027-01-02T07:53:33.1287070Z       |                                    ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:53:33.1287985Z /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:1072:20: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:53:33.1289062Z  1072 |         float nc = tinyNeuralEdgeScore(tightStep, dirGrad, lumIn - lumOut, 0.0f);
+2027-01-02T07:53:33.1289676Z       |                    ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:53:33.1290920Z /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:1958:24: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:53:33.1292086Z  1958 |             float nc = tinyNeuralEdgeScore(step, g, luma[yIn * w + x] - luma[yOut * w + x], 0.0f);
+2027-01-02T07:53:33.1293015Z       |                        ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:53:33.1294066Z /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:1979:24: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:53:33.1295204Z  1979 |             float nc = tinyNeuralEdgeScore(step, g, luma[y * w + xIn] - luma[y * w + xOut], 0.0f);
+2027-01-02T07:53:33.1295854Z       |                        ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:53:33.1296280Z 5 errors generated.
+2027-01-02T07:53:33.1296667Z ninja: build stopped: subcommand failed.
+2027-01-02T07:53:33.1296959Z 
+2027-01-02T07:53:33.1297148Z C++ build system [build] failed while executing:
+2027-01-02T07:53:33.1297659Z     /usr/local/lib/android/sdk/cmake/4.1.2/bin/ninja \
+2027-01-02T07:53:33.1298103Z       -C \
+2027-01-02T07:53:33.1298650Z       /home/runner/work/Shree_Scanner/Shree_Scanner/app/.cxx/RelWithDebInfo/2y4e4z4j/arm64-v8a \
+2027-01-02T07:53:33.1299248Z       lumenscan_native
+2027-01-02T07:53:33.1299668Z   from /home/runner/work/Shree_Scanner/Shree_Scanner/app
+2027-01-02T07:53:33.1300450Z 	at org.gradle.internal.UncheckedException.throwAsUncheckedException(UncheckedException.java:69)
+2027-01-02T07:53:33.1301771Z 	at org.gradle.internal.UncheckedException.throwAsUncheckedException(UncheckedException.java:42)
+2027-01-02T07:53:33.1302735Z 	at org.gradle.internal.reflect.JavaMethod.invoke(JavaMethod.java:128)
+2027-01-02T07:53:33.1303680Z 	at org.gradle.api.internal.project.taskfactory.StandardTaskAction.doExecute(StandardTaskAction.java:58)
+2027-01-02T07:53:33.1304807Z 	at org.gradle.api.internal.project.taskfactory.StandardTaskAction.execute(StandardTaskAction.java:51)
+2027-01-02T07:53:33.1305899Z 	at org.gradle.api.internal.project.taskfactory.StandardTaskAction.execute(StandardTaskAction.java:29)
+2027-01-02T07:53:33.1306910Z 	at org.gradle.api.internal.tasks.execution.TaskExecution$3.run(TaskExecution.java:244)
+2027-01-02T07:53:33.1307982Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$1.execute(DefaultBuildOperationRunner.java:29)
+2027-01-02T07:53:33.1309158Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$1.execute(DefaultBuildOperationRunner.java:26)
+2027-01-02T07:53:33.1310334Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+2027-01-02T07:53:33.1311683Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+2027-01-02T07:53:33.1312869Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:166)
+2027-01-02T07:53:33.1314078Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:59)
+2027-01-02T07:53:33.1315239Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.run(DefaultBuildOperationRunner.java:47)
+2027-01-02T07:53:33.1316316Z 	at org.gradle.api.internal.tasks.execution.TaskExecution.executeAction(TaskExecution.java:229)
+2027-01-02T07:53:33.1317342Z 	at org.gradle.api.internal.tasks.execution.TaskExecution.executeActions(TaskExecution.java:212)
+2027-01-02T07:53:33.1318474Z 	at org.gradle.api.internal.tasks.execution.TaskExecution.executeWithPreviousOutputFiles(TaskExecution.java:195)
+2027-01-02T07:53:33.1319557Z 	at org.gradle.api.internal.tasks.execution.TaskExecution.execute(TaskExecution.java:162)
+2027-01-02T07:53:33.1320499Z 	at org.gradle.internal.execution.steps.ExecuteStep.executeInternal(ExecuteStep.java:105)
+2027-01-02T07:53:33.1322197Z 	at org.gradle.internal.execution.steps.ExecuteStep.access$000(ExecuteStep.java:44)
+2027-01-02T07:53:33.1323061Z 	at org.gradle.internal.execution.steps.ExecuteStep$1.call(ExecuteStep.java:59)
+2027-01-02T07:53:33.1323873Z 	at org.gradle.internal.execution.steps.ExecuteStep$1.call(ExecuteStep.java:56)
+2027-01-02T07:53:33.1325027Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:209)
+2027-01-02T07:53:33.1326515Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:204)
+2027-01-02T07:53:33.1328203Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+2027-01-02T07:53:33.1329377Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+2027-01-02T07:53:33.1330549Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:166)
+2027-01-02T07:53:33.1331874Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:59)
+2027-01-02T07:53:33.1333034Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.call(DefaultBuildOperationRunner.java:53)
+2027-01-02T07:53:33.1333981Z 	at org.gradle.internal.execution.steps.ExecuteStep.execute(ExecuteStep.java:56)
+2027-01-02T07:53:33.1334792Z 	at org.gradle.internal.execution.steps.ExecuteStep.execute(ExecuteStep.java:44)
+2027-01-02T07:53:33.1335717Z 	at org.gradle.internal.execution.steps.CancelExecutionStep.execute(CancelExecutionStep.java:42)
+2027-01-02T07:53:33.1336738Z 	at org.gradle.internal.execution.steps.TimeoutStep.executeWithoutTimeout(TimeoutStep.java:75)
+2027-01-02T07:53:33.1337653Z 	at org.gradle.internal.execution.steps.TimeoutStep.execute(TimeoutStep.java:55)
+2027-01-02T07:53:33.1338674Z 	at org.gradle.internal.execution.steps.PreCreateOutputParentsStep.execute(PreCreateOutputParentsStep.java:50)
+2027-01-02T07:53:33.1339893Z 	at org.gradle.internal.execution.steps.PreCreateOutputParentsStep.execute(PreCreateOutputParentsStep.java:28)
+2027-01-02T07:53:33.1341229Z 	at org.gradle.internal.execution.steps.RemovePreviousOutputsStep.execute(RemovePreviousOutputsStep.java:67)
+2027-01-02T07:53:33.1342272Z 	at org.gradle.internal.execution.steps.RemovePreviousOutputsStep.execute(RemovePreviousOutputsStep.java:37)
+2027-01-02T07:53:33.1343331Z 	at org.gradle.internal.execution.steps.BroadcastChangingOutputsStep.execute(BroadcastChangingOutputsStep.java:61)
+2027-01-02T07:53:33.1344442Z 	at org.gradle.internal.execution.steps.BroadcastChangingOutputsStep.execute(BroadcastChangingOutputsStep.java:26)
+2027-01-02T07:53:33.1345808Z 	at org.gradle.internal.execution.steps.CaptureOutputsAfterExecutionStep.execute(CaptureOutputsAfterExecutionStep.java:69)
+2027-01-02T07:53:33.1346923Z 	at org.gradle.internal.execution.steps.CaptureOutputsAfterExecutionStep.execute(CaptureOutputsAfterExecutionStep.java:46)
+2027-01-02T07:53:33.1347730Z 	at org.gradle.internal.execution.steps.ResolveInputChangesStep.execute(ResolveInputChangesStep.java:40)
+2027-01-02T07:53:33.1348451Z 	at org.gradle.internal.execution.steps.ResolveInputChangesStep.execute(ResolveInputChangesStep.java:29)
+2027-01-02T07:53:33.1349127Z 	at org.gradle.internal.execution.steps.BuildCacheStep.executeWithoutCache(BuildCacheStep.java:189)
+2027-01-02T07:53:33.1349758Z 	at org.gradle.internal.execution.steps.BuildCacheStep.lambda$execute$1(BuildCacheStep.java:75)
+2027-01-02T07:53:33.1350255Z 	at org.gradle.internal.Either$Right.fold(Either.java:175)
+2027-01-02T07:53:33.1350730Z 	at org.gradle.internal.execution.caching.CachingState.fold(CachingState.java:62)
+2027-01-02T07:53:33.1351897Z 	at org.gradle.internal.execution.steps.BuildCacheStep.execute(BuildCacheStep.java:73)
+2027-01-02T07:53:33.1352474Z 	at org.gradle.internal.execution.steps.BuildCacheStep.execute(BuildCacheStep.java:48)
+2027-01-02T07:53:33.1353093Z 	at org.gradle.internal.execution.steps.StoreExecutionStateStep.execute(StoreExecutionStateStep.java:46)
+2027-01-02T07:53:33.1353747Z 	at org.gradle.internal.execution.steps.StoreExecutionStateStep.execute(StoreExecutionStateStep.java:35)
+2027-01-02T07:53:33.1354387Z 	at org.gradle.internal.execution.steps.SkipUpToDateStep.executeBecause(SkipUpToDateStep.java:75)
+2027-01-02T07:53:33.1355009Z 	at org.gradle.internal.execution.steps.SkipUpToDateStep.lambda$execute$2(SkipUpToDateStep.java:53)
+2027-01-02T07:53:33.1355632Z 	at org.gradle.internal.execution.steps.SkipUpToDateStep.execute(SkipUpToDateStep.java:53)
+2027-01-02T07:53:33.1356403Z 	at org.gradle.internal.execution.steps.SkipUpToDateStep.execute(SkipUpToDateStep.java:35)
+2027-01-02T07:53:33.1357241Z 	at org.gradle.internal.execution.steps.legacy.MarkSnapshottingInputsFinishedStep.execute(MarkSnapshottingInputsFinishedStep.java:37)
+2027-01-02T07:53:33.1358111Z 	at org.gradle.internal.execution.steps.legacy.MarkSnapshottingInputsFinishedStep.execute(MarkSnapshottingInputsFinishedStep.java:27)
+2027-01-02T07:53:33.1358981Z 	at org.gradle.internal.execution.steps.ResolveIncrementalCachingStateStep.executeDelegate(ResolveIncrementalCachingStateStep.java:49)
+2027-01-02T07:53:33.1359847Z 	at org.gradle.internal.execution.steps.ResolveIncrementalCachingStateStep.executeDelegate(ResolveIncrementalCachingStateStep.java:27)
+2027-01-02T07:53:33.1360670Z 	at org.gradle.internal.execution.steps.AbstractResolveCachingStateStep.execute(AbstractResolveCachingStateStep.java:71)
+2027-01-02T07:53:33.1362017Z 	at org.gradle.internal.execution.steps.AbstractResolveCachingStateStep.execute(AbstractResolveCachingStateStep.java:39)
+2027-01-02T07:53:33.1363221Z 	at org.gradle.internal.execution.steps.ResolveChangesStep.execute(ResolveChangesStep.java:65)
+2027-01-02T07:53:33.1364167Z 	at org.gradle.internal.execution.steps.ResolveChangesStep.execute(ResolveChangesStep.java:36)
+2027-01-02T07:53:33.1364919Z 	at org.gradle.internal.execution.steps.ValidateStep.execute(ValidateStep.java:107)
+2027-01-02T07:53:33.1365543Z 	at org.gradle.internal.execution.steps.ValidateStep.execute(ValidateStep.java:56)
+2027-01-02T07:53:33.1366272Z 	at org.gradle.internal.execution.steps.AbstractCaptureStateBeforeExecutionStep.execute(AbstractCaptureStateBeforeExecutionStep.java:64)
+2027-01-02T07:53:33.1367171Z 	at org.gradle.internal.execution.steps.AbstractCaptureStateBeforeExecutionStep.execute(AbstractCaptureStateBeforeExecutionStep.java:43)
+2027-01-02T07:53:33.1368051Z 	at org.gradle.internal.execution.steps.AbstractSkipEmptyWorkStep.executeWithNonEmptySources(AbstractSkipEmptyWorkStep.java:125)
+2027-01-02T07:53:33.1368838Z 	at org.gradle.internal.execution.steps.AbstractSkipEmptyWorkStep.execute(AbstractSkipEmptyWorkStep.java:56)
+2027-01-02T07:53:33.1369551Z 	at org.gradle.internal.execution.steps.AbstractSkipEmptyWorkStep.execute(AbstractSkipEmptyWorkStep.java:36)
+2027-01-02T07:53:33.1370343Z 	at org.gradle.internal.execution.steps.legacy.MarkSnapshottingInputsStartedStep.execute(MarkSnapshottingInputsStartedStep.java:38)
+2027-01-02T07:53:33.1371332Z 	at org.gradle.internal.execution.steps.LoadPreviousExecutionStateStep.execute(LoadPreviousExecutionStateStep.java:36)
+2027-01-02T07:53:33.1372115Z 	at org.gradle.internal.execution.steps.LoadPreviousExecutionStateStep.execute(LoadPreviousExecutionStateStep.java:23)
+2027-01-02T07:53:33.1372818Z 	at org.gradle.internal.execution.steps.HandleStaleOutputsStep.execute(HandleStaleOutputsStep.java:75)
+2027-01-02T07:53:33.1373476Z 	at org.gradle.internal.execution.steps.HandleStaleOutputsStep.execute(HandleStaleOutputsStep.java:41)
+2027-01-02T07:53:33.1374189Z 	at org.gradle.internal.execution.steps.AssignMutableWorkspaceStep.lambda$execute$0(AssignMutableWorkspaceStep.java:35)
+2027-01-02T07:53:33.1374872Z 	at org.gradle.api.internal.tasks.execution.TaskExecution$4.withWorkspace(TaskExecution.java:289)
+2027-01-02T07:53:33.1375534Z 	at org.gradle.internal.execution.steps.AssignMutableWorkspaceStep.execute(AssignMutableWorkspaceStep.java:31)
+2027-01-02T07:53:33.1376231Z 	at org.gradle.internal.execution.steps.AssignMutableWorkspaceStep.execute(AssignMutableWorkspaceStep.java:22)
+2027-01-02T07:53:33.1376881Z 	at org.gradle.internal.execution.steps.ChoosePipelineStep.execute(ChoosePipelineStep.java:40)
+2027-01-02T07:53:33.1377486Z 	at org.gradle.internal.execution.steps.ChoosePipelineStep.execute(ChoosePipelineStep.java:23)
+2027-01-02T07:53:33.1378233Z 	at org.gradle.internal.execution.steps.ExecuteWorkBuildOperationFiringStep.lambda$execute$2(ExecuteWorkBuildOperationFiringStep.java:67)
+2027-01-02T07:53:33.1379116Z 	at org.gradle.internal.execution.steps.ExecuteWorkBuildOperationFiringStep.execute(ExecuteWorkBuildOperationFiringStep.java:67)
+2027-01-02T07:53:33.1380320Z 	at org.gradle.internal.execution.steps.ExecuteWorkBuildOperationFiringStep.execute(ExecuteWorkBuildOperationFiringStep.java:39)
+2027-01-02T07:53:33.1381311Z 	at org.gradle.internal.execution.steps.IdentityCacheStep.execute(IdentityCacheStep.java:46)
+2027-01-02T07:53:33.1381917Z 	at org.gradle.internal.execution.steps.IdentityCacheStep.execute(IdentityCacheStep.java:34)
+2027-01-02T07:53:33.1382485Z 	at org.gradle.internal.execution.steps.IdentifyStep.execute(IdentifyStep.java:48)
+2027-01-02T07:53:33.1383022Z 	at org.gradle.internal.execution.steps.IdentifyStep.execute(IdentifyStep.java:35)
+2027-01-02T07:53:33.1383611Z 	at org.gradle.internal.execution.impl.DefaultExecutionEngine$1.execute(DefaultExecutionEngine.java:61)
+2027-01-02T07:53:33.1384328Z 	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.executeIfValid(ExecuteActionsTaskExecuter.java:127)
+2027-01-02T07:53:33.1385109Z 	at org.gradle.api.internal.tasks.execution.ExecuteActionsTaskExecuter.execute(ExecuteActionsTaskExecuter.java:116)
+2027-01-02T07:53:33.1385878Z 	at org.gradle.api.internal.tasks.execution.FinalizePropertiesTaskExecuter.execute(FinalizePropertiesTaskExecuter.java:46)
+2027-01-02T07:53:33.1386682Z 	at org.gradle.api.internal.tasks.execution.ResolveTaskExecutionModeExecuter.execute(ResolveTaskExecutionModeExecuter.java:51)
+2027-01-02T07:53:33.1387475Z 	at org.gradle.api.internal.tasks.execution.SkipTaskWithNoActionsExecuter.execute(SkipTaskWithNoActionsExecuter.java:57)
+2027-01-02T07:53:33.1388202Z 	at org.gradle.api.internal.tasks.execution.SkipOnlyIfTaskExecuter.execute(SkipOnlyIfTaskExecuter.java:74)
+2027-01-02T07:53:33.1388906Z 	at org.gradle.api.internal.tasks.execution.CatchExceptionTaskExecuter.execute(CatchExceptionTaskExecuter.java:36)
+2027-01-02T07:53:33.1389615Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.executeTask(EventFiringTaskExecuter.java:77)
+2027-01-02T07:53:33.1390293Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.call(EventFiringTaskExecuter.java:55)
+2027-01-02T07:53:33.1391144Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter$1.call(EventFiringTaskExecuter.java:52)
+2027-01-02T07:53:33.1392436Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:209)
+2027-01-02T07:53:33.1393319Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$CallableBuildOperationWorker.execute(DefaultBuildOperationRunner.java:204)
+2027-01-02T07:53:33.1394085Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:66)
+2027-01-02T07:53:33.1394764Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner$2.execute(DefaultBuildOperationRunner.java:59)
+2027-01-02T07:53:33.1395449Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:166)
+2027-01-02T07:53:33.1396136Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.execute(DefaultBuildOperationRunner.java:59)
+2027-01-02T07:53:33.1396816Z 	at org.gradle.internal.operations.DefaultBuildOperationRunner.call(DefaultBuildOperationRunner.java:53)
+2027-01-02T07:53:33.1397489Z 	at org.gradle.api.internal.tasks.execution.EventFiringTaskExecuter.execute(EventFiringTaskExecuter.java:52)
+2027-01-02T07:53:33.1398119Z 	at org.gradle.execution.plan.LocalTaskNodeExecutor.execute(LocalTaskNodeExecutor.java:42)
+2027-01-02T07:53:33.1398823Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$InvokeNodeExecutorsAction.execute(DefaultTaskExecutionGraph.java:331)
+2027-01-02T07:53:33.1399630Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$InvokeNodeExecutorsAction.execute(DefaultTaskExecutionGraph.java:318)
+2027-01-02T07:53:33.1400499Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.lambda$execute$0(DefaultTaskExecutionGraph.java:314)
+2027-01-02T07:53:33.1401746Z 	at org.gradle.internal.operations.CurrentBuildOperationRef.with(CurrentBuildOperationRef.java:85)
+2027-01-02T07:53:33.1402625Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.execute(DefaultTaskExecutionGraph.java:314)
+2027-01-02T07:53:33.1403512Z 	at org.gradle.execution.taskgraph.DefaultTaskExecutionGraph$BuildOperationAwareExecutionAction.execute(DefaultTaskExecutionGraph.java:303)
+2027-01-02T07:53:33.1404443Z 	at org.gradle.execution.plan.DefaultPlanExecutor$ExecutorWorker.execute(DefaultPlanExecutor.java:459)
+2027-01-02T07:53:33.1405437Z 	at org.gradle.execution.plan.DefaultPlanExecutor$ExecutorWorker.run(DefaultPlanExecutor.java:376)
+2027-01-02T07:53:33.1406293Z 	at org.gradle.internal.concurrent.ExecutorPolicy$CatchAndRecordFailures.onExecute(ExecutorPolicy.java:64)
+2027-01-02T07:53:33.1407178Z 	at org.gradle.internal.concurrent.AbstractManagedExecutor$1.run(AbstractManagedExecutor.java:48)
+2027-01-02T07:53:33.1408436Z Caused by: com.android.ide.common.process.ProcessException: ninja: Entering directory `/home/runner/work/Shree_Scanner/Shree_Scanner/app/.cxx/RelWithDebInfo/2y4e4z4j/arm64-v8a'
+2027-01-02T07:53:33.1409602Z [1/2] Building CXX object CMakeFiles/lumenscan_native.dir/scanner_native.cpp.o
+2027-01-02T07:53:33.1410260Z FAILED: CMakeFiles/lumenscan_native.dir/scanner_native.cpp.o 
+2027-01-02T07:53:33.1414402Z /usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++ --target=aarch64-none-linux-android24 --sysroot=/usr/local/lib/android/sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/sysroot -DOFFICIAL_CERT_SHA256=\"718608E10B1F6F30BFEA0A7FEEC64FF11763567B2DEADC5CE47E0A91957D52BA\" -Dlumenscan_native_EXPORTS  -g -DANDROID -fdata-sections -ffunction-sections -funwind-tables -fstack-protector-strong -no-canonical-prefixes -D_FORTIFY_SOURCE=2 -Wformat -Werror=format-security  -std=c++17 -O3 -O2 -g -DNDEBUG -std=c++17 -fPIC -std=c++17 -O3 -ffast-math -funroll-loops -fvisibility=hidden -MD -MT CMakeFiles/lumenscan_native.dir/scanner_native.cpp.o -MF CMakeFiles/lumenscan_native.dir/scanner_native.cpp.o.d -o CMakeFiles/lumenscan_native.dir/scanner_native.cpp.o -c /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp
+2027-01-02T07:53:33.1418863Z /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:934:36: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:53:33.1419891Z   934 |                 float neuralConf = tinyNeuralEdgeScore(step, g, lumIn - lumOut, dChroma);
+2027-01-02T07:53:33.1420506Z       |                                    ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:53:33.1421493Z /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:960:36: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:53:33.1422494Z   960 |                 float neuralConf = tinyNeuralEdgeScore(step, g, lumIn - lumOut, dChroma);
+2027-01-02T07:53:33.1423087Z       |                                    ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:53:33.1423945Z /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:1072:20: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:53:33.1424950Z  1072 |         float nc = tinyNeuralEdgeScore(tightStep, dirGrad, lumIn - lumOut, 0.0f);
+2027-01-02T07:53:33.1425536Z       |                    ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:53:33.1426353Z /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:1958:24: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:53:33.1427396Z  1958 |             float nc = tinyNeuralEdgeScore(step, g, luma[yIn * w + x] - luma[yOut * w + x], 0.0f);
+2027-01-02T07:53:33.1428006Z       |                        ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:53:33.1428817Z /home/runner/work/Shree_Scanner/Shree_Scanner/app/src/main/cpp/scanner_native.cpp:1979:24: error: use of undeclared identifier 'tinyNeuralEdgeScore'
+2027-01-02T07:53:33.1429833Z  1979 |             float nc = tinyNeuralEdgeScore(step, g, luma[y * w + xIn] - luma[y * w + xOut], 0.0f);
+2027-01-02T07:53:33.1430794Z       |                        ^~~~~~~~~~~~~~~~~~~
+2027-01-02T07:53:33.1431291Z 5 errors generated.
+2027-01-02T07:53:33.1431642Z ninja: build stopped: subcommand failed.
+2027-01-02T07:53:33.1431912Z 
+2027-01-02T07:53:33.1432095Z C++ build system [build] failed while executing:
+2027-01-02T07:53:33.1432564Z     /usr/local/lib/android/sdk/cmake/4.1.2/bin/ninja \
+2027-01-02T07:53:33.1432982Z       -C \
+2027-01-02T07:53:33.1433488Z       /home/runner/work/Shree_Scanner/Shree_Scanner/app/.cxx/RelWithDebInfo/2y4e4z4j/arm64-v8a \
+2027-01-02T07:53:33.1434088Z       lumenscan_native
+2027-01-02T07:53:33.1434480Z   from /home/runner/work/Shree_Scanner/Shree_Scanner/app
+2027-01-02T07:53:33.1435216Z 	at com.android.build.gradle.internal.cxx.process.ExecuteProcessKt.execute(ExecuteProcess.kt:288)
+2027-01-02T07:53:33.1436249Z 	at com.android.build.gradle.internal.cxx.process.ExecuteProcessKt$executeProcess$1.invoke(ExecuteProcess.kt:108)
+2027-01-02T07:53:33.1437351Z 	at com.android.build.gradle.internal.cxx.process.ExecuteProcessKt$executeProcess$1.invoke(ExecuteProcess.kt:106)
+2027-01-02T07:53:33.1438395Z 	at com.android.build.gradle.internal.cxx.timing.TimingEnvironmentKt.time(TimingEnvironment.kt:32)
+2027-01-02T07:53:33.1439480Z 	at com.android.build.gradle.internal.cxx.process.ExecuteProcessKt.executeProcess(ExecuteProcess.kt:106)
+2027-01-02T07:53:33.1440568Z 	at com.android.build.gradle.internal.cxx.process.ExecuteProcessKt.executeProcess$default(ExecuteProcess.kt:85)
+2027-01-02T07:53:33.1441834Z 	at com.android.build.gradle.internal.cxx.build.CxxRegularBuilder.executeProcessBatch(CxxRegularBuilder.kt:332)
+2027-01-02T07:53:33.1442890Z 	at com.android.build.gradle.internal.cxx.build.CxxRegularBuilder.build(CxxRegularBuilder.kt:129)
+2027-01-02T07:53:33.1443961Z 	at com.android.build.gradle.tasks.ExternalNativeBuildTask$doTaskAction$$inlined$recordTaskAction$1.invoke(BaseTask.kt:71)
+2027-01-02T07:53:33.1444921Z 	at com.android.build.gradle.internal.tasks.Blocks.recordSpan(Blocks.java:51)
+2027-01-02T07:53:33.1445846Z 	at com.android.build.gradle.tasks.ExternalNativeBuildTask.doTaskAction(ExternalNativeBuildTask.kt:144)
+2027-01-02T07:53:33.1446947Z 	at com.android.build.gradle.internal.tasks.UnsafeOutputsTask$taskAction$$inlined$recordTaskAction$1.invoke(BaseTask.kt:66)
+2027-01-02T07:53:33.1447915Z 	at com.android.build.gradle.internal.tasks.Blocks.recordSpan(Blocks.java:51)
+2027-01-02T07:53:33.1448780Z 	at com.android.build.gradle.internal.tasks.UnsafeOutputsTask.taskAction(UnsafeOutputsTask.kt:81)
+2027-01-02T07:53:33.1449661Z 	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke0(Native Method)
+2027-01-02T07:53:33.1450554Z 	at java.base/jdk.internal.reflect.NativeMethodAccessorImpl.invoke(NativeMethodAccessorImpl.java:77)
+2027-01-02T07:53:33.1451707Z 	at java.base/jdk.internal.reflect.DelegatingMethodAccessorImpl.invoke(DelegatingMethodAccessorImpl.java:43)
+2027-01-02T07:53:33.1452599Z 	at org.gradle.internal.reflect.JavaMethod.invoke(JavaMethod.java:125)
+2027-01-02T07:53:33.1453138Z 	... 116 more
+2027-01-02T07:53:33.1465180Z Caused by: com.android.ide.common.process.ProcessException: Error while executing process /usr/local/lib/android/sdk/cmake/4.1.2/bin/ninja with arguments {-C /home/runner/work/Shree_Scanner/Shree_Scanner/app/.cxx/RelWithDebInfo/2y4e4z4j/arm64-v8a lumenscan_native}
+2027-01-02T07:53:33.1467069Z 	at com.android.build.gradle.internal.process.GradleProcessResult.buildProcessException(GradleProcessResult.java:73)
+2027-01-02T07:53:33.1468354Z 	at com.android.build.gradle.internal.process.GradleProcessResult.assertNormalExitValue(GradleProcessResult.java:48)
+2027-01-02T07:53:33.1469482Z 	at com.android.build.gradle.internal.cxx.process.ExecuteProcessKt.execute(ExecuteProcess.kt:277)
+2027-01-02T07:53:33.1470199Z 	... 133 more
+2027-01-02T07:53:33.1471204Z Caused by: org.gradle.process.internal.ExecException: Process 'command '/usr/local/lib/android/sdk/cmake/4.1.2/bin/ninja'' finished with non-zero exit value 1
+2027-01-02T07:53:33.1472778Z 	at org.gradle.process.internal.DefaultExecHandle$ExecResultImpl.assertNormalExitValue(DefaultExecHandle.java:442)
+2027-01-02T07:53:33.1474168Z 	at com.android.build.gradle.internal.process.GradleProcessResult.assertNormalExitValue(GradleProcessResult.java:46)
+2027-01-02T07:53:33.1475029Z 	... 134 more
+2027-01-02T07:53:33.1475215Z 
+2027-01-02T07:53:33.1475223Z 
+2027-01-02T07:53:33.1475383Z BUILD FAILED in 1m 26s
+2027-01-02T07:53:33.5386015Z ##[error]Process completed with exit code 1.
